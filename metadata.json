@@ -1,0 +1,6 @@
+{
+  "name": "Bangladesh Legal AI",
+  "description": "AI-powered legal information platform focused exclusively on the Bangladesh Labour Act 2006 for workers and authorized legal aid professionals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
