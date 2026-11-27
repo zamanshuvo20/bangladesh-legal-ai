@@ -8,6 +8,7 @@ import {
   getDefaultExpandedFaqId,
   highlightTextSegments,
   resolveFaqViewState,
+  resolveLabourActViewState,
   searchActSections,
 } from './legalSearch';
 
@@ -136,3 +137,94 @@ test('canAccessPage enforces Worker, Legal Professional, and Admin roles', () =>
   assert.equal(canAccessPage('admin', 'admin'), true);
   assert.equal(canAccessPage('admin', 'lawyer'), true);
 });
+
+test('resolveLabourActViewState keeps demo chapters until authentic published sections exist', () => {
+  const demoOnly = resolveLabourActViewState({
+    firestoreChapters: [
+      {
+        ...DEMO_CHAPTERS[0],
+        sections: DEMO_CHAPTERS[0].sections.map((s) => ({
+          ...s,
+          isDemo: true,
+          status: 'demonstration',
+        })),
+      },
+    ],
+    demoChapters: DEMO_CHAPTERS,
+  });
+  assert.equal(demoOnly.usingAuthenticContent, false);
+  assert.equal(demoOnly.publishedSectionCount, 0);
+  assert.deepEqual(demoOnly.activeChapters, DEMO_CHAPTERS);
+
+  const unpublishedAuthentic = resolveLabourActViewState({
+    firestoreChapters: [
+      {
+        id: 'ch-auth',
+        actName: 'Bangladesh Labour Act, 2006',
+        chapterNumber: 'Chapter IX',
+        titleEn: 'Working Hours',
+        titleBn: 'কর্মঘণ্টা',
+        summaryEn: 'Working hours',
+        summaryBn: 'কর্মঘণ্টা',
+        isDemo: false,
+        sections: [
+          {
+            id: 'sec-draft-1',
+            chapterId: 'ch-auth',
+            actName: 'Bangladesh Labour Act, 2006',
+            sectionNumber: 'Section 108',
+            titleEn: 'Overtime',
+            titleBn: 'ওভারটাইম',
+            bodyEn: 'Verified draft text pending publication.',
+            bodyBn: '',
+            keywords: ['overtime'],
+            verificationStatus: 'Verified',
+            status: 'draft',
+            isDemo: false,
+          },
+        ],
+      },
+    ],
+    demoChapters: DEMO_CHAPTERS,
+  });
+  assert.equal(unpublishedAuthentic.usingAuthenticContent, false);
+
+  const publishedAuthentic = resolveLabourActViewState({
+    firestoreChapters: [
+      {
+        id: 'ch-auth',
+        actName: 'Bangladesh Labour Act, 2006',
+        chapterNumber: 'Chapter IX',
+        titleEn: 'Working Hours',
+        titleBn: 'কর্মঘণ্টা',
+        summaryEn: 'Working hours',
+        summaryBn: 'কর্মঘণ্টা',
+        isDemo: false,
+        sections: [
+          {
+            id: 'sec-pub-1',
+            chapterId: 'ch-auth',
+            actName: 'Bangladesh Labour Act, 2006',
+            sectionNumber: 'Section 108',
+            titleEn: 'Overtime',
+            titleBn: 'ওভারটাইম',
+            bodyEn: 'Authentic Gazette text on overtime allowance.',
+            bodyBn: 'অতিরিক্ত কাজের ভাতা সংক্রান্ত বিধান।',
+            contentEnglish: 'Authentic Gazette text on overtime allowance.',
+            contentBangla: 'অতিরিক্ত কাজের ভাতা সংক্রান্ত বিধান।',
+            keywords: ['overtime'],
+            verificationStatus: 'Published',
+            status: 'published',
+            isDemo: false,
+          },
+        ],
+      },
+    ],
+    demoChapters: DEMO_CHAPTERS,
+  });
+  assert.equal(publishedAuthentic.usingAuthenticContent, true);
+  assert.equal(publishedAuthentic.publishedSectionCount, 1);
+  assert.equal(publishedAuthentic.activeChapters.length, 1);
+  assert.equal(publishedAuthentic.activeChapters[0].sections[0].id, 'sec-pub-1');
+});
+

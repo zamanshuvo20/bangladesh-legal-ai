@@ -177,11 +177,121 @@
         "updatedAt"
       ]
     },
+    "LegalDocument": {
+      "title": "LegalDocument",
+      "description": "Server-extracted PDF legal source metadata and text stored in Cloud Firestore (Spark plan: original binary PDF not persisted in Firebase Storage).",
+      "type": "object",
+      "properties": {
+        "actName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "fileSizeBytes": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["application/pdf"]
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore_only"]
+        },
+        "fileSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500
+        },
+        "downloadUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "pageCount": {
+          "type": "number"
+        },
+        "extractedText": {
+          "type": "string",
+          "maxLength": 400000
+        },
+        "sourceLanguage": {
+          "type": "string",
+          "enum": ["en", "bn", "bilingual"]
+        },
+        "detectedSectionCount": {
+          "type": "number"
+        },
+        "pageExtractions": {
+          "type": "array",
+          "description": "Per-page extraction method (Native PDF Text, OCR, Manual Correction), calibrated/raw OCR confidence, OCR mode, DPI, suspicious flag count, and uncertainty reason."
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": [
+            "Uploaded",
+            "Text Extracted",
+            "Pending Verification",
+            "Verified",
+            "Published"
+          ]
+        },
+        "uploadedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "verifiedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "auditTrail": {
+          "type": "array",
+          "description": "Page-level manual verification audit log recording reviewer identity, document ID, page number, review timestamp, verification status, and original vs edited text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "actName",
+        "fileName",
+        "fileSizeBytes",
+        "mimeType",
+        "pageCount",
+        "extractedText",
+        "sourceLanguage",
+        "detectedSectionCount",
+        "verificationStatus",
+        "uploadedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "LabourSection": {
       "title": "LabourSection",
       "description": "Chapter and section document from the Bangladesh Labour Act, 2006.",
       "type": "object",
       "properties": {
+        "actName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
         "chapterId": {
           "type": "string",
           "minLength": 1,
@@ -190,60 +300,93 @@
         },
         "chapterNumber": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 64
+        },
+        "chapterTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         },
         "chapterTitleEn": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 200
         },
         "chapterTitleBn": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 200
         },
         "chapterSummaryEn": {
           "type": "string",
-          "minLength": 5,
+          "minLength": 1,
           "maxLength": 600
         },
         "chapterSummaryBn": {
           "type": "string",
-          "minLength": 5,
+          "minLength": 1,
           "maxLength": 600
         },
         "sectionNumber": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 64
+        },
+        "sectionTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
         },
         "titleEn": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 300
         },
         "titleBn": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 300
+        },
+        "contentEnglish": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "contentBangla": {
+          "type": "string",
+          "maxLength": 16000
         },
         "bodyEn": {
           "type": "string",
-          "minLength": 10,
-          "maxLength": 8000
+          "maxLength": 16000
         },
         "bodyBn": {
           "type": "string",
-          "minLength": 5,
-          "maxLength": 8000
+          "maxLength": 16000
         },
         "keywords": {
           "type": "array"
         },
+        "sourceDocumentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourcePage": {
+          "type": "number"
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": [
+            "Uploaded",
+            "Text Extracted",
+            "Pending Verification",
+            "Verified",
+            "Published"
+          ]
+        },
         "status": {
           "type": "string",
-          "enum": ["verified", "demonstration", "draft"]
+          "enum": ["published", "verified", "demonstration", "draft"]
         },
         "isDemo": {
           "type": "boolean"
@@ -474,6 +617,10 @@
     "/faqs/{faqId}": {
       "schema": { "$ref": "#/entities/Faq" },
       "description": "Bilingual Labour Act FAQs."
+    },
+    "/legal_documents/{documentId}": {
+      "schema": { "$ref": "#/entities/LegalDocument" },
+      "description": "Uploaded PDF legal source documents and extracted text managed exclusively by admins."
     },
     "/labour_sections/{sectionId}": {
       "schema": { "$ref": "#/entities/LabourSection" },

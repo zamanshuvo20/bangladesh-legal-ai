@@ -6,6 +6,7 @@ import { LegalDisclaimer } from './LegalDisclaimer';
 
 interface LabourActBrowserPageProps {
   chapters: ActChapter[];
+  usingAuthenticContent?: boolean;
   language: Language;
   onLanguageChange: (lang: Language) => void;
 }
@@ -32,6 +33,7 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
 
 export function LabourActBrowserPage({
   chapters,
+  usingAuthenticContent = false,
   language,
   onLanguageChange,
 }: LabourActBrowserPageProps) {
@@ -82,18 +84,41 @@ export function LabourActBrowserPage({
     }
   };
 
+  const englishText =
+    activeSection?.contentEnglish?.trim() || activeSection?.bodyEn?.trim() || '';
+  const banglaText =
+    activeSection?.contentBangla?.trim() || activeSection?.bodyBn?.trim() || '';
+
+  const primaryText =
+    language === 'bn'
+      ? banglaText || englishText
+      : englishText || banglaText;
+
+  const secondaryText =
+    language === 'bn'
+      ? banglaText && englishText
+        ? englishText
+        : ''
+      : englishText && banglaText
+      ? banglaText
+      : '';
+
   return (
     <section className="mx-auto max-w-[1200px] px-4 py-10 sm:px-6 lg:px-8">
       <div className="flex flex-col gap-6 border-b border-slate-200 pb-8 md:flex-row md:items-end md:justify-between">
         <div>
           <p className="text-xs font-medium text-blue-700">
-            Statutory Structure · Demonstration Excerpts Only
+            {usingAuthenticContent
+              ? 'Statutory Structure · Verified Published Legal Content'
+              : 'Statutory Structure · Demonstration Excerpts Only'}
           </p>
           <h1 className="mt-2 text-3xl font-bold tracking-tight text-navy-900">
             Bangladesh Labour Act, 2006 Browser
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
-            Navigate chapters and sections or search keywords in English and Bangla. Displayed clauses are clearly marked demonstration excerpts pending verified Bangladesh Gazette import.
+            {usingAuthenticContent
+              ? 'Navigate verified, published statutory chapters and sections or search keywords in English and Bangla Unicode.'
+              : 'Navigate chapters and sections or search keywords in English and Bangla. Displayed clauses are clearly marked demonstration excerpts pending verified Bangladesh Gazette import.'}
           </p>
         </div>
 
@@ -160,6 +185,8 @@ export function LabourActBrowserPage({
         <p className="text-xs font-medium tabular-nums text-slate-500">
           {isSearching
             ? `${searchHits.length} matching sections found`
+            : usingAuthenticContent
+            ? `${chapters.length} published chapters loaded`
             : `${chapters.length} demonstration chapters loaded`}
         </p>
       </div>
@@ -192,11 +219,17 @@ export function LabourActBrowserPage({
                           {chapter.chapterNumber}
                         </p>
                         <p className="mt-1 text-sm font-semibold">
-                          {language === 'bn' ? chapter.titleBn : chapter.titleEn}
+                          {language === 'bn'
+                            ? chapter.titleBn || chapter.titleEn
+                            : chapter.titleEn || chapter.titleBn}
                         </p>
                         <p className="mt-1 text-xs tabular-nums text-slate-500">
                           {chapter.sections.length}{' '}
-                          {chapter.sections.length === 1
+                          {usingAuthenticContent
+                            ? chapter.sections.length === 1
+                              ? 'published section'
+                              : 'published sections'
+                            : chapter.sections.length === 1
                             ? 'demonstration section'
                             : 'demonstration sections'}
                         </p>
@@ -214,6 +247,10 @@ export function LabourActBrowserPage({
                   <div className="mt-2.5 space-y-1.5">
                     {activeChapter.sections.map((section) => {
                       const selected = section.id === activeSection?.id;
+                      const sectionHeading =
+                        language === 'bn'
+                          ? section.titleBn || section.sectionTitle || section.titleEn
+                          : section.titleEn || section.sectionTitle || section.titleBn;
                       return (
                         <button
                           key={section.id}
@@ -233,7 +270,7 @@ export function LabourActBrowserPage({
                             {section.sectionNumber}
                           </p>
                           <p className="mt-0.5 text-sm font-medium">
-                            {language === 'bn' ? section.titleBn : section.titleEn}
+                            {sectionHeading}
                           </p>
                         </button>
                       );
@@ -249,12 +286,16 @@ export function LabourActBrowserPage({
               </h2>
               {searchHits.length === 0 ? (
                 <div className="mt-3 rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-600">
-                  No demonstration sections matched &ldquo;{keyword}&rdquo;.
+                  No {usingAuthenticContent ? 'published' : 'demonstration'} sections matched &ldquo;{keyword}&rdquo;.
                 </div>
               ) : (
                 <div className="mt-2.5 space-y-2">
                   {searchHits.map(({ chapter, section }) => {
                     const selected = section.id === activeSection?.id;
+                    const sectionHeading =
+                      language === 'bn'
+                        ? section.titleBn || section.sectionTitle || section.titleEn
+                        : section.titleEn || section.sectionTitle || section.titleBn;
                     return (
                       <button
                         key={section.id}
@@ -274,7 +315,7 @@ export function LabourActBrowserPage({
                         </p>
                         <p className="mt-1 text-sm font-semibold">
                           <HighlightedText
-                            text={language === 'bn' ? section.titleBn : section.titleEn}
+                            text={sectionHeading}
                             query={keyword}
                           />
                         </p>
@@ -293,7 +334,15 @@ export function LabourActBrowserPage({
             <article className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
                 <p className="text-xs font-medium text-slate-500">
-                  {activeSectionChapter.chapterNumber} · {activeSection.sectionNumber} · Demonstration Text Only
+                  {activeSection.actName ? `${activeSection.actName} · ` : ''}
+                  {activeSectionChapter.chapterNumber} · {activeSection.sectionNumber} ·{' '}
+                  {activeSection.isDemo
+                    ? 'Demonstration Text Only'
+                    : `Published Verified Statutory Text${
+                        activeSection.sourcePage
+                          ? ` · Page ${activeSection.sourcePage}`
+                          : ''
+                      }`}
                 </p>
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-navy-800">
                   <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -305,8 +354,12 @@ export function LabourActBrowserPage({
                 <HighlightedText
                   text={
                     language === 'bn'
-                      ? activeSection.titleBn
-                      : activeSection.titleEn
+                      ? activeSection.titleBn ||
+                        activeSection.sectionTitle ||
+                        activeSection.titleEn
+                      : activeSection.titleEn ||
+                        activeSection.sectionTitle ||
+                        activeSection.titleBn
                   }
                   query={keyword}
                 />
@@ -315,45 +368,35 @@ export function LabourActBrowserPage({
               <p className="mt-2 text-xs text-slate-500">
                 Chapter Context:{' '}
                 {language === 'bn'
-                  ? activeSectionChapter.summaryBn
-                  : activeSectionChapter.summaryEn}
+                  ? activeSectionChapter.summaryBn || activeSectionChapter.titleBn
+                  : activeSectionChapter.summaryEn || activeSectionChapter.titleEn}
               </p>
 
               <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50/50 p-5 sm:p-6">
-                <p className="font-serif text-base leading-8 text-slate-800">
-                  <HighlightedText
-                    text={
-                      language === 'bn'
-                        ? activeSection.bodyBn
-                        : activeSection.bodyEn
-                    }
-                    query={keyword}
-                  />
+                <p className="whitespace-pre-wrap font-serif text-base leading-8 text-slate-800">
+                  <HighlightedText text={primaryText} query={keyword} />
                 </p>
               </div>
 
-              {/* Companion translation preview */}
-              <div className="mt-6 border-t border-slate-100 pt-5">
-                <p className="text-xs font-semibold text-slate-500">
-                  {language === 'bn'
-                    ? 'English Reference Text'
-                    : 'বাংলা পাঠ্য (Bangla Reference)'}
-                </p>
-                <p className="mt-2 font-serif text-sm leading-relaxed text-slate-600">
-                  <HighlightedText
-                    text={
-                      language === 'bn'
-                        ? activeSection.bodyEn
-                        : activeSection.bodyBn
-                    }
-                    query={keyword}
-                  />
-                </p>
-              </div>
+              {/* Companion translation preview when both languages exist */}
+              {secondaryText && (
+                <div className="mt-6 border-t border-slate-100 pt-5">
+                  <p className="text-xs font-semibold text-slate-500">
+                    {language === 'bn'
+                      ? 'English Reference Text'
+                      : 'বাংলা পাঠ্য (Bangla Reference)'}
+                  </p>
+                  <p className="mt-2 whitespace-pre-wrap font-serif text-sm leading-relaxed text-slate-600">
+                    <HighlightedText text={secondaryText} query={keyword} />
+                  </p>
+                </div>
+              )}
 
-              <div className="mt-6 border-t border-slate-100 pt-4 text-xs text-slate-500">
-                Indexed keywords: {activeSection.keywords.join(' · ')}
-              </div>
+              {activeSection.keywords.length > 0 && (
+                <div className="mt-6 border-t border-slate-100 pt-4 text-xs text-slate-500">
+                  Indexed keywords: {activeSection.keywords.join(' · ')}
+                </div>
+              )}
             </article>
           ) : (
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">

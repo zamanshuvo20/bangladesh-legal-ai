@@ -41,21 +41,188 @@ export interface FaqItem {
   isDemo: boolean;
 }
 
+export type LegalVerificationStatus =
+  | 'Uploaded'
+  | 'Text Extracted'
+  | 'Pending Verification'
+  | 'Verified'
+  | 'Published';
+
+export type PageExtractionMethod =
+  | 'Native PDF Text'
+  | 'OCR'
+  | 'Manual Correction';
+
+export type OcrProcessingMode = 'ben_first' | 'ben_eng' | 'table_aware';
+
+export type OcrSuspiciousSeverity = 'high' | 'medium';
+
+export interface OcrSuspiciousFlag {
+  code:
+    | 'latin_in_bangla'
+    | 'mixed_numeral_script'
+    | 'suspicious_section_ref'
+    | 'malformed_bangla_glyph'
+    | 'bijoy_or_pua_artifact'
+    | 'table_serial_anomaly'
+    | 'low_word_confidence'
+    | 'empty_or_short_ocr'
+    | 'missing_text_coverage_gap';
+  severity: OcrSuspiciousSeverity;
+  message: string;
+  excerpt?: string;
+  lineNumber?: number;
+}
+
+export type VisualVerificationState =
+  | 'directly_compared'
+  | 'persisted_metadata_only'
+  | 'not_visually_reviewed';
+
+export interface PageReviewAuditEntry {
+  id: string;
+  documentId: string;
+  pageNumber: number;
+  reviewerId: string;
+  reviewerEmail: string;
+  verificationStatus: LegalVerificationStatus;
+  visualVerificationState: VisualVerificationState;
+  originalOcrText: string;
+  editedText: string;
+  reviewNotes?: string;
+  timestamp: string;
+}
+
+export interface PageExtractionSummary {
+  pageNumber: number;
+  extractionMethod: PageExtractionMethod;
+  ocrConfidence?: number;
+  rawOcrConfidence?: number;
+  ocrMode?: OcrProcessingMode;
+  dpi?: number;
+  hadCorruptedNativeText?: boolean;
+  uncertain?: boolean;
+  suspiciousFlagCount?: number;
+  uncertainReason?: string;
+  completenessWarning?: string;
+  textCoverageRatio?: number;
+  verificationStatus?: LegalVerificationStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  originalOcrText?: string;
+  editedText?: string;
+  visualVerificationState?: VisualVerificationState;
+  reviewNotes?: string;
+  isMandatoryReview?: boolean;
+}
+
+export interface ExtractedPdfPage {
+  pageNumber: number;
+  text: string;
+  extractionMethod?: PageExtractionMethod;
+  ocrConfidence?: number;
+  rawOcrConfidence?: number;
+  ocrMode?: OcrProcessingMode;
+  dpi?: number;
+  hadCorruptedNativeText?: boolean;
+  hasCorruptedBangla?: boolean;
+  needsOcrFallback?: boolean;
+  uncertain?: boolean;
+  uncertainReason?: string;
+  suspiciousFlags?: OcrSuspiciousFlag[];
+  tableDetected?: boolean;
+  corruptedReason?: string;
+  completenessWarning?: string;
+  textCoverageRatio?: number;
+  verificationStatus?: LegalVerificationStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  originalOcrText?: string;
+  editedText?: string;
+  visualVerificationState?: VisualVerificationState;
+  reviewNotes?: string;
+  isMandatoryReview?: boolean;
+  auditHistory?: PageReviewAuditEntry[];
+}
+
+export type BanglaEncodingStatus =
+  | 'ok'
+  | 'suspected_corrupted_bangla'
+  | 'no_text_layer';
+
+export interface BanglaEncodingReport {
+  status: BanglaEncodingStatus;
+  hasCorruptedBangla: boolean;
+  suspectedBijoyEncoding: boolean;
+  affectedPages: number[];
+  banglaUnicodeCharCount: number;
+  corruptedTokenCount: number;
+  replacementCharCount: number;
+  orphanedMatraCount: number;
+  sampleCorruptedTokens: string[];
+  warningMessage?: string;
+}
+
+export interface DetectedLegalSection {
+  id: string;
+  actName: string;
+  chapterNumber: string;
+  chapterTitle: string;
+  sectionNumber: string;
+  sectionTitle: string;
+  contentBangla: string;
+  contentEnglish: string;
+  sourcePage: number;
+}
+
+export interface LegalDocumentRecord {
+  id: string;
+  actName: string;
+  fileName: string;
+  fileSizeBytes: number;
+  mimeType: 'application/pdf';
+  storageMode?: 'firestore_only';
+  fileSha256?: string;
+  storagePath?: string;
+  downloadUrl?: string;
+  pageCount: number;
+  extractedText: string;
+  sourceLanguage: 'en' | 'bn' | 'bilingual';
+  detectedSectionCount: number;
+  pageExtractions?: PageExtractionSummary[];
+  verificationStatus: LegalVerificationStatus;
+  uploadedBy: string;
+  verifiedBy?: string;
+  auditTrail?: PageReviewAuditEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ActSection {
   id: string;
   chapterId: string;
+  actName?: string;
+  chapterNumber?: string;
+  chapterTitle?: string;
   sectionNumber: string;
+  sectionTitle?: string;
   titleEn: string;
   titleBn: string;
   bodyEn: string;
   bodyBn: string;
+  contentEnglish?: string;
+  contentBangla?: string;
   keywords: string[];
-  status?: 'verified' | 'demonstration' | 'draft';
+  sourceDocumentId?: string;
+  sourcePage?: number;
+  verificationStatus?: LegalVerificationStatus;
+  status?: 'published' | 'verified' | 'demonstration' | 'draft';
   isDemo: boolean;
 }
 
 export interface ActChapter {
   id: string;
+  actName?: string;
   chapterNumber: string;
   titleEn: string;
   titleBn: string;

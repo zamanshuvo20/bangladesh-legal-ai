@@ -113,24 +113,117 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLegalDocument(data) {
+      return data.keys().hasAll([
+          'actName', 'fileName', 'fileSizeBytes', 'mimeType',
+          'pageCount', 'extractedText', 'sourceLanguage', 'detectedSectionCount',
+          'verificationStatus', 'uploadedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'actName', 'fileName', 'fileSizeBytes', 'mimeType',
+          'storageMode', 'fileSha256', 'storagePath', 'downloadUrl',
+          'pageCount', 'extractedText', 'sourceLanguage',
+          'detectedSectionCount', 'pageExtractions', 'verificationStatus',
+          'uploadedBy', 'verifiedBy', 'createdAt', 'updatedAt',
+          'auditTrail'
+        ])
+        && isStringBounded(data.actName, 2, 200)
+        && isStringBounded(data.fileName, 1, 240)
+        && data.fileSizeBytes is number
+        && data.fileSizeBytes > 0
+        && data.fileSizeBytes <= 15728640
+        && data.mimeType == 'application/pdf'
+        && (!('storageMode' in data) || data.storageMode in ['firestore_only'])
+        && (!('fileSha256' in data) || (data.fileSha256 is string && data.fileSha256.size() == 64))
+        && (!('storagePath' in data) || isStringBounded(data.storagePath, 5, 500))
+        && (!('downloadUrl' in data) || isStringBounded(data.downloadUrl, 1, 2000))
+        && data.pageCount is number
+        && data.pageCount >= 1
+        && data.pageCount <= 2000
+        && data.extractedText is string
+        && data.extractedText.size() <= 400000
+        && data.sourceLanguage in ['en', 'bn', 'bilingual']
+        && data.detectedSectionCount is number
+        && data.detectedSectionCount >= 0
+        && data.detectedSectionCount <= 500
+        && (!('pageExtractions' in data) || (
+          data.pageExtractions is list
+          && data.pageExtractions.size() <= 500
+          && (
+            data.pageExtractions.size() == 0 || (
+              data.pageExtractions[0] is map
+              && data.pageExtractions[0].keys().hasAll(['pageNumber', 'extractionMethod'])
+              && data.pageExtractions[0].keys().hasOnly([
+                'pageNumber', 'extractionMethod', 'ocrConfidence', 'rawOcrConfidence',
+                'ocrMode', 'dpi', 'hadCorruptedNativeText', 'uncertain',
+                'suspiciousFlagCount', 'uncertainReason', 'completenessWarning',
+                'textCoverageRatio', 'verificationStatus', 'reviewedBy', 'reviewedAt',
+                'originalOcrText', 'editedText', 'visualVerificationState',
+                'reviewNotes', 'isMandatoryReview'
+              ])
+              && data.pageExtractions[0].pageNumber is number
+              && data.pageExtractions[0].extractionMethod in ['Native PDF Text', 'OCR', 'Manual Correction']
+              && (!('ocrConfidence' in data.pageExtractions[0]) || (data.pageExtractions[0].ocrConfidence is number && data.pageExtractions[0].ocrConfidence >= 0 && data.pageExtractions[0].ocrConfidence <= 100))
+              && (!('rawOcrConfidence' in data.pageExtractions[0]) || (data.pageExtractions[0].rawOcrConfidence is number && data.pageExtractions[0].rawOcrConfidence >= 0 && data.pageExtractions[0].rawOcrConfidence <= 100))
+              && (!('ocrMode' in data.pageExtractions[0]) || data.pageExtractions[0].ocrMode in ['ben_first', 'ben_eng', 'table_aware'])
+              && (!('dpi' in data.pageExtractions[0]) || (data.pageExtractions[0].dpi is number && data.pageExtractions[0].dpi >= 72 && data.pageExtractions[0].dpi <= 600))
+              && (!('suspiciousFlagCount' in data.pageExtractions[0]) || (data.pageExtractions[0].suspiciousFlagCount is number && data.pageExtractions[0].suspiciousFlagCount >= 0 && data.pageExtractions[0].suspiciousFlagCount <= 50))
+              && (!('uncertainReason' in data.pageExtractions[0]) || isStringBounded(data.pageExtractions[0].uncertainReason, 0, 300))
+              && (!('completenessWarning' in data.pageExtractions[0]) || isStringBounded(data.pageExtractions[0].completenessWarning, 0, 500))
+              && (!('verificationStatus' in data.pageExtractions[0]) || data.pageExtractions[0].verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published'])
+              && (!('visualVerificationState' in data.pageExtractions[0]) || data.pageExtractions[0].visualVerificationState in ['directly_compared', 'persisted_metadata_only', 'not_visually_reviewed'])
+            )
+          )
+        ))
+        && (!('auditTrail' in data) || (data.auditTrail is list && data.auditTrail.size() <= 500))
+        && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published']
+        && isValidId(data.uploadedBy)
+        && (!('verifiedBy' in data) || isValidId(data.verifiedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidLabourSection(data) {
-      return data.keys().hasAll(['chapterId', 'chapterNumber', 'chapterTitleEn', 'chapterTitleBn', 'chapterSummaryEn', 'chapterSummaryBn', 'sectionNumber', 'titleEn', 'titleBn', 'bodyEn', 'bodyBn', 'keywords', 'status', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['chapterId', 'chapterNumber', 'chapterTitleEn', 'chapterTitleBn', 'chapterSummaryEn', 'chapterSummaryBn', 'sectionNumber', 'titleEn', 'titleBn', 'bodyEn', 'bodyBn', 'keywords', 'status', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll([
+          'chapterId', 'chapterNumber', 'chapterTitleEn', 'chapterTitleBn',
+          'chapterSummaryEn', 'chapterSummaryBn', 'sectionNumber', 'titleEn',
+          'titleBn', 'bodyEn', 'bodyBn', 'keywords', 'status', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'actName', 'chapterId', 'chapterNumber', 'chapterTitle',
+          'chapterTitleEn', 'chapterTitleBn', 'chapterSummaryEn',
+          'chapterSummaryBn', 'sectionNumber', 'sectionTitle', 'titleEn',
+          'titleBn', 'contentEnglish', 'contentBangla', 'bodyEn', 'bodyBn',
+          'keywords', 'sourceDocumentId', 'sourcePage', 'verificationStatus',
+          'status', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && (!('actName' in data) || isStringBounded(data.actName, 2, 200))
         && isValidId(data.chapterId)
-        && isStringBounded(data.chapterNumber, 2, 64)
-        && isStringBounded(data.chapterTitleEn, 2, 200)
-        && isStringBounded(data.chapterTitleBn, 2, 200)
-        && isStringBounded(data.chapterSummaryEn, 5, 600)
-        && isStringBounded(data.chapterSummaryBn, 5, 600)
-        && isStringBounded(data.sectionNumber, 2, 64)
-        && isStringBounded(data.titleEn, 2, 300)
-        && isStringBounded(data.titleBn, 2, 300)
-        && isStringBounded(data.bodyEn, 10, 8000)
-        && isStringBounded(data.bodyBn, 5, 8000)
+        && isStringBounded(data.chapterNumber, 1, 64)
+        && (!('chapterTitle' in data) || isStringBounded(data.chapterTitle, 1, 200))
+        && isStringBounded(data.chapterTitleEn, 1, 200)
+        && isStringBounded(data.chapterTitleBn, 1, 200)
+        && isStringBounded(data.chapterSummaryEn, 1, 600)
+        && isStringBounded(data.chapterSummaryBn, 1, 600)
+        && isStringBounded(data.sectionNumber, 1, 64)
+        && (!('sectionTitle' in data) || isStringBounded(data.sectionTitle, 1, 300))
+        && isStringBounded(data.titleEn, 1, 300)
+        && isStringBounded(data.titleBn, 1, 300)
+        && data.bodyEn is string
+        && data.bodyEn.size() <= 16000
+        && data.bodyBn is string
+        && data.bodyBn.size() <= 16000
+        && (data.bodyEn.size() >= 5 || data.bodyBn.size() >= 5)
+        && (!('contentEnglish' in data) || (data.contentEnglish is string && data.contentEnglish.size() <= 16000))
+        && (!('contentBangla' in data) || (data.contentBangla is string && data.contentBangla.size() <= 16000))
         && data.keywords is list
         && data.keywords.size() <= 20
         && (data.keywords.size() == 0 || data.keywords[0] is string)
-        && data.status in ['verified', 'demonstration', 'draft']
+        && (!('sourceDocumentId' in data) || isValidId(data.sourceDocumentId))
+        && (!('sourcePage' in data) || (data.sourcePage is number && data.sourcePage >= 1 && data.sourcePage <= 2000))
+        && (!('verificationStatus' in data) || data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published'])
+        && data.status in ['published', 'verified', 'demonstration', 'draft']
         && data.isDemo is bool
         && isStringBounded(data.createdBy, 1, 128)
         && data.createdAt is timestamp
@@ -141,10 +234,10 @@ service cloud.firestore {
       return data.keys().hasAll(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.sectionId)
-        && isStringBounded(data.chapterNumber, 2, 64)
-        && isStringBounded(data.sectionNumber, 2, 64)
+        && isStringBounded(data.chapterNumber, 1, 64)
+        && isStringBounded(data.sectionNumber, 1, 64)
         && data.language in ['en', 'bn']
-        && isStringBounded(data.content, 10, 4000)
+        && isStringBounded(data.content, 5, 4000)
         && data.embeddingStatus in ['pending_vector_index', 'indexed']
         && data.isDemo is bool
         && isStringBounded(data.createdBy, 1, 128)
@@ -248,10 +341,39 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(faqId) && isAdmin();
     }
 
-    // 4. labour_sections collection (Public read for verified/demonstration, Admin write)
+    // 4. legal_documents collection (Admin-only PDF source metadata & extracted text)
+    match /legal_documents/{documentId} {
+      allow get: if isSignedIn() && isValidId(documentId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(documentId)
+        && isValidLegalDocument(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(documentId)
+        && isValidLegalDocument(incoming())
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(documentId) && isAdmin();
+    }
+
+    // 5. labour_sections collection (Public read ONLY when Published or legacy verified/demonstration, Admin write)
     match /labour_sections/{sectionId} {
-      allow get: if isValidId(sectionId) && (existing().status in ['verified', 'demonstration'] || isAdmin());
-      allow list: if existing().status in ['verified', 'demonstration'] || isAdmin();
+      allow get: if isValidId(sectionId) && (
+        existing().verificationStatus == 'Published' ||
+        (!('verificationStatus' in existing()) && existing().status in ['verified', 'demonstration']) ||
+        isAdmin()
+      );
+      allow list: if (
+        existing().verificationStatus == 'Published' ||
+        (!('verificationStatus' in existing()) && existing().status in ['verified', 'demonstration']) ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(sectionId)
         && isValidLabourSection(incoming())
@@ -269,7 +391,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(sectionId) && isAdmin();
     }
 
-    // 5. legal_chunks collection (Authorized lawyers read, Admin write - Vector Search ready)
+    // 6. legal_chunks collection (Authorized lawyers read, Admin write - Vector Search ready)
     match /legal_chunks/{chunkId} {
       allow get: if isSignedIn() && isValidId(chunkId) && isAuthorizedLawyer();
       allow list: if isAuthorizedLawyer();
@@ -290,7 +412,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(chunkId) && isAdmin();
     }
 
-    // 6. ai_responses collection (Authorized lawyers read/create/review)
+    // 7. ai_responses collection (Authorized lawyers read/create/review)
     match /ai_responses/{responseId} {
       allow get: if isSignedIn() && isValidId(responseId) && isAuthorizedLawyer();
       allow list: if isAuthorizedLawyer();
@@ -318,7 +440,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(responseId) && isAdmin();
     }
 
-    // 7. validation_feedback collection (Authorized lawyers create/read, Admin delete)
+    // 8. validation_feedback collection (Authorized lawyers create/read, Admin delete)
     match /validation_feedback/{feedbackId} {
       allow get: if isSignedIn() && isValidId(feedbackId) && isAuthorizedLawyer();
       allow list: if isAuthorizedLawyer();

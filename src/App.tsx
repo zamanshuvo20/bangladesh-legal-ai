@@ -16,6 +16,7 @@ import {
   DEMO_FAQS,
   DEMO_LAWYER_REVIEWS,
   DEMO_LAWYERS,
+  DEMO_LEGAL_DOCUMENTS,
 } from './data/demoData';
 import { signOutFirebase } from './services/authService';
 import { auth } from './services/firebase';
@@ -23,21 +24,30 @@ import {
   createAuthorizedLawyerInFirestore,
   createFaqInFirestore,
   createLabourSectionInFirestore,
+  createLegalDocumentRecord,
   deleteFaqInFirestore,
+  deleteLegalDocumentRecord,
+  deleteLegalSectionInFirestore,
   ensureUserProfile,
+  saveLegalSectionsFromDocument,
   seedDemoContentToFirestore,
   setFaqPublishedInFirestore,
+  setLegalSectionVerificationStatus,
   submitValidationDecisionInFirestore,
   subscribeAiResponses,
   subscribeAllFaqsForAdmin,
+  subscribeAllLabourSectionsForAdmin,
   subscribeAllUsers,
   subscribeAuthorizedLawyers,
   subscribeLegalChunks,
+  subscribeLegalDocumentsForAdmin,
   subscribePublicLabourSections,
   subscribePublishedFaqs,
   subscribeValidationFeedback,
   toggleLawyerStatusInFirestore,
   updateFaqInFirestore,
+  updateLegalDocumentRecord,
+  updateLegalSectionInFirestore,
   updateUserRoleAsAdmin,
 } from './services/firestoreService';
 import {
@@ -45,8 +55,10 @@ import {
   validateFaqInput,
   type FaqMutationInput,
 } from './utils/faqValidation';
+import type { LegalSectionSaveInput } from './utils/legalDocumentParser';
 import type {
   ActChapter,
+  ActSection,
   AppPage,
   AuthorizedLawyer,
   ChatSessionSummary,
@@ -55,12 +67,20 @@ import type {
   Language,
   LawyerReviewItem,
   LegalChunkItem,
+  LegalDocumentRecord,
+  LegalVerificationStatus,
+  PageExtractionSummary,
+  PageReviewAuditEntry,
   ReviewStatus,
   SystemActivityItem,
   UserProfile,
   UserRole,
 } from './types/legal';
-import { canAccessPage, resolveFaqViewState } from './utils/legalSearch';
+import {
+  canAccessPage,
+  resolveFaqViewState,
+  resolveLabourActViewState,
+} from './utils/legalSearch';
 import { resolveEffectiveUserRole } from './utils/adminAuth';
 
 export default function App() {
@@ -86,8 +106,21 @@ export default function App() {
     DEMO_FAQS.map((item) => ({ ...item, published: true }))
   );
 
-  // Other workspace collections
-  const [chapters, setChapters] = useState<ActChapter[]>(DEMO_CHAPTERS);
+  // Legal Act & Document Management state
+  const [firestoreLabourChapters, setFirestoreLabourChapters] = useState<
+    ActChapter[]
+  >([]);
+  const [sessionDemoChapters, setSessionDemoChapters] =
+    useState<ActChapter[]>(DEMO_CHAPTERS);
+  const [adminLegalDocuments, setAdminLegalDocuments] = useState<
+    LegalDocumentRecord[]
+  >([]);
+  const [sessionDemoLegalDocuments, setSessionDemoLegalDocuments] = useState<
+    LegalDocumentRecord[]
+  >(DEMO_LEGAL_DOCUMENTS);
+  const [adminLabourSections, setAdminLabourSections] = useState<ActSection[]>(
+    []
+  );
   const [chatSessions, setChatSessions] =
     useState<ChatSessionSummary[]>(DEMO_CHAT_SESSIONS);
   const [reviews, setReviews] =
@@ -103,6 +136,11 @@ export default function App() {
     firestoreFaqs,
     demoFaqs: filterPublicFaqs(sessionDemoFaqs),
     demoModeEnabled: faqDemoMode,
+  });
+
+  const labourActView = resolveLabourActViewState({
+    firestoreChapters: firestoreLabourChapters,
+    demoChapters: sessionDemoChapters,
   });
 
   const isFirebaseAuthenticated = Boolean(firebaseUser && userProfile);
@@ -135,6 +173,8 @@ export default function App() {
         setUserProfile(null);
         setUsers([]);
         setAdminFirestoreFaqs([]);
+        setAdminLegalDocuments([]);
+        setAdminLabourSections([]);
       }
       setAuthReady(true);
     });
@@ -172,9 +212,7 @@ export default function App() {
   useEffect(() => {
     const unsubSections = subscribePublicLabourSections(
       (liveChapters) => {
-        if (liveChapters.length > 0) {
-          setChapters(liveChapters);
-        }
+        setFirestoreLabourChapters(liveChapters);
       },
       (err) => {
         console.warn('Firestore sections subscription notice:', err.message);
@@ -269,6 +307,22 @@ export default function App() {
         subscribeAllFaqsForAdmin(
           (allFaqs) => setAdminFirestoreFaqs(allFaqs),
           (err) => console.warn('admin faqs listener notice:', err.message)
+        )
+      );
+
+      unsubs.push(
+        subscribeLegalDocumentsForAdmin(
+          (docs) => setAdminLegalDocuments(docs),
+          (err) =>
+            console.warn('admin legal_documents listener notice:', err.message)
+        )
+      );
+
+      unsubs.push(
+        subscribeAllLabourSectionsForAdmin(
+          (sections) => setAdminLabourSections(sections),
+          (err) =>
+            console.warn('admin labour_sections listener notice:', err.message)
         )
       );
     }
@@ -466,7 +520,9 @@ export default function App() {
     titleEn: string,
     bodyEn: string
   ) => {
-    const targetChapter = chapters.find((c) => c.id === chapterId) ?? chapters[0];
+    const targetChapter =
+      labourActView.activeChapters.find((c) => c.id === chapterId) ??
+      labourActView.activeChapters[0];
     if (isFirebaseAuthenticated && targetChapter) {
       await createLabourSectionInFirestore({
         chapter: targetChapter,
@@ -476,7 +532,7 @@ export default function App() {
       });
     } else {
       const newSecId = `sec-${Date.now()}`;
-      setChapters((prev) =>
+      setSessionDemoChapters((prev) =>
         prev.map((ch) =>
           ch.id === chapterId
             ? {
@@ -501,10 +557,142 @@ export default function App() {
       );
     }
     recordActivity(
-      'Added Labour Act section',
+      'Added Labour Act demonstration excerpt',
       `${sectionNumber} · ${titleEn}`,
       'document'
     );
+  };
+
+  const handleCreateDocumentRecord = async (params: {
+    documentId: string;
+    actName: string;
+    fileName: string;
+    fileSizeBytes: number;
+    fileSha256?: string;
+    pageCount: number;
+    extractedText: string;
+    sourceLanguage: 'en' | 'bn' | 'bilingual';
+    detectedSectionCount: number;
+    pageExtractions?: PageExtractionSummary[];
+    auditTrail?: PageReviewAuditEntry[];
+    verificationStatus: LegalVerificationStatus;
+  }) => {
+    let docId = params.documentId;
+    if (isFirebaseAuthenticated) {
+      docId = await createLegalDocumentRecord(params);
+    }
+    const newDoc: LegalDocumentRecord = {
+      id: docId,
+      actName: params.actName,
+      fileName: params.fileName,
+      fileSizeBytes: params.fileSizeBytes,
+      mimeType: 'application/pdf',
+      fileSha256: params.fileSha256,
+      pageCount: params.pageCount,
+      extractedText: params.extractedText,
+      sourceLanguage: params.sourceLanguage,
+      detectedSectionCount: params.detectedSectionCount,
+      pageExtractions: params.pageExtractions,
+      auditTrail: params.auditTrail,
+      verificationStatus: params.verificationStatus,
+      uploadedBy: userProfile?.uid || 'admin-system',
+      createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    setSessionDemoLegalDocuments((prev) => [newDoc, ...prev.filter((d) => d.id !== docId)]);
+    recordActivity(
+      'Extracted & saved legal PDF metadata',
+      `${params.actName} (${params.fileName})`,
+      'document'
+    );
+    return docId;
+  };
+
+  const handleUpdateDocumentRecord = async (
+    documentId: string,
+    updates: {
+      actName?: string;
+      pageCount?: number;
+      extractedText?: string;
+      sourceLanguage?: 'en' | 'bn' | 'bilingual';
+      detectedSectionCount?: number;
+      pageExtractions?: PageExtractionSummary[];
+      auditTrail?: PageReviewAuditEntry[];
+      verificationStatus?: LegalVerificationStatus;
+    }
+  ) => {
+    if (isFirebaseAuthenticated) {
+      await updateLegalDocumentRecord(documentId, updates);
+    }
+    setSessionDemoLegalDocuments((prev) =>
+      prev.map((d) =>
+        d.id === documentId
+          ? {
+              ...d,
+              ...updates,
+              pageExtractions: updates.pageExtractions ?? d.pageExtractions,
+              auditTrail: updates.auditTrail ?? d.auditTrail,
+              updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+            }
+          : d
+      )
+    );
+    recordActivity(
+      'Updated legal document record',
+      updates.verificationStatus
+        ? `${documentId} (${updates.verificationStatus})`
+        : documentId,
+      'document'
+    );
+  };
+
+  const handleDeleteDocumentRecord = async (documentId: string) => {
+    if (isFirebaseAuthenticated) {
+      await deleteLegalDocumentRecord(documentId);
+    }
+    setSessionDemoLegalDocuments((prev) => prev.filter((d) => d.id !== documentId));
+    recordActivity('Deleted legal document record', documentId, 'document');
+  };
+
+  const handleSaveExtractedSections = async (
+    sections: LegalSectionSaveInput[]
+  ) => {
+    const ids = await saveLegalSectionsFromDocument(sections);
+    recordActivity(
+      'Saved extracted legal sections',
+      `${ids.length} sections (Pending Verification)`,
+      'document'
+    );
+    return ids;
+  };
+
+  const handleUpdateLabourSection = async (
+    sectionId: string,
+    input: LegalSectionSaveInput
+  ) => {
+    await updateLegalSectionInFirestore(sectionId, input);
+    recordActivity(
+      'Edited legal section',
+      `${input.sectionNumber} · ${input.verificationStatus}`,
+      'document'
+    );
+  };
+
+  const handleSetSectionVerificationStatus = async (
+    sectionId: string,
+    status: LegalVerificationStatus
+  ) => {
+    await setLegalSectionVerificationStatus(sectionId, status);
+    recordActivity(
+      `Marked legal section ${status}`,
+      sectionId,
+      'document'
+    );
+  };
+
+  const handleDeleteLabourSection = async (sectionId: string) => {
+    await deleteLegalSectionInFirestore(sectionId);
+    recordActivity('Deleted legal section', sectionId, 'document');
   };
 
   const handleToggleLawyerStatus = async (id: string) => {
@@ -588,7 +776,8 @@ export default function App() {
     if (activePage === 'act') {
       return (
         <LabourActBrowserPage
-          chapters={chapters}
+          chapters={labourActView.activeChapters}
+          usingAuthenticContent={labourActView.usingAuthenticContent}
           language={language}
           onLanguageChange={setLanguage}
         />
@@ -678,8 +867,21 @@ export default function App() {
           onUpdateFaq={handleUpdateFaq}
           onToggleFaqPublished={handleToggleFaqPublished}
           onDeleteFaq={handleDeleteFaq}
-          chapters={chapters}
+          chapters={labourActView.activeChapters}
           legalChunks={legalChunks}
+          legalDocuments={
+            adminLegalDocuments.length > 0
+              ? adminLegalDocuments
+              : sessionDemoLegalDocuments
+          }
+          adminSections={adminLabourSections}
+          onCreateDocumentRecord={handleCreateDocumentRecord}
+          onUpdateDocumentRecord={handleUpdateDocumentRecord}
+          onDeleteDocumentRecord={handleDeleteDocumentRecord}
+          onSaveExtractedSections={handleSaveExtractedSections}
+          onUpdateLabourSection={handleUpdateLabourSection}
+          onSetSectionVerificationStatus={handleSetSectionVerificationStatus}
+          onDeleteLabourSection={handleDeleteLabourSection}
           onAddSection={handleAddSection}
           lawyers={lawyers}
           users={users}

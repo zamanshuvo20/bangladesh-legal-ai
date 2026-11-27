@@ -12,9 +12,14 @@ import {
 import { useState } from 'react';
 import type {
   ActChapter,
+  ActSection,
   AuthorizedLawyer,
   FaqItem,
   LegalChunkItem,
+  LegalDocumentRecord,
+  LegalVerificationStatus,
+  PageExtractionSummary,
+  PageReviewAuditEntry,
   SystemActivityItem,
   UserProfile,
   UserRole,
@@ -24,7 +29,9 @@ import {
   validateFaqInput,
   type FaqMutationInput,
 } from '../utils/faqValidation';
+import type { LegalSectionSaveInput } from '../utils/legalDocumentParser';
 import { LegalDisclaimer } from './LegalDisclaimer';
+import { LegalDocumentManager } from './LegalDocumentManager';
 
 interface AdminDashboardPageProps {
   isFirebaseAuthenticated: boolean;
@@ -35,6 +42,48 @@ interface AdminDashboardPageProps {
   onDeleteFaq: (id: string) => Promise<void> | void;
   chapters: ActChapter[];
   legalChunks: LegalChunkItem[];
+  legalDocuments: LegalDocumentRecord[];
+  adminSections: ActSection[];
+  onCreateDocumentRecord: (params: {
+    documentId: string;
+    actName: string;
+    fileName: string;
+    fileSizeBytes: number;
+    fileSha256?: string;
+    pageCount: number;
+    extractedText: string;
+    sourceLanguage: 'en' | 'bn' | 'bilingual';
+    detectedSectionCount: number;
+    pageExtractions?: PageExtractionSummary[];
+    auditTrail?: PageReviewAuditEntry[];
+    verificationStatus: LegalVerificationStatus;
+  }) => Promise<string>;
+  onUpdateDocumentRecord: (
+    documentId: string,
+    updates: {
+      actName?: string;
+      pageCount?: number;
+      extractedText?: string;
+      sourceLanguage?: 'en' | 'bn' | 'bilingual';
+      detectedSectionCount?: number;
+      pageExtractions?: PageExtractionSummary[];
+      auditTrail?: PageReviewAuditEntry[];
+      verificationStatus?: LegalVerificationStatus;
+    }
+  ) => Promise<void>;
+  onDeleteDocumentRecord: (documentId: string) => Promise<void>;
+  onSaveExtractedSections: (
+    sections: LegalSectionSaveInput[]
+  ) => Promise<string[]>;
+  onUpdateLabourSection: (
+    sectionId: string,
+    input: LegalSectionSaveInput
+  ) => Promise<void>;
+  onSetSectionVerificationStatus: (
+    sectionId: string,
+    status: LegalVerificationStatus
+  ) => Promise<void>;
+  onDeleteLabourSection: (sectionId: string) => Promise<void>;
   onAddSection: (
     chapterId: string,
     sectionNumber: string,
@@ -63,6 +112,15 @@ export function AdminDashboardPage({
   onDeleteFaq,
   chapters,
   legalChunks,
+  legalDocuments,
+  adminSections,
+  onCreateDocumentRecord,
+  onUpdateDocumentRecord,
+  onDeleteDocumentRecord,
+  onSaveExtractedSections,
+  onUpdateLabourSection,
+  onSetSectionVerificationStatus,
+  onDeleteLabourSection,
   onAddSection,
   lawyers,
   users,
@@ -93,13 +151,6 @@ export function AdminDashboardPage({
   const [confirmDeleteFaqId, setConfirmDeleteFaqId] = useState<string | null>(
     null
   );
-
-  // Legal section form state
-  const [targetChapterId, setTargetChapterId] = useState(chapters[0]?.id ?? '');
-  const [secNum, setSecNum] = useState('');
-  const [secTitle, setSecTitle] = useState('');
-  const [secBody, setSecBody] = useState('');
-  const [secError, setSecError] = useState<string | null>(null);
 
   // Lawyer form state
   const [lawyerUid, setLawyerUid] = useState('');
@@ -228,37 +279,6 @@ export function AdminDashboardPage({
     }
   };
 
-  const handleSectionSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !targetChapterId ||
-      !secNum.trim() ||
-      !secTitle.trim() ||
-      !secBody.trim()
-    ) {
-      setSecError(
-        'Chapter, section number, title, and excerpt body are required.'
-      );
-      return;
-    }
-    try {
-      await onAddSection(
-        targetChapterId,
-        secNum.trim(),
-        secTitle.trim(),
-        secBody.trim()
-      );
-      setSecNum('');
-      setSecTitle('');
-      setSecBody('');
-      setSecError(null);
-    } catch (err) {
-      setSecError(
-        err instanceof Error ? err.message : 'Failed to save Labour Act section.'
-      );
-    }
-  };
-
   const handleLawyerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
@@ -339,7 +359,10 @@ export function AdminDashboardPage({
         {(
           [
             { id: 'faqs', label: `Manage FAQs (${faqs.length})` },
-            { id: 'documents', label: `Legal Documents (${chapters.length})` },
+            {
+              id: 'documents',
+              label: `Legal Documents (${legalDocuments.length})`,
+            },
             { id: 'lawyers', label: `Authorized Lawyers (${lawyers.length})` },
             { id: 'users', label: `User Roles (${users.length})` },
             { id: 'activity', label: `System Activity (${activityLogs.length})` },
@@ -679,153 +702,23 @@ export function AdminDashboardPage({
         </div>
       )}
 
-      {/* Tab 2: Manage Legal Documents & Vector Chunks */}
+      {/* Tab 2: Manage Legal Documents & Statutory Verification Workflow */}
       {activeTab === 'documents' && (
-        <div className="mt-8 grid gap-8 lg:grid-cols-12">
-          <form
-            onSubmit={(e) => void handleSectionSubmit(e)}
-            className="h-fit rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5"
-          >
-            <h2 className="text-base font-semibold text-navy-900">
-              Add Labour Act Section &amp; Vector Chunk
-            </h2>
-            <div className="mt-4 space-y-4">
-              <div>
-                <label
-                  htmlFor="admin-doc-chapter"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Target Chapter
-                </label>
-                <select
-                  id="admin-doc-chapter"
-                  value={targetChapterId}
-                  onChange={(e) => setTargetChapterId(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                >
-                  {chapters.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.chapterNumber}: {ch.titleEn}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-sec-num"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Section Number
-                </label>
-                <input
-                  id="admin-sec-num"
-                  type="text"
-                  value={secNum}
-                  onChange={(e) => setSecNum(e.target.value)}
-                  placeholder="e.g., Section 117"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-sec-title"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Section Title
-                </label>
-                <input
-                  id="admin-sec-title"
-                  type="text"
-                  value={secTitle}
-                  onChange={(e) => setSecTitle(e.target.value)}
-                  placeholder="e.g., Annual Leave with Wages"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-sec-body"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Section Text
-                </label>
-                <textarea
-                  id="admin-sec-body"
-                  rows={3}
-                  value={secBody}
-                  onChange={(e) => setSecBody(e.target.value)}
-                  placeholder="Paste verified Gazette clause or demonstration excerpt..."
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              {secError && (
-                <p className="text-xs font-medium text-red-700">{secError}</p>
-              )}
-
-              <button
-                type="submit"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-navy-800"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Save Section &amp; Queue Vector Chunk
-              </button>
-            </div>
-          </form>
-
-          <div className="space-y-4 lg:col-span-7">
-            {chapters.map((chapter) => (
-              <div
-                key={chapter.id}
-                className="rounded-xl border border-slate-200 bg-white p-5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="font-mono text-xs font-medium text-blue-700">
-                      {chapter.chapterNumber}
-                    </p>
-                    <h3 className="mt-0.5 text-base font-semibold text-navy-900">
-                      {chapter.titleEn}
-                    </h3>
-                  </div>
-                  <span className="text-xs font-medium tabular-nums text-slate-500">
-                    {chapter.sections.length} sections
-                  </span>
-                </div>
-                <ul className="mt-3 divide-y divide-slate-100 border-t border-slate-100 text-xs text-slate-700">
-                  {chapter.sections.map((sec) => (
-                    <li
-                      key={sec.id}
-                      className="flex items-center justify-between py-2"
-                    >
-                      <span>
-                        <span className="font-mono font-semibold text-navy-900">
-                          {sec.sectionNumber}
-                        </span>{' '}
-                        · {sec.titleEn}
-                      </span>
-                      <span className="text-slate-500">
-                        {sec.isDemo ? 'Demo' : 'Verified'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600">
-              <p className="font-semibold text-navy-900">
-                Firestore Vector Search Preparation (`legal_chunks`)
-              </p>
-              <p className="mt-1 tabular-nums">
-                {legalChunks.length} chunk documents tracked in `legal_chunks` ready for embedding generation and Firestore vector index configuration.
-              </p>
-            </div>
-          </div>
-        </div>
+        <LegalDocumentManager
+          isFirebaseAuthenticated={isFirebaseAuthenticated}
+          legalDocuments={legalDocuments}
+          adminSections={adminSections}
+          chapters={chapters}
+          legalChunks={legalChunks}
+          onCreateDocumentRecord={onCreateDocumentRecord}
+          onUpdateDocumentRecord={onUpdateDocumentRecord}
+          onDeleteDocumentRecord={onDeleteDocumentRecord}
+          onSaveExtractedSections={onSaveExtractedSections}
+          onUpdateLabourSection={onUpdateLabourSection}
+          onSetSectionVerificationStatus={onSetSectionVerificationStatus}
+          onDeleteLabourSection={onDeleteLabourSection}
+          onAddDemoSection={onAddSection}
+        />
       )}
 
       {/* Tab 3: Manage Authorized Lawyers */}

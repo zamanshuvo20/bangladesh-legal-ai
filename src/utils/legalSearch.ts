@@ -86,6 +86,52 @@ export function filterFaqs(
   });
 }
 
+export interface LabourActViewState {
+  activeChapters: ActChapter[];
+  usingAuthenticContent: boolean;
+  publishedSectionCount: number;
+}
+
+export function resolveLabourActViewState(params: {
+  firestoreChapters: ActChapter[];
+  demoChapters: ActChapter[];
+}): LabourActViewState {
+  const authenticChapters: ActChapter[] = [];
+  let publishedSectionCount = 0;
+
+  for (const chapter of params.firestoreChapters) {
+    const authenticSections = chapter.sections.filter(
+      (sec) =>
+        !sec.isDemo &&
+        (sec.verificationStatus === 'Published' ||
+          sec.status === 'published' ||
+          sec.status === 'verified')
+    );
+    if (authenticSections.length > 0) {
+      publishedSectionCount += authenticSections.length;
+      authenticChapters.push({
+        ...chapter,
+        sections: authenticSections,
+        isDemo: false,
+      });
+    }
+  }
+
+  if (authenticChapters.length > 0) {
+    return {
+      activeChapters: authenticChapters,
+      usingAuthenticContent: true,
+      publishedSectionCount,
+    };
+  }
+
+  return {
+    activeChapters: params.demoChapters,
+    usingAuthenticContent: false,
+    publishedSectionCount: 0,
+  };
+}
+
 export interface SectionSearchHit {
   chapter: ActChapter;
   section: ActSection;
@@ -106,12 +152,18 @@ export function searchActSections(
       }
 
       const searchable = [
+        chapter.actName ?? '',
         chapter.chapterNumber,
         chapter.titleEn,
         chapter.titleBn,
+        section.actName ?? '',
+        section.chapterTitle ?? '',
         section.sectionNumber,
+        section.sectionTitle ?? '',
         section.titleEn,
         section.titleBn,
+        section.contentEnglish ?? '',
+        section.contentBangla ?? '',
         section.bodyEn,
         section.bodyBn,
         ...section.keywords,

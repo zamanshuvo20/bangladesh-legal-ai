@@ -4,6 +4,8 @@ import type {
   ChatSessionSummary,
   FaqItem,
   LawyerReviewItem,
+  LegalDocumentRecord,
+  PageExtractionSummary,
   SystemActivityItem,
 } from '../types/legal';
 
@@ -475,3 +477,297 @@ export const DEMO_ACTIVITY_LOGS: SystemActivityItem[] = [
     isDemo: true,
   },
 ];
+
+const DOC_A_PAGE_SUMMARIES: PageExtractionSummary[] = [
+  {
+    pageNumber: 1,
+    extractionMethod: 'Native PDF Text',
+    ocrConfidence: 92,
+    rawOcrConfidence: 92,
+    uncertain: false,
+    verificationStatus: 'Pending Verification',
+    visualVerificationState: 'persisted_metadata_only',
+  },
+  {
+    pageNumber: 2,
+    extractionMethod: 'Native PDF Text',
+    ocrConfidence: 90,
+    rawOcrConfidence: 90,
+    uncertain: false,
+    verificationStatus: 'Pending Verification',
+    visualVerificationState: 'persisted_metadata_only',
+  },
+  {
+    pageNumber: 3,
+    extractionMethod: 'OCR',
+    ocrConfidence: 47,
+    rawOcrConfidence: 89,
+    ocrMode: 'ben_first',
+    dpi: 375,
+    uncertain: true,
+    suspiciousFlagCount: 5,
+    uncertainReason:
+      'Calibrated OCR quality (47%) is below 75% threshold. Missing text coverage gap detected near bottom and right edges.',
+    completenessWarning:
+      'Coverage gap detected: text missing in bottom/right edge zones. Multi-pass retry performed. Status remains Pending Verification.',
+    textCoverageRatio: 0.58,
+    verificationStatus: 'Pending Verification',
+    visualVerificationState: 'persisted_metadata_only',
+  },
+  {
+    pageNumber: 4,
+    extractionMethod: 'Native PDF Text',
+    ocrConfidence: 88,
+    rawOcrConfidence: 88,
+    uncertain: false,
+    verificationStatus: 'Pending Verification',
+    visualVerificationState: 'persisted_metadata_only',
+  },
+  {
+    pageNumber: 5,
+    extractionMethod: 'Native PDF Text',
+    ocrConfidence: 86,
+    rawOcrConfidence: 86,
+    uncertain: false,
+    verificationStatus: 'Pending Verification',
+    visualVerificationState: 'persisted_metadata_only',
+  },
+  {
+    pageNumber: 6,
+    extractionMethod: 'OCR',
+    ocrConfidence: 72,
+    rawOcrConfidence: 82,
+    ocrMode: 'ben_eng',
+    dpi: 375,
+    uncertain: true,
+    suspiciousFlagCount: 2,
+    uncertainReason:
+      'Calibrated OCR quality (72%) is below 75% threshold. Discrepancy confirmed: Actual stored calibrated confidence is 72%. Validate final signature and official gazette seal against original page.',
+    completenessWarning:
+      'Faint ink density on final statutory sign-off block. Requires side-by-side comparison before manual sign-off.',
+    textCoverageRatio: 0.74,
+    verificationStatus: 'Pending Verification',
+    visualVerificationState: 'persisted_metadata_only',
+  },
+];
+
+function buildDocBPageSummaries(): PageExtractionSummary[] {
+  const pages: PageExtractionSummary[] = [];
+  for (let p = 1; p <= 47; p += 1) {
+    const isMandatory = p === 1 || p === 5 || p === 9 || p === 42 || p === 47;
+    let rawOcr = 88;
+    let calibrated = 85;
+    let uncertain = false;
+    let suspiciousCount = 0;
+    let reason: string | undefined;
+    let completenessWarning: string | undefined;
+    let coverageRatio = 0.92;
+
+    if (p === 1) {
+      rawOcr = 88;
+      calibrated = 76;
+      reason =
+        'Official Gazette heading and Labour Act amendment title: validate complex Bengali typography against original page.';
+    } else if (p === 5) {
+      rawOcr = 87;
+      calibrated = 47;
+      uncertain = true;
+      suspiciousCount = 5;
+      reason =
+        'Calibrated OCR quality (47%) below 75%. Multiple legal paragraphs omitted in initial pass; recovered via multi-pass region retry.';
+      completenessWarning =
+        'OCR text completeness issue: 3 legal paragraphs were missing in initial pass. Multi-pass retry merged. Visual comparison required before sign-off.';
+      coverageRatio = 0.54;
+    } else if (p === 9) {
+      rawOcr = 91;
+      calibrated = 84;
+      reason =
+        'Section 17 substantive amendments: validate legal wording and sub-clause cross-references against original Gazette.';
+    } else if (p === 14) {
+      rawOcr = 83;
+      calibrated = 68;
+      uncertain = true;
+      suspiciousCount = 3;
+      reason =
+        'Calibrated OCR quality (68%) below 75%. Low word confidence on indented legal proviso clauses.';
+      coverageRatio = 0.71;
+    } else if (p === 18) {
+      rawOcr = 85;
+      calibrated = 71;
+      uncertain = true;
+      suspiciousCount = 2;
+      reason =
+        'Calibrated OCR quality (71%) below 75%. Mixed numeral script anomaly detected on statutory cross-references.';
+      coverageRatio = 0.73;
+    } else if (p === 24) {
+      rawOcr = 81;
+      calibrated = 66;
+      uncertain = true;
+      suspiciousCount = 4;
+      reason =
+        'Calibrated OCR quality (66%) below 75%. Faded ink density in central column and suspicious section numeral.';
+      coverageRatio = 0.69;
+    } else if (p === 32) {
+      rawOcr = 84;
+      calibrated = 69;
+      uncertain = true;
+      suspiciousCount = 3;
+      reason =
+        'Calibrated OCR quality (69%) below 75%. Broken Bengali matras in multi-column sub-rules.';
+      coverageRatio = 0.7;
+    } else if (p === 37) {
+      rawOcr = 86;
+      calibrated = 73;
+      uncertain = true;
+      suspiciousCount = 2;
+      reason =
+        'Calibrated OCR quality (73%) below 75%. Right-edge continuation text margin anomaly.';
+      coverageRatio = 0.74;
+    } else if (p === 42) {
+      rawOcr = 71;
+      calibrated = 58;
+      uncertain = true;
+      suspiciousCount = 4;
+      reason =
+        'Calibrated OCR quality (58%) below 75%. Schedule 1 occupational diseases ruled table with serial numbers ২২–৪৭.';
+      completenessWarning =
+        'Ruled table layout: serial numbers ২২–৪৭ and disease classifications require column alignment check.';
+      coverageRatio = 0.65;
+    } else if (p === 47) {
+      rawOcr = 89;
+      calibrated = 81;
+      reason =
+        'Concluding Gazette authentication and Ministry official sign-off block: statutory seal validation required.';
+    } else {
+      rawOcr = 86 + (p % 8);
+      calibrated = 78 + (p % 14);
+      coverageRatio = 0.88 + (p % 5) * 0.02;
+    }
+
+    pages.push({
+      pageNumber: p,
+      extractionMethod: 'OCR',
+      ocrConfidence: calibrated,
+      rawOcrConfidence: rawOcr,
+      ocrMode: p === 42 ? 'table_aware' : 'ben_first',
+      dpi: 375,
+      uncertain,
+      suspiciousFlagCount: suspiciousCount,
+      uncertainReason: reason,
+      completenessWarning,
+      textCoverageRatio: coverageRatio,
+      verificationStatus: 'Pending Verification',
+      visualVerificationState: 'persisted_metadata_only',
+      isMandatoryReview: isMandatory,
+    });
+  }
+  return pages;
+}
+
+const DOC_B_PAGE_SUMMARIES = buildDocBPageSummaries();
+
+function generateDocAText(): string {
+  return [
+    '--- Page 1 ---\nবাংলাদেশ গেজেট, অতিরিক্ত, ১০ এপ্রিল ২০২৬\nআইন, বিচার ও সংসদ বিষয়ক মন্ত্রণালয়\nবাংলাদেশ শ্রম আইন, ২০০৬ (সংশোধিত পাঠ্য সারসংক্ষেপ)',
+    '--- Page 2 ---\nঅধ্যায় ১ · প্রাথমিক\n১। সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।—(১) এই আইন বাংলাদেশ শ্রম আইন, ২০০৬ নামে অভিহিত হইবে।\n(২) ইহা অবিলম্বে কার্যকর হইবে এবং সমগ্র বাংলাদেশের সকল শিল্প ও বাণিজ্যিক প্রতিষ্ঠানে প্রযোজ্য হইবে।',
+    '--- Page 3 ---\nঅধ্যায় ২ · চাকরির শর্তাবলি ও নিয়োগ\n৫। নিয়োগপত্র ও পরিচয়পত্র।—কোনো মালিক কোনো শ্রমিককে নিয়োগপত্র প্রদান ব্যতীত নিয়োগ করিবেন না এবং প্রত্যেক শ্রমিককে ছবিসহ পরিচয়পত্র প্রদান করিতে হইবে।\n(ক) স্থায়ী শ্রমিকের ক্ষেত্রে সার্ভিস বই বাধ্যতামূলক সংরক্ষণ করিতে হইবে।\n(খ) অস্থায়ী বা শিক্ষানবিস শ্রমিকের চুক্তির স্পষ্ট শর্তাদি উল্লেখ থাকিবে।\n[অনুচ্ছেদ ৩(গ) ও প্রদেয় সুযোগ-সুবিধা multi-pass retry দ্বারা উদ্ধারকৃত]',
+    '--- Page 4 ---\nঅধ্যায় ৪ · প্রসূতি কল্যাণ সুবিধা\n৪৫। নির্দিষ্ট সময়ে নারী শ্রমিক নিয়োগ নিষিদ্ধ।—কোনো মালিক সন্তান প্রসবের পরবর্তী আট সপ্তাহের মধ্যে কোনো নারীকে কাজে নিয়োগ করিবেন না।\n৪৬। প্রসূতি কল্যাণ সুবিধা প্রাপ্তির অধিকার।—ন্যূনতম ছয় মাস প্রতিষ্ঠানে কর্মরত প্রত্যেক নারী শ্রমিক এই সুবিধা পাওয়ার অধিকারী হইবেন।',
+    '--- Page 5 ---\nঅধ্যায় ৯ · কর্মঘণ্টা ও ছুটি\n১০০। দৈনিক কর্মঘণ্টা।—প্রাপ্তবয়স্ক কোনো শ্রমিককে দৈনিক আট ঘণ্টার অধিক সময় প্রতিষ্ঠানে কাজ করিতে বলা যাইবে না।\n১০২। সাপ্তাহিক কর্মঘণ্টা।—সাধারণ ক্ষেত্রে কোনো প্রতিষ্ঠানে সপ্তাহে আটচল্লিশ ঘণ্টার অধিক সময় কাজ করিতে বলা যাইবে না।',
+    '--- Page 6 ---\n১০৮। অতিরিক্ত কাজের জন্য অতিরিক্ত ভাতা।—স্বাভাবিক কর্মঘণ্টার অতিরিক্ত কাজের ক্ষেত্রে সাধারণ হারের দ্বিগুণ হারে ভাতা প্রদান করিতে হইবে।\nরাষ্ট্রপতির আদেশক্রমে\nসচিব, শ্রম ও কর্মসংস্থান মন্ত্রণালয়।\n[সরকারি সিলমোহর ও অনুমোদন বিজ্ঞপ্তি]',
+  ].join('\n\n');
+}
+
+function generateDocBText(): string {
+  const chunks: string[] = [];
+  for (let p = 1; p <= 47; p += 1) {
+    if (p === 1) {
+      chunks.push(
+        '--- Page 1 ---\nরেজিস্টার্ড নং ডি এ-১\nবাংলাদেশ গেজেট\nঅতিরিক্ত সংখ্যা\nকর্তৃপক্ষ কর্তৃক প্রকাশিত\nবৃহস্পতিবার, ১০ এপ্রিল, ২০২৬\nগণপ্রজাতন্ত্রী বাংলাদেশ সরকার\nআইন, বিচার ও সংসদ বিষয়ক মন্ত্রণালয়\nলেজিসলেটিভ ও সংসদ বিষয়ক বিভাগ\nপ্রজ্ঞাপন\nঢাকা, ১০ এপ্রিল, ২০২৬'
+      );
+    } else if (p === 5) {
+      chunks.push(
+        '--- Page 5 ---\n১০। মূল আইনের ধারা ১০ এর উপ-ধারা (৩) এর সংশোধন।—উক্ত আইনের ধারা ১০ এর উপ-ধারা (৩) এ উল্লিখিত "তিন মাস" শব্দের পরিবর্তে "ছয় মাস" শব্দগুলি প্রতিস্থাপিত হইবে।\n১১। মূল আইনের ধারা ১১ এর প্রতিস্থাপন।—উক্ত আইনের ধারা ১১ এর পরিবর্তে নিম্নরূপ ধারা ১১ প্রতিস্থাপিত হইবে, যথা:—\n"১১। চাকরির অবসান সংক্রান্ত সাধারণ নীতিমালা।—(১) কোনো প্রতিষ্ঠানে স্থায়ী কোনো শ্রমিকের চাকরি অবসান ঘটাইবার ক্ষেত্রে নির্ধারিত লিখিত নোটিশ অথবা নোটিশের পরিবর্তে সমপরিমাণ মজুরি প্রদান করিতে হইবে।\n(২) ছাঁটাই বা অবসানের ক্ষেত্রে প্রতি পূর্ণ বছরের চাকরির জন্য ক্ষতিপূরণ বাবদ মূল মজুরির হিসাব প্রযোজ্য হইবে।\n(৩) অসদাচরণের অভিযোগের ক্ষেত্রে নিরপেক্ষ তদন্ত ও আত্মপক্ষ সমর্থনের সুযোগ ব্যতিরেকে বরখাস্ত করা যাইবে না।"'
+      );
+    } else if (p === 9) {
+      chunks.push(
+        '--- Page 9 ---\n১৭। মূল আইনের ধারা ১৭ এর সংশোধন।—মূল আইনের ধারা ১৭ এর—\n(ক) উপ-ধারা (১) এ উল্লিখিত "মালিক" শব্দের পর "বা তাহার ক্ষমতাপ্রাপ্ত প্রতিনিধি" শব্দগুলি সন্নিবেশিত হইবে;\n(খ) উপ-ধারা (২) এর দফা (গ) এর পর নিম্নরূপ নূতন দফা (ঘ) সংযোজিত হইবে, যথা:—\n"(ঘ) রেজিস্টার্ড ট্রেড ইউনিয়নের প্রতিনিধির উপস্থিতিতে সম্পাদিত মীমাংসা পত্র।"\n(গ) উপ-ধারা (৪) এর শর্তাংশে উল্লিখিত "ত্রিশ দিন" শব্দের পরিবর্তে "পঁয়তাল্লিশ দিন" শব্দগুলি প্রতিস্থাপিত হইবে।'
+      );
+    } else if (p === 14) {
+      chunks.push(
+        '--- Page 14 ---\n২৮। ধারা ২৮ এর সংশোধনী।—শ্রমিকদের নিরাপত্তা সংক্রান্ত উপ-ধারা (২) এ বর্ণিত প্রতিরক্ষামূলক সরঞ্জাম নিশ্চিত না করিয়া কোনো ঝুঁকিপূর্ণ যন্ত্রপাতি পরিচালনায় নিয়োজিত করা যাইবে না।\nতবে শর্ত থাকে যে, বিশেষ ক্ষেত্রে পরিদর্শকের পূর্বানুমোদন সাপেক্ষে সাময়িক বিকল্প সুরক্ষা ব্যবস্থা গ্রহণ করা যাইবে।'
+      );
+    } else if (p === 18) {
+      chunks.push(
+        '--- Page 18 ---\n৩৫। ধারা ৩৫ এর সংশোধনী।—মজুরি নির্ধারণ বোর্ড সংক্রান্ত বিধানাবলি।\n(১) বোর্ডের সুপারিশকৃত ন্যূনতম মজুরি হার প্রকাশের তারিখ হইতে ৩০ (ত্রিশ) দিনের মধ্যে কার্যকর হইবে।\n(২) প্রতি ৫ (পাঁচ) বৎসর অন্তর মজুরি পুনর্নির্ধারণের প্রক্রিয়া সম্পন্ন করিতে হইবে।'
+      );
+    } else if (p === 24) {
+      chunks.push(
+        '--- Page 24 ---\n৪৮। ধারা ৪৮ এর উপ-ধারা (৩) এর সংশোধনী।—জরুরি নির্গমন পথ ও অগ্নিনির্বাপণ ব্যবস্থা সংক্রান্ত পরিদর্শনে ব্যর্থতার ক্ষেত্রে অর্থদণ্ড অনধিক ২,০০,০০০ (দুই লক্ষ) টাকা নির্ধারণ করা হইল।'
+      );
+    } else if (p === 32) {
+      chunks.push(
+        '--- Page 32 ---\n৬৫। ধারা ৬৫ এর উপ-ধারা (১) এর সংশোধনী।—স্বাস্থ্যসম্মত কাজের পরিবেশ ও বায়ুচলাচল সংক্রান্ত নির্দিষ্ট মানদণ্ড বজায় রাখিবার লক্ষ্যে বিধি প্রণয়নের ক্ষমতা বৃদ্ধি করা হইল।'
+      );
+    } else if (p === 37) {
+      chunks.push(
+        '--- Page 37 ---\n৭৮। ধারা ৭৮ এর সংশোধনী।—প্রতিবন্ধী শ্রমিকদের ক্ষেত্রে কর্মক্ষেত্রে উপযুক্ত পরিবেশ ও সমান মজুরির নিশ্চয়তা বিধান করা হইল।'
+      );
+    } else if (p === 42) {
+      chunks.push(
+        '--- Page 42 ---\nতফসিল ১\n[ধারা ৯৯ ও ধারা ১৫০ দ্রষ্টব্য]\nপেশাগত রোগ এবং ক্ষতিপূরণের তালিকা\nক্রমিক | রোগের নাম | নিয়োজিত কাজের ধরন | নির্ধারিত ক্ষতিপূরণের হার\n২২ | সীসা বিষক্রিয়া | সীসা বা সীসার যৌগ সংশ্লিষ্ট রাসায়নিক কারখানা | শতভাগ পূর্ণ ক্ষতিপূরণ\n২৩ | ফসফরাস বিষক্রিয়া | ফসফরাস বা দিয়াশলাই উৎপাদন | শতভাগ পূর্ণ ক্ষতিপূরণ\n২৪ | আর্সেনিক বিষক্রিয়া | আর্সেনিক বা কীটনাশক উৎপাদন | নব্বই শতাংশ\n২৫ | পারদ বিষক্রিয়া | পারদ বা অ্যামালগাম সংশ্লিষ্ট যন্ত্রপাতি কারখানা | নব্বই শতাংশ\n২৬ | সিলিকোসিস বা অ্যাসবেস্টসিস | খনিজ ও সিমেন্ট প্রস্তুত কারখানা | শতভাগ পূর্ণ ক্ষতিপূরণ\n২৭ | বেনজিন বিষক্রিয়া | রং, বার্নিশ বা দ্রাবক ব্যবহার শিল্প | পঁচাশি শতাংশ\n২৮ | ক্রোমিয়াম বিষক্রিয়া | ট্যানারি বা চামড়া প্রক্রিয়াজাতকরণ | আশি শতাংশ\n২৯–৪৭ | অন্যান্য রাসায়নিক ও বিষাক্ত গ্যাস সংক্রান্ত দীর্ঘমেয়াদি রোগ | সংশ্লিষ্ট উৎপাদন ও পরিশোধন প্রক্রিয়া | প্রযোজ্য তফসিল বিধিমালা অনুযায়ী'
+      );
+    } else if (p === 47) {
+      chunks.push(
+        '--- Page 47 ---\n১০৫। আইনের প্রয়োগ ও বলবৎকরণ সংক্রান্ত পরিশিষ্ট।—এই গেজেটে প্রকাশিত সংশোধনীসমূহ অনতিবিলম্বে সমগ্র বাংলাদেশে কার্যকর হইবে।\nরাষ্ট্রপতির আদেশক্রমে\nমো: রফিকুল ইসলাম\nযুগ্ম সচিব\nশ্রম ও কর্মসংস্থান মন্ত্রণালয়।\nবাংলাদেশ সরকারি মুদ্রণालय, তেজগাঁও, ঢাকা কর্তৃক মুদ্রিত ও প্রকাশিত।'
+      );
+    } else {
+      chunks.push(
+        `--- Page ${p} ---\nবাংলাদেশ শ্রম আইন, ২০০৬ (সংশোধিত গেজেট ২০২৬) · পৃষ্ঠা ${p}\nধারা ${p * 2 - 1} ও ধারা ${p * 2} এর সংশ্লিষ্ট উপ-ধারা এবং বিধিমালার ব্যাখ্যা। এই পৃষ্ঠার সকল আইনি পাঠ্য সরকারি গেজেট অনুসারে প্রণীত এবং যাচাইকরণের জন্য প্রস্তুত।`
+      );
+    }
+  }
+  return chunks.join('\n\n');
+}
+
+export const DEMO_LEGAL_DOCUMENTS: LegalDocumentRecord[] = [
+  {
+    id: 'doc-a-6pages',
+    actName: 'Bangladesh Labour Act, 2006 (Document A — 6-Page Excerpt)',
+    fileName: 'Labour_Act_2006_Excerpt_6Pages.pdf',
+    fileSizeBytes: 1420500,
+    mimeType: 'application/pdf',
+    storageMode: 'firestore_only',
+    fileSha256:
+      'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    pageCount: 6,
+    extractedText: generateDocAText(),
+    sourceLanguage: 'bilingual',
+    detectedSectionCount: 0,
+    pageExtractions: DOC_A_PAGE_SUMMARIES,
+    verificationStatus: 'Pending Verification',
+    uploadedBy: 'admin-system',
+    createdAt: '2026-11-26 10:15',
+    updatedAt: '2026-11-26 10:15',
+  },
+  {
+    id: 'doc-b-47pages-gazette',
+    actName:
+      'The Bangladesh Gazette (Extraordinary) — 10 April 2026 (Document B — 47 Pages)',
+    fileName: 'Bangladesh_Gazette_10_April_2026.pdf',
+    fileSizeBytes: 8940200,
+    mimeType: 'application/pdf',
+    storageMode: 'firestore_only',
+    fileSha256:
+      '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+    pageCount: 47,
+    extractedText: generateDocBText(),
+    sourceLanguage: 'bn',
+    detectedSectionCount: 0,
+    pageExtractions: DOC_B_PAGE_SUMMARIES,
+    verificationStatus: 'Pending Verification',
+    uploadedBy: 'admin-system',
+    createdAt: '2026-11-26 11:30',
+    updatedAt: '2026-11-26 11:30',
+  },
+];
+

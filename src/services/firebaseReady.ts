@@ -4,6 +4,7 @@ export const FIRESTORE_COLLECTIONS = {
   users: 'users',
   authorizedLawyers: 'authorized_lawyers',
   faqs: 'faqs',
+  legalDocuments: 'legal_documents',
   labourSections: 'labour_sections',
   legalChunks: 'legal_chunks',
   aiResponses: 'ai_responses',
