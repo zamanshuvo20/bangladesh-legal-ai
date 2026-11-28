@@ -1,12 +1,12 @@
 export type AppPage =
   | 'landing'
+  | 'assistant'
   | 'faq'
   | 'act'
-  | 'assistant'
-  | 'lawyer'
+  | 'profile'
   | 'admin';
 
-export type UserRole = 'worker' | 'legal_professional' | 'admin';
+export type UserRole = 'user' | 'admin';
 
 export type Language = 'en' | 'bn';
 
@@ -16,6 +16,7 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName?: string;
+  occupation?: string;
   role: UserRole;
   createdAt?: string;
   updatedAt?: string;
@@ -251,65 +252,66 @@ export interface AiCitation {
   isDemoReference: boolean;
 }
 
+export interface AiStatutoryBasis {
+  sectionNumber: string;
+  chapterLabel: string;
+  sourceType: 'verified_statute' | 'demonstration_excerpt';
+  quotedText: string;
+  relevanceNote: string;
+}
+
+export interface AiActionStep {
+  title: string;
+  detail: string;
+  priority: 'immediate' | 'next' | 'optional';
+}
+
+export interface ThreeStageAiResponse {
+  detectedLanguage: 'en' | 'bn' | 'banglish';
+  isUrgentSafety: boolean;
+  urgentSafetyNotice?: string;
+  stage1Understand: {
+    issueSummary: string;
+    clarifyingQuestions: string[];
+  };
+  stage2Analyze: {
+    plainExplanation: string;
+    statutoryBasis: AiStatutoryBasis[];
+    uncertaintyAndGaps: string;
+  };
+  stage3Act: {
+    initialActions: AiActionStep[];
+    evidenceToPreserve: string[];
+    contactsAndAuthorities: string[];
+    communicationDraft?: string;
+    furtherGuidanceTopics: string[];
+  };
+  isDemoGrounded: boolean;
+  disclaimer: string;
+}
+
 export interface ChatMessage {
   id: string;
+  conversationId?: string;
   role: 'user' | 'assistant';
   text: string;
   language: Language;
   timestamp: string;
   citations?: AiCitation[];
+  structured?: ThreeStageAiResponse;
   disclaimer?: string;
-  verificationStatus?: 'unverified_ai_draft' | 'pending_review';
   error?: string;
 }
 
 export interface ChatSessionSummary {
   id: string;
+  ownerId?: string;
   title: string;
+  language?: Language;
   updatedAt: string;
   messageCount: number;
   messages: ChatMessage[];
-}
-
-export type ReviewStatus = 'pending' | 'validated' | 'flagged';
-
-export interface LawyerReviewItem {
-  id: string;
-  authorId?: string;
-  query: string;
-  language: Language;
-  aiResponse: string;
-  citedSections: string[];
-  status: ReviewStatus;
-  submittedBy: string;
-  submittedAt: string;
-  reviewerName?: string;
-  reviewerNotes?: string;
-  reviewedAt?: string;
-  isDemo: boolean;
-}
-
-export interface ValidationFeedbackItem {
-  id: string;
-  responseId: string;
-  reviewerId: string;
-  reviewerName: string;
-  decision: 'validated' | 'flagged';
-  notes: string;
-  createdAt: string;
-}
-
-export interface AuthorizedLawyer {
-  id: string;
-  uid?: string;
-  fullName: string;
-  barCouncilId: string;
-  organization: string;
-  email: string;
-  role: 'legal_professional' | 'admin';
-  status: 'active' | 'pending_verification' | 'suspended';
-  joinedAt: string;
-  isDemo: boolean;
+  isPersisted?: boolean;
 }
 
 export interface SystemActivityItem {
@@ -319,6 +321,6 @@ export interface SystemActivityItem {
   action: string;
   target: string;
   timestamp: string;
-  category: 'faq' | 'document' | 'lawyer' | 'review' | 'assistant';
+  category: 'faq' | 'document' | 'user' | 'assistant';
   isDemo: boolean;
 }

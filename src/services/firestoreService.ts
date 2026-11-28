@@ -18,26 +18,25 @@ import {
 import {
   DEMO_CHAPTERS,
   DEMO_FAQS,
-  DEMO_LAWYER_REVIEWS,
-  DEMO_LAWYERS,
 } from '../data/demoData';
 import type {
   ActChapter,
   ActSection,
-  AuthorizedLawyer,
+  ChatMessage,
+  ChatSessionSummary,
   FaqItem,
   Language,
-  LawyerReviewItem,
   LegalChunkItem,
   LegalDocumentRecord,
   LegalVerificationStatus,
   OcrProcessingMode,
   PageExtractionMethod,
   PageExtractionSummary,
-  ReviewStatus,
+  PageReviewAuditEntry,
+  ThreeStageAiResponse,
   UserProfile,
   UserRole,
-  ValidationFeedbackItem,
+  VisualVerificationState,
 } from '../types/legal';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { FIRESTORE_COLLECTIONS } from './firebaseReady';
@@ -81,7 +80,10 @@ function sanitizeId(raw: string): string {
   return cleaned || `doc-${Date.now()}`;
 }
 
-export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile> {
+export async function ensureUserProfile(
+  firebaseUser: User,
+  options?: { occupation?: string }
+): Promise<UserProfile> {
   const path = `${FIRESTORE_COLLECTIONS.users}/${firebaseUser.uid}`;
   const userRef = doc(db, FIRESTORE_COLLECTIONS.users, firebaseUser.uid);
 
@@ -93,12 +95,9 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data();
-      const storedRole =
-        data.role === 'admin' || data.role === 'legal_professional'
-          ? data.role
-          : 'worker';
+      const storedRole = data.role === 'admin' ? 'admin' : 'user';
 
-      if (isDesignatedAdmin && storedRole !== 'admin') {
+      if (isDesignatedAdmin && data.role !== 'admin') {
         await updateDoc(userRef, {
           role: 'admin',
           updatedAt: serverTimestamp(),
@@ -115,14 +114,15 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
         uid: String(data.uid ?? firebaseUser.uid),
         email: String(data.email ?? firebaseUser.email ?? ''),
         displayName: data.displayName ? String(data.displayName) : undefined,
+        occupation: data.occupation ? String(data.occupation) : undefined,
         role: resolvedRole,
         createdAt: formatTimestamp(data.createdAt),
         updatedAt: formatTimestamp(data.updatedAt),
       };
     }
 
-    // Bootstrapped admin email only when verified; all other registrations start strictly as 'worker'
-    const initialRole: UserRole = isDesignatedAdmin ? 'admin' : 'worker';
+    // Bootstrapped admin email only when verified; all other registrations start strictly as 'user'
+    const initialRole: UserRole = isDesignatedAdmin ? 'admin' : 'user';
 
     const payload: Record<string, unknown> = {
       uid: firebaseUser.uid,
@@ -135,6 +135,9 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
     if (firebaseUser.displayName?.trim()) {
       payload.displayName = firebaseUser.displayName.trim().slice(0, 120);
     }
+    if (options?.occupation?.trim()) {
+      payload.occupation = options.occupation.trim().slice(0, 100);
+    }
 
     await setDoc(userRef, payload);
 
@@ -142,12 +145,44 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
       uid: firebaseUser.uid,
       email: String(payload.email),
       displayName: payload.displayName ? String(payload.displayName) : undefined,
+      occupation: payload.occupation ? String(payload.occupation) : undefined,
       role: initialRole,
       createdAt: new Date().toISOString().slice(0, 10),
       updatedAt: new Date().toISOString().slice(0, 10),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateOwnUserProfile(params: {
+  displayName?: string;
+  occupation?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sign in required to update your profile.');
+  }
+
+  const path = `${FIRESTORE_COLLECTIONS.users}/${currentUser.uid}`;
+  const updates: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof params.displayName === 'string') {
+    const trimmed = params.displayName.trim().slice(0, 120);
+    if (trimmed) {
+      updates.displayName = trimmed;
+    }
+  }
+  if (typeof params.occupation === 'string') {
+    updates.occupation = params.occupation.trim().slice(0, 100);
+  }
+
+  try {
+    await updateDoc(doc(db, FIRESTORE_COLLECTIONS.users, currentUser.uid), updates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -478,11 +513,12 @@ export function subscribeLegalDocumentsForAdmin(
                   a.verificationStatus === 'Verified'
                     ? ('Verified' as LegalVerificationStatus)
                     : ('Pending Verification' as LegalVerificationStatus),
-                visualVerificationState:
+                visualVerificationState: (
                   a.visualVerificationState === 'directly_compared' ||
                   a.visualVerificationState === 'persisted_metadata_only'
                     ? a.visualVerificationState
-                    : ('not_visually_reviewed' as const),
+                    : 'not_visually_reviewed'
+                ) as VisualVerificationState,
                 originalOcrText: String(a.originalOcrText || ''),
                 editedText: String(a.editedText || ''),
                 reviewNotes: a.reviewNotes ? String(a.reviewNotes) : undefined,
@@ -564,132 +600,6 @@ export function subscribeAllLabourSectionsForAdmin(
   );
 }
 
-export function subscribeAiResponses(
-  onData: (items: LawyerReviewItem[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  return onSnapshot(
-    collection(db, FIRESTORE_COLLECTIONS.aiResponses),
-    (snapshot) => {
-      const items: LawyerReviewItem[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          authorId: data.authorId ? String(data.authorId) : undefined,
-          query: String(data.query ?? ''),
-          language: data.language === 'bn' ? 'bn' : 'en',
-          aiResponse: String(data.aiResponse ?? ''),
-          citedSections: Array.isArray(data.citedSections)
-            ? data.citedSections.map(String)
-            : [],
-          status:
-            data.status === 'validated' || data.status === 'flagged'
-              ? data.status
-              : 'pending',
-          submittedBy: String(data.authorLabel ?? 'Legal Researcher'),
-          submittedAt: formatDateTime(data.createdAt),
-          reviewerName: data.reviewerName ? String(data.reviewerName) : undefined,
-          reviewerNotes: data.reviewerNotes
-            ? String(data.reviewerNotes)
-            : undefined,
-          reviewedAt: data.updatedAt ? formatTimestamp(data.updatedAt) : undefined,
-          isDemo: Boolean(data.isDemo ?? false),
-        };
-      });
-      items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
-      onData(items);
-    },
-    (error) => {
-      if (onError) {
-        onError(error);
-      } else {
-        handleFirestoreError(
-          error,
-          OperationType.LIST,
-          FIRESTORE_COLLECTIONS.aiResponses
-        );
-      }
-    }
-  );
-}
-
-export function subscribeValidationFeedback(
-  onData: (items: ValidationFeedbackItem[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  return onSnapshot(
-    collection(db, FIRESTORE_COLLECTIONS.validationFeedback),
-    (snapshot) => {
-      const items: ValidationFeedbackItem[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          responseId: String(data.responseId ?? ''),
-          reviewerId: String(data.reviewerId ?? ''),
-          reviewerName: String(data.reviewerName ?? ''),
-          decision: data.decision === 'flagged' ? 'flagged' : 'validated',
-          notes: String(data.notes ?? ''),
-          createdAt: formatDateTime(data.createdAt),
-        };
-      });
-      items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onData(items);
-    },
-    (error) => {
-      if (onError) {
-        onError(error);
-      } else {
-        handleFirestoreError(
-          error,
-          OperationType.LIST,
-          FIRESTORE_COLLECTIONS.validationFeedback
-        );
-      }
-    }
-  );
-}
-
-export function subscribeAuthorizedLawyers(
-  onData: (items: AuthorizedLawyer[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  return onSnapshot(
-    collection(db, FIRESTORE_COLLECTIONS.authorizedLawyers),
-    (snapshot) => {
-      const items: AuthorizedLawyer[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          uid: String(data.uid ?? d.id),
-          fullName: String(data.fullName ?? ''),
-          barCouncilId: String(data.barCouncilId ?? ''),
-          organization: String(data.organization ?? ''),
-          email: String(data.email ?? ''),
-          role: data.role === 'admin' ? 'admin' : 'legal_professional',
-          status:
-            data.status === 'active' || data.status === 'suspended'
-              ? data.status
-              : 'pending_verification',
-          joinedAt: formatTimestamp(data.createdAt),
-          isDemo: Boolean(data.isDemo ?? false),
-        };
-      });
-      onData(items);
-    },
-    (error) => {
-      if (onError) {
-        onError(error);
-      } else {
-        handleFirestoreError(
-          error,
-          OperationType.LIST,
-          FIRESTORE_COLLECTIONS.authorizedLawyers
-        );
-      }
-    }
-  );
-}
-
 export function subscribeAllUsers(
   onData: (items: UserProfile[]) => void,
   onError?: (err: Error) => void
@@ -703,10 +613,8 @@ export function subscribeAllUsers(
           uid: d.id,
           email: String(data.email ?? ''),
           displayName: data.displayName ? String(data.displayName) : undefined,
-          role:
-            data.role === 'admin' || data.role === 'legal_professional'
-              ? data.role
-              : 'worker',
+          occupation: data.occupation ? String(data.occupation) : undefined,
+          role: data.role === 'admin' ? 'admin' : 'user',
           createdAt: formatTimestamp(data.createdAt),
           updatedAt: formatTimestamp(data.updatedAt),
         };
@@ -767,78 +675,169 @@ export function subscribeLegalChunks(
   );
 }
 
-export async function saveAiResponseToFirestore(params: {
-  query: string;
-  language: Language;
-  aiResponse: string;
-  citedSections: string[];
-  authorLabel: string;
-}): Promise<string> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
-    throw new Error('Authentication required to save AI research draft.');
-  }
+export function subscribeUserConversations(
+  uid: string,
+  onData: (items: ChatSessionSummary[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, FIRESTORE_COLLECTIONS.aiConversations),
+    where('ownerId', '==', uid)
+  );
 
-  const responseId = sanitizeId(`resp-${Date.now()}`);
-  const path = `${FIRESTORE_COLLECTIONS.aiResponses}/${responseId}`;
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ChatSessionSummary[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? uid),
+          title: String(data.title ?? 'Workplace Rights Conversation'),
+          language: data.language === 'bn' ? 'bn' : 'en',
+          updatedAt: formatDateTime(data.updatedAt),
+          messageCount: Number(data.messageCount ?? 0),
+          messages: [],
+          isPersisted: true,
+        };
+      });
+      items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(
+          error,
+          OperationType.LIST,
+          FIRESTORE_COLLECTIONS.aiConversations
+        );
+      }
+    }
+  );
+}
+
+export async function fetchConversationMessages(
+  uid: string,
+  conversationId: string
+): Promise<ChatMessage[]> {
+  const q = query(
+    collection(db, FIRESTORE_COLLECTIONS.aiMessages),
+    where('ownerId', '==', uid),
+    where('conversationId', '==', conversationId)
+  );
 
   try {
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.aiResponses, responseId), {
-      authorId: uid,
-      authorLabel: params.authorLabel.slice(0, 120),
-      query: params.query.slice(0, 1500),
-      language: params.language,
-      aiResponse: params.aiResponse.slice(0, 8000),
-      citedSections: params.citedSections.slice(0, 15),
-      status: 'pending',
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return responseId;
+    const snap = await getDocs(q);
+    const mapped: Array<ChatMessage & { sortOrder: number }> = snap.docs.map(
+      (d) => {
+        const data = d.data();
+        let structured: ThreeStageAiResponse | undefined;
+        if (typeof data.structuredJson === 'string' && data.structuredJson) {
+          try {
+            structured = JSON.parse(
+              data.structuredJson
+            ) as ThreeStageAiResponse;
+          } catch {
+            structured = undefined;
+          }
+        }
+        return {
+          id: d.id,
+          conversationId,
+          role: data.role === 'assistant' ? 'assistant' : 'user',
+          text: String(data.text ?? ''),
+          language: data.language === 'bn' ? 'bn' : 'en',
+          timestamp: formatDateTime(data.createdAt),
+          structured,
+          disclaimer: data.disclaimer ? String(data.disclaimer) : undefined,
+          sortOrder:
+            typeof data.sequence === 'number'
+              ? data.sequence
+              : data.createdAt instanceof Timestamp
+              ? data.createdAt.toMillis()
+              : 0,
+        };
+      }
+    );
+    mapped.sort((a, b) => a.sortOrder - b.sortOrder);
+    return mapped.map(({ sortOrder: _s, ...msg }) => msg);
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(
+      error,
+      OperationType.LIST,
+      FIRESTORE_COLLECTIONS.aiMessages
+    );
   }
 }
 
-export async function submitValidationDecisionInFirestore(params: {
-  responseId: string;
-  decision: 'validated' | 'flagged';
-  notes: string;
-  reviewerName: string;
+export async function saveAiTurnToFirestore(params: {
+  conversationId: string;
+  title: string;
+  language: Language;
+  previousMessageCount: number;
+  userMessage: ChatMessage;
+  assistantMessage: ChatMessage;
 }): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) {
-    throw new Error('Authentication required to submit validation review.');
+    throw new Error('Sign in required to save conversation history.');
   }
 
-  const feedbackId = sanitizeId(`fb-${Date.now()}`);
+  const convId = sanitizeId(params.conversationId);
+  const convRef = doc(db, FIRESTORE_COLLECTIONS.aiConversations, convId);
+  const userMsgId = sanitizeId(params.userMessage.id || `msg-${Date.now()}-u`);
+  const asstMsgId = sanitizeId(
+    params.assistantMessage.id || `msg-${Date.now() + 1}-a`
+  );
+
   const batch = writeBatch(db);
+  const existingConv = await getDoc(convRef);
+  if (!existingConv.exists()) {
+    batch.set(convRef, {
+      ownerId: uid,
+      title: params.title.slice(0, 140),
+      language: params.language,
+      messageCount: params.previousMessageCount + 2,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.update(convRef, {
+      title: params.title.slice(0, 140),
+      language: params.language,
+      messageCount: params.previousMessageCount + 2,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
-  const responseRef = doc(
-    db,
-    FIRESTORE_COLLECTIONS.aiResponses,
-    params.responseId
-  );
-  const feedbackRef = doc(
-    db,
-    FIRESTORE_COLLECTIONS.validationFeedback,
-    feedbackId
-  );
-
-  batch.update(responseRef, {
-    status: params.decision,
-    reviewerNotes: params.notes.slice(0, 2000),
-    reviewerName: params.reviewerName.slice(0, 120),
-    updatedAt: serverTimestamp(),
+  const baseSeq = Date.now();
+  batch.set(doc(db, FIRESTORE_COLLECTIONS.aiMessages, userMsgId), {
+    ownerId: uid,
+    conversationId: convId,
+    role: 'user',
+    language: params.language,
+    text: params.userMessage.text.slice(0, 4000),
+    sequence: baseSeq,
+    createdAt: serverTimestamp(),
   });
 
-  batch.set(feedbackRef, {
-    responseId: params.responseId,
-    reviewerId: uid,
-    reviewerName: params.reviewerName.slice(0, 120),
-    decision: params.decision,
-    notes: params.notes.slice(0, 2000),
+  const structuredJson = params.assistantMessage.structured
+    ? JSON.stringify(params.assistantMessage.structured).slice(0, 24000)
+    : '';
+
+  batch.set(doc(db, FIRESTORE_COLLECTIONS.aiMessages, asstMsgId), {
+    ownerId: uid,
+    conversationId: convId,
+    role: 'assistant',
+    language: params.language,
+    text: params.assistantMessage.text.slice(0, 12000),
+    ...(structuredJson ? { structuredJson } : {}),
+    ...(params.assistantMessage.disclaimer
+      ? { disclaimer: params.assistantMessage.disclaimer.slice(0, 1200) }
+      : {}),
+    sequence: baseSeq + 1,
     createdAt: serverTimestamp(),
   });
 
@@ -848,7 +847,78 @@ export async function submitValidationDecisionInFirestore(params: {
     handleFirestoreError(
       error,
       OperationType.WRITE,
-      `${FIRESTORE_COLLECTIONS.aiResponses}/${params.responseId}`
+      `${FIRESTORE_COLLECTIONS.aiConversations}/${convId}`
+    );
+  }
+}
+
+export async function deleteAiConversationInFirestore(
+  conversationId: string
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Sign in required to delete conversation history.');
+  }
+
+  const convId = sanitizeId(conversationId);
+  const msgQuery = query(
+    collection(db, FIRESTORE_COLLECTIONS.aiMessages),
+    where('ownerId', '==', uid),
+    where('conversationId', '==', convId)
+  );
+
+  try {
+    const snap = await getDocs(msgQuery);
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+    }
+    batch.delete(doc(db, FIRESTORE_COLLECTIONS.aiConversations, convId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `${FIRESTORE_COLLECTIONS.aiConversations}/${convId}`
+    );
+  }
+}
+
+export async function clearAllUserConversationsInFirestore(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Sign in required to clear conversation history.');
+  }
+
+  try {
+    const [convSnap, msgSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, FIRESTORE_COLLECTIONS.aiConversations),
+          where('ownerId', '==', uid)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, FIRESTORE_COLLECTIONS.aiMessages),
+          where('ownerId', '==', uid)
+        )
+      ),
+    ]);
+
+    const allRefs = [...msgSnap.docs.map((d) => d.ref), ...convSnap.docs.map((d) => d.ref)];
+    for (let i = 0; i < allRefs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of allRefs.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      FIRESTORE_COLLECTIONS.aiConversations
     );
   }
 }
@@ -1562,48 +1632,7 @@ export async function createLabourSectionInFirestore(params: {
   }
 }
 
-export async function createAuthorizedLawyerInFirestore(
-  lawyer: Omit<AuthorizedLawyer, 'id' | 'joinedAt' | 'isDemo'>
-): Promise<void> {
-  await requireVerifiedAdminUid();
-  const lawyerId = sanitizeId(lawyer.uid || `law-${Date.now()}`);
-  const path = `${FIRESTORE_COLLECTIONS.authorizedLawyers}/${lawyerId}`;
 
-  try {
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.authorizedLawyers, lawyerId), {
-      uid: lawyerId,
-      fullName: lawyer.fullName.slice(0, 120),
-      barCouncilId: lawyer.barCouncilId.slice(0, 64),
-      organization: lawyer.organization.slice(0, 160),
-      email: lawyer.email.slice(0, 254),
-      role: lawyer.role,
-      status: lawyer.status,
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function toggleLawyerStatusInFirestore(
-  lawyerId: string,
-  currentStatus: AuthorizedLawyer['status']
-): Promise<void> {
-  await requireVerifiedAdminUid();
-  const nextStatus = currentStatus === 'active' ? 'suspended' : 'active';
-  const path = `${FIRESTORE_COLLECTIONS.authorizedLawyers}/${lawyerId}`;
-
-  try {
-    await updateDoc(doc(db, FIRESTORE_COLLECTIONS.authorizedLawyers, lawyerId), {
-      status: nextStatus,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
 
 export async function updateUserRoleAsAdmin(
   targetUid: string,
@@ -1694,41 +1723,7 @@ export async function seedDemoContentToFirestore(): Promise<{
     }
   }
 
-  for (const lawyer of DEMO_LAWYERS) {
-    const lId = sanitizeId(lawyer.id);
-    batch.set(doc(db, FIRESTORE_COLLECTIONS.authorizedLawyers, lId), {
-      uid: lId,
-      fullName: lawyer.fullName,
-      barCouncilId: lawyer.barCouncilId,
-      organization: lawyer.organization,
-      email: lawyer.email,
-      role: lawyer.role,
-      status: lawyer.status,
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    count += 1;
-  }
 
-  for (const rev of DEMO_LAWYER_REVIEWS) {
-    const rId = sanitizeId(rev.id);
-    batch.set(doc(db, FIRESTORE_COLLECTIONS.aiResponses, rId), {
-      authorId: uid,
-      authorLabel: rev.submittedBy,
-      query: rev.query,
-      language: rev.language,
-      aiResponse: rev.aiResponse,
-      citedSections: rev.citedSections.slice(0, 15),
-      status: rev.status,
-      ...(rev.reviewerNotes ? { reviewerNotes: rev.reviewerNotes } : {}),
-      ...(rev.reviewerName ? { reviewerName: rev.reviewerName } : {}),
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    count += 1;
-  }
 
   try {
     await batch.commit();

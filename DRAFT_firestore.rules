@@ -48,17 +48,6 @@ service cloud.firestore {
       );
     }
 
-    function isAuthorizedLawyer() {
-      return isAdmin() || (
-        isEmailVerified() && (
-          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'legal_professional') ||
-          (exists(/databases/$(database)/documents/authorized_lawyers/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/authorized_lawyers/$(request.auth.uid)).data.status == 'active')
-        )
-      );
-    }
-
     function isStringBounded(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -66,26 +55,12 @@ service cloud.firestore {
     // Entity Validators
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'occupation', 'role', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && isStringBounded(data.email, 3, 254)
         && (!('displayName' in data) || isStringBounded(data.displayName, 1, 120))
-        && data.role in ['worker', 'legal_professional', 'admin']
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidAuthorizedLawyer(data) {
-      return data.keys().hasAll(['uid', 'fullName', 'barCouncilId', 'organization', 'email', 'role', 'status', 'isDemo', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'barCouncilId', 'organization', 'email', 'role', 'status', 'isDemo', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
-        && isStringBounded(data.fullName, 2, 120)
-        && isStringBounded(data.barCouncilId, 3, 64)
-        && isStringBounded(data.organization, 2, 160)
-        && isStringBounded(data.email, 3, 254)
-        && data.role in ['legal_professional', 'admin']
-        && data.status in ['active', 'pending_verification', 'suspended']
-        && data.isDemo is bool
+        && (!('occupation' in data) || isStringBounded(data.occupation, 0, 100))
+        && data.role in ['user', 'worker', 'admin']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -245,33 +220,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidAiResponse(data) {
-      return data.keys().hasAll(['authorId', 'authorLabel', 'query', 'language', 'aiResponse', 'citedSections', 'status', 'isDemo', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorLabel', 'query', 'language', 'aiResponse', 'citedSections', 'status', 'reviewerNotes', 'reviewerName', 'isDemo', 'createdAt', 'updatedAt'])
-        && isValidId(data.authorId)
-        && isStringBounded(data.authorLabel, 2, 120)
-        && isStringBounded(data.query, 3, 1500)
+    function isValidAiConversation(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'language', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'language', 'messageCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isStringBounded(data.title, 1, 140)
         && data.language in ['en', 'bn']
-        && isStringBounded(data.aiResponse, 5, 8000)
-        && data.citedSections is list
-        && data.citedSections.size() <= 15
-        && (data.citedSections.size() == 0 || data.citedSections[0] is string)
-        && data.status in ['pending', 'validated', 'flagged']
-        && (!('reviewerNotes' in data) || isStringBounded(data.reviewerNotes, 0, 2000))
-        && (!('reviewerName' in data) || isStringBounded(data.reviewerName, 1, 120))
-        && data.isDemo is bool
+        && data.messageCount is number
+        && data.messageCount >= 0
+        && data.messageCount <= 5000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    function isValidValidationFeedback(data) {
-      return data.keys().hasAll(['responseId', 'reviewerId', 'reviewerName', 'decision', 'notes', 'createdAt'])
-        && data.keys().hasOnly(['responseId', 'reviewerId', 'reviewerName', 'decision', 'notes', 'createdAt'])
-        && isValidId(data.responseId)
-        && isValidId(data.reviewerId)
-        && isStringBounded(data.reviewerName, 2, 120)
-        && data.decision in ['validated', 'flagged']
-        && isStringBounded(data.notes, 1, 2000)
+    function isValidAiMessage(data) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'language', 'text', 'sequence', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'language', 'text', 'structuredJson', 'disclaimer', 'sequence', 'createdAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.conversationId)
+        && data.role in ['user', 'assistant']
+        && data.language in ['en', 'bn']
+        && isStringBounded(data.text, 1, 12000)
+        && (!('structuredJson' in data) || isStringBounded(data.structuredJson, 2, 24000))
+        && (!('disclaimer' in data) || isStringBounded(data.disclaimer, 5, 1200))
+        && data.sequence is number
         && data.createdAt is timestamp;
     }
 
@@ -286,7 +258,7 @@ service cloud.firestore {
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().role == 'worker' || isBootstrappedAdmin());
+        && (incoming().role == 'user' || isBootstrappedAdmin());
       allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUser(incoming())
@@ -295,32 +267,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'occupation', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
     }
 
-    // 2. authorized_lawyers collection (Admin-controlled authorization, PII isolated)
-    match /authorized_lawyers/{lawyerId} {
-      allow get: if isSignedIn() && isValidId(lawyerId) && (isOwner(lawyerId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isSignedIn()
-        && isValidId(lawyerId)
-        && isValidAuthorizedLawyer(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isAdmin();
-      allow update: if isSignedIn()
-        && isValidId(lawyerId)
-        && isValidAuthorizedLawyer(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && isAdmin();
-      allow delete: if isSignedIn() && isValidId(lawyerId) && isAdmin();
-    }
-
-    // 3. faqs collection (Public read for published, Admin write)
+    // 2. faqs collection (Public read for published, Admin write)
     match /faqs/{faqId} {
       allow get: if isValidId(faqId) && (existing().published == true || isAdmin());
       allow list: if existing().published == true || isAdmin();
@@ -341,7 +293,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(faqId) && isAdmin();
     }
 
-    // 4. legal_documents collection (Admin-only PDF source metadata & extracted text)
+    // 3. legal_documents collection (Admin-only PDF source metadata & extracted text)
     match /legal_documents/{documentId} {
       allow get: if isSignedIn() && isValidId(documentId) && isAdmin();
       allow list: if isSignedIn() && isAdmin();
@@ -362,7 +314,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(documentId) && isAdmin();
     }
 
-    // 5. labour_sections collection (Public read ONLY when Published or legacy verified/demonstration, Admin write)
+    // 4. labour_sections collection (Public read ONLY when Published or legacy verified/demonstration, Admin write)
     match /labour_sections/{sectionId} {
       allow get: if isValidId(sectionId) && (
         existing().verificationStatus == 'Published' ||
@@ -391,10 +343,10 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(sectionId) && isAdmin();
     }
 
-    // 6. legal_chunks collection (Authorized lawyers read, Admin write - Vector Search ready)
+    // 5. legal_chunks collection (All authenticated users read for RAG, Admin write)
     match /legal_chunks/{chunkId} {
-      allow get: if isSignedIn() && isValidId(chunkId) && isAuthorizedLawyer();
-      allow list: if isAuthorizedLawyer();
+      allow get: if isSignedIn() && isValidId(chunkId);
+      allow list: if isSignedIn();
       allow create: if isSignedIn()
         && isValidId(chunkId)
         && isValidLegalChunk(incoming())
@@ -412,47 +364,37 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(chunkId) && isAdmin();
     }
 
-    // 7. ai_responses collection (Authorized lawyers read/create/review)
-    match /ai_responses/{responseId} {
-      allow get: if isSignedIn() && isValidId(responseId) && isAuthorizedLawyer();
-      allow list: if isAuthorizedLawyer();
+    // 6. ai_conversations collection (Strictly owner-isolated, user can read/create/update/delete own threads)
+    match /ai_conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && isOwner(existing().ownerId);
       allow create: if isSignedIn()
-        && isValidId(responseId)
-        && isValidAiResponse(incoming())
-        && incoming().authorId == request.auth.uid
-        && incoming().status == 'pending'
+        && isValidId(conversationId)
+        && isValidAiConversation(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isAuthorizedLawyer();
+        && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
-        && isValidId(responseId)
-        && isValidAiResponse(incoming())
-        && incoming().authorId == existing().authorId
-        && incoming().query == existing().query
-        && incoming().aiResponse == existing().aiResponse
+        && isValidId(conversationId)
+        && isOwner(existing().ownerId)
+        && isValidAiConversation(incoming())
+        && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && isAuthorizedLawyer()
-        && (
-          isAdmin() ||
-          (existing().status == 'pending' && incoming().status in ['validated', 'flagged'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerNotes', 'reviewerName', 'updatedAt']))
-        );
-      allow delete: if isSignedIn() && isValidId(responseId) && isAdmin();
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isValidId(conversationId) && isOwner(existing().ownerId);
     }
 
-    // 8. validation_feedback collection (Authorized lawyers create/read, Admin delete)
-    match /validation_feedback/{feedbackId} {
-      allow get: if isSignedIn() && isValidId(feedbackId) && isAuthorizedLawyer();
-      allow list: if isAuthorizedLawyer();
+    // 7. ai_messages collection (Strictly owner-isolated, immutable turns, user can delete)
+    match /ai_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && isOwner(existing().ownerId);
       allow create: if isSignedIn()
-        && isValidId(feedbackId)
-        && isValidValidationFeedback(incoming())
-        && incoming().reviewerId == request.auth.uid
-        && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/ai_responses/$(incoming().responseId))
-        && isAuthorizedLawyer();
+        && isValidId(messageId)
+        && isValidAiMessage(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isSignedIn() && isValidId(feedbackId) && isAdmin();
+      allow delete: if isSignedIn() && isValidId(messageId) && isOwner(existing().ownerId);
     }
   }
 }

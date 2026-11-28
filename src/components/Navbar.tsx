@@ -4,19 +4,20 @@ import type { AppPage } from '../types/legal';
 
 interface NavbarProps {
   activePage: AppPage;
+  isAdmin: boolean;
   onNavigate: (page: AppPage) => void;
 }
 
-const NAV_LINKS: Array<{ id: AppPage; label: string }> = [
-  { id: 'faq', label: 'FAQ Library' },
-  { id: 'act', label: 'Labour Act' },
-  { id: 'assistant', label: 'AI Assistant' },
-  { id: 'lawyer', label: 'Lawyer Desk' },
-  { id: 'admin', label: 'Admin' },
-];
-
-export function Navbar({ activePage, onNavigate }: NavbarProps) {
+export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const navLinks: Array<{ id: AppPage; label: string }> = [
+    { id: 'landing', label: 'Home' },
+    { id: 'assistant', label: 'AI Assistant' },
+    { id: 'faq', label: 'FAQ Library' },
+    { id: 'act', label: 'Labour Act' },
+    ...(isAdmin ? [{ id: 'admin' as AppPage, label: 'Admin' }] : []),
+  ];
 
   const handleSelect = (page: AppPage) => {
     onNavigate(page);
@@ -25,8 +26,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-        {/* Zone 1: Single-line Brand Wordmark */}
+      <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={() => handleSelect('landing')}
@@ -35,12 +35,11 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
           Bangladesh Legal AI
         </button>
 
-        {/* Zone 2: 5 concise single-line text links */}
         <nav
           aria-label="Primary navigation"
           className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
         >
-          {NAV_LINKS.map((link) => {
+          {navLinks.map((link) => {
             const isActive = activePage === link.id;
             return (
               <button
@@ -60,14 +59,15 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
           })}
         </nav>
 
-        {/* Zone 3: 1 primary action */}
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => handleSelect(activePage === 'assistant' ? 'act' : 'assistant')}
+            onClick={() =>
+              handleSelect(activePage === 'assistant' ? 'act' : 'assistant')
+            }
             className="hidden sm:inline-flex items-center justify-center rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors duration-150 hover:bg-navy-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
-            {activePage === 'assistant' ? 'Browse Act' : 'Open AI Research'}
+            {activePage === 'assistant' ? 'Browse Labour Act' : 'Ask AI Assistant'}
           </button>
 
           <button
@@ -88,19 +88,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
           className="border-t border-slate-200 bg-white px-4 py-4 md:hidden"
         >
           <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              onClick={() => handleSelect('landing')}
-              aria-current={activePage === 'landing' ? 'page' : undefined}
-              className={`flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm font-medium ${
-                activePage === 'landing'
-                  ? 'bg-navy-50 font-semibold text-navy-900'
-                  : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              Home
-            </button>
-            {NAV_LINKS.map((link) => {
+            {navLinks.map((link) => {
               const isActive = activePage === link.id;
               return (
                 <button
@@ -118,6 +106,18 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => handleSelect('profile')}
+              aria-current={activePage === 'profile' ? 'page' : undefined}
+              className={`flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm font-medium ${
+                activePage === 'profile'
+                  ? 'bg-navy-50 font-semibold text-navy-900'
+                  : 'text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              My Account &amp; Profile
+            </button>
           </div>
         </nav>
       )}

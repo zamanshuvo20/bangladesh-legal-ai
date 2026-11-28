@@ -21,6 +21,10 @@ import {
   sanitizeStorageFileName,
   validatePdfUploadMeta,
 } from './src/utils/legalDocumentParser.ts';
+import {
+  rankLegalContextItems,
+  type RagCandidateItem,
+} from './src/utils/legalRag.ts';
 import type { ExtractedPdfPage } from './src/types/legal.ts';
 
 dotenv.config();
@@ -66,9 +70,9 @@ async function resolveVerifiedRoleFromFirestore(
   email: string | undefined,
   emailVerified: boolean,
   idToken: string
-): Promise<'worker' | 'legal_professional' | 'admin'> {
+): Promise<'user' | 'admin'> {
   if (!emailVerified) {
-    return 'worker';
+    return 'user';
   }
 
   if (email?.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
@@ -89,68 +93,173 @@ async function resolveVerifiedRoleFromFirestore(
       const docJson = (await resp.json()) as {
         fields?: { role?: { stringValue?: string } };
       };
-      const roleVal = docJson.fields?.role?.stringValue;
-      if (roleVal === 'admin' || roleVal === 'legal_professional') {
-        return roleVal;
+      if (docJson.fields?.role?.stringValue === 'admin') {
+        return 'admin';
       }
     }
   } catch (err) {
     console.warn('Firestore role lookup fallback check:', err);
   }
 
-  return 'worker';
+  return 'user';
 }
 
-async function fetchVerifiedLegalContext(idToken: string): Promise<{
+interface FirestoreRestDoc {
+  name?: string;
+  fields?: Record<
+    string,
+    {
+      stringValue?: string;
+      booleanValue?: boolean;
+      integerValue?: string;
+      arrayValue?: { values?: Array<{ stringValue?: string }> };
+    }
+  >;
+}
+
+async function fetchRelevantLegalContext(
+  idToken: string,
+  question: string
+): Promise<{
   contextText: string;
   fromFirestore: boolean;
+  isUrgentSafetyQuery: boolean;
+  detectedInputScript: 'en' | 'bn' | 'banglish';
 }> {
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+  const candidates: RagCandidateItem[] = [];
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
-  )}/databases/${encodeURIComponent(
-    firestoreDatabaseId
-  )}/documents/legal_chunks?pageSize=25`;
+  )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
 
   try {
-    const resp = await fetch(url, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    if (resp.ok) {
-      const data = (await resp.json()) as {
-        documents?: Array<{
-          fields?: {
-            chapterNumber?: { stringValue?: string };
-            sectionNumber?: { stringValue?: string };
-            content?: { stringValue?: string };
-          };
-        }>;
+    const [sectionsResp, chunksResp] = await Promise.all([
+      fetch(`${baseUrl}/labour_sections?pageSize=120`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      }),
+      fetch(`${baseUrl}/legal_chunks?pageSize=120`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      }),
+    ]);
+
+    if (sectionsResp.ok) {
+      const data = (await sectionsResp.json()) as {
+        documents?: FirestoreRestDoc[];
       };
-      if (Array.isArray(data.documents) && data.documents.length > 0) {
-        const chunksText = data.documents
-          .map((d) => {
-            const ch = d.fields?.chapterNumber?.stringValue ?? '';
-            const sec = d.fields?.sectionNumber?.stringValue ?? '';
-            const body = d.fields?.content?.stringValue ?? '';
-            return `${ch} - ${sec}\n${body}`;
-          })
-          .join('\n\n---\n\n');
-        return { contextText: chunksText, fromFirestore: true };
+      for (const docItem of data.documents ?? []) {
+        const f = docItem.fields;
+        if (!f) continue;
+        const isDemo = Boolean(f.isDemo?.booleanValue);
+        const verStatus = f.verificationStatus?.stringValue ?? '';
+        const status = f.status?.stringValue ?? '';
+        // Prioritize authentic Published / Verified statutory sections; skip drafts
+        if (
+          isDemo ||
+          (verStatus !== 'Published' &&
+            verStatus !== 'Verified' &&
+            status !== 'published' &&
+            status !== 'verified')
+        ) {
+          continue;
+        }
+        const keywords =
+          f.keywords?.arrayValue?.values
+            ?.map((v) => v.stringValue ?? '')
+            .filter(Boolean) ?? [];
+        candidates.push({
+          id: docItem.name ?? '',
+          sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
+          chapterLabel: `${f.chapterNumber?.stringValue ?? ''} ${
+            f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ''
+          }`.trim(),
+          title:
+            f.sectionTitle?.stringValue ??
+            f.titleEn?.stringValue ??
+            f.titleBn?.stringValue ??
+            '',
+          textEn: f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? '',
+          textBn: f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? '',
+          keywords,
+          sourceType: 'verified_statute',
+          sourcePage: f.sourcePage?.integerValue
+            ? Number(f.sourcePage.integerValue)
+            : undefined,
+        });
       }
     }
-  } catch {
-    // Fall back to demonstration context if legal_chunks has not been seeded yet
+
+    if (chunksResp.ok) {
+      const data = (await chunksResp.json()) as {
+        documents?: FirestoreRestDoc[];
+      };
+      for (const docItem of data.documents ?? []) {
+        const f = docItem.fields;
+        if (!f) continue;
+        const isDemo = Boolean(f.isDemo?.booleanValue);
+        if (isDemo) continue;
+        const content = f.content?.stringValue ?? '';
+        if (!content.trim()) continue;
+        const lang = f.language?.stringValue === 'bn' ? 'bn' : 'en';
+        candidates.push({
+          id: docItem.name ?? '',
+          sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
+          chapterLabel: f.chapterNumber?.stringValue ?? '',
+          title: '',
+          textEn: lang === 'en' ? content : '',
+          textBn: lang === 'bn' ? content : '',
+          keywords: [],
+          sourceType: 'verified_statute',
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('Firestore RAG retrieval notice:', err);
   }
 
-  const demoText = DEMO_CHAPTERS.map((chapter) =>
-    chapter.sections
-      .map(
-        (sec) =>
-          `${chapter.chapterNumber} (${chapter.titleEn}) - ${sec.sectionNumber}: ${sec.titleEn}\nEN: ${sec.bodyEn}\nBN: ${sec.bodyBn}`
-      )
-      .join('\n\n')
-  ).join('\n\n---\n\n');
+  const demoCandidates: RagCandidateItem[] = DEMO_CHAPTERS.flatMap((chapter) =>
+    chapter.sections.map((sec) => ({
+      id: sec.id,
+      sectionNumber: sec.sectionNumber,
+      chapterLabel: `${chapter.chapterNumber}: ${chapter.titleEn}`,
+      title: `${sec.titleEn} / ${sec.titleBn}`,
+      textEn: sec.bodyEn,
+      textBn: sec.bodyBn,
+      keywords: sec.keywords,
+      sourceType: 'demonstration_excerpt' as const,
+    }))
+  );
 
-  return { contextText: demoText, fromFirestore: false };
+  const pool = candidates.length > 0 ? candidates : demoCandidates;
+  const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
+    question,
+    pool,
+    8
+  );
+
+  const contextText = ranked
+    .map((item) => {
+      const tag =
+        item.sourceType === 'verified_statute'
+          ? '[SOURCE TYPE: verified_statute — Official / Admin-Verified Statutory Text]'
+          : '[SOURCE TYPE: demonstration_excerpt — Demonstration Reference Only]';
+      const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : '';
+      return [
+        `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
+        tag,
+        item.title ? `Title: ${item.title}` : '',
+        item.textEn ? `English Text: ${item.textEn}` : '',
+        item.textBn ? `Bangla Text: ${item.textBn}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    })
+    .join('\n\n---\n\n');
+
+  return {
+    contextText,
+    fromFirestore: hasVerifiedStatutes,
+    isUrgentSafetyQuery: expanded.isUrgentSafetyQuery,
+    detectedInputScript: expanded.detectedInputScript,
+  };
 }
 
 async function createServer() {
@@ -470,7 +579,7 @@ async function createServer() {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       res.status(401).json({
         error:
-          'Authentication required. Please sign in with Firebase Authentication to use the AI Legal Research Assistant.',
+          'Authentication required. Please sign in or create an account to use the AI Legal Assistant.',
       });
       return;
     }
@@ -481,15 +590,8 @@ async function createServer() {
       decodedToken = await adminAuth.verifyIdToken(idToken);
     } catch {
       res.status(401).json({
-        error: 'Invalid or expired Firebase authentication token. Please sign in again.',
-      });
-      return;
-    }
-
-    if (!decodedToken.email_verified) {
-      res.status(403).json({
         error:
-          'Please verify your email address before accessing authorized AI legal research.',
+          'Invalid or expired Firebase authentication token. Please sign in again.',
       });
       return;
     }
@@ -501,28 +603,32 @@ async function createServer() {
       idToken
     );
 
-    if (verifiedRole !== 'legal_professional' && verifiedRole !== 'admin') {
-      res.status(403).json({
-        error:
-          'Access denied: AI Legal Research is restricted to authorized Legal Professionals and Admins.',
-      });
-      return;
-    }
-
-    const { question, language = 'en', history = [] } = req.body ?? {};
+    const {
+      question,
+      language = 'en',
+      occupation,
+      history = [],
+    } = req.body ?? {};
 
     if (typeof question !== 'string' || !question.trim()) {
       res
         .status(400)
-        .json({ error: 'Please provide a valid legal research question.' });
+        .json({ error: 'Please describe your workplace question or issue.' });
       return;
     }
+
+    const safeQuestion = question.trim().slice(0, 3000);
+    const safeLanguage = language === 'bn' ? 'bn' : 'en';
+    const safeOccupation =
+      typeof occupation === 'string' && occupation.trim()
+        ? occupation.trim().slice(0, 100)
+        : undefined;
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       res.status(503).json({
         error:
-          'GEMINI_API_KEY is not configured in the server environment. Set GEMINI_API_KEY in Settings > Secrets to run live AI legal research.',
+          'GEMINI_API_KEY is not configured in the server environment. Set GEMINI_API_KEY in Settings > Secrets to run live AI legal guidance.',
       });
       return;
     }
@@ -537,36 +643,62 @@ async function createServer() {
         },
       });
 
-      const { contextText, fromFirestore } =
-        await fetchVerifiedLegalContext(idToken);
+      const {
+        contextText,
+        fromFirestore,
+        isUrgentSafetyQuery,
+        detectedInputScript,
+      } = await fetchRelevantLegalContext(idToken, safeQuestion);
 
       const recentHistory = Array.isArray(history)
         ? history
             .slice(-6)
             .map(
               (msg: { role?: string; text?: string }) =>
-                `${msg.role === 'user' ? 'User' : 'Assistant'}: ${
+                `${msg.role === 'user' ? 'User' : 'Assistant'}: ${String(
                   msg.text ?? ''
-                }`
+                ).slice(0, 1000)}`
             )
             .join('\n')
         : '';
 
-      const systemInstruction = `You are a legal research assistant for authorized legal aid professionals researching the Bangladesh Labour Act, 2006.
-CRITICAL RULES:
-1. Respond in ${language === 'bn' ? 'Bangla (বাংলা)' : 'English'}.
-2. Base your citations STRICTLY on the loaded ${
-        fromFirestore ? 'Firestore legal chunks' : 'demonstration excerpts'
-      } provided below. Do NOT fabricate sections, case law, or claim that any answer is legally verified.
-3. Explicitly note when a question extends beyond the loaded excerpts and requires checking the official Bangladesh Gazette text and lawyer verification.
-4. Keep the tone formal, clear, and structured for legal aid research.
+      const occupationContext = safeOccupation
+        ? `User optional profile context (for communication clarity only, never restrict rights): ${safeOccupation}.`
+        : '';
 
-LOADED LEGAL EXCERPTS:
+      const systemInstruction = `You are Bangladesh Legal AI, a worker-centric legal information assistant helping workers, employees, and ordinary people understand their rights under the Bangladesh Labour Act, 2006 and take calm, practical next steps.
+
+CRITICAL PRINCIPLES:
+1. Language & Script Support: The user may write in English, Bangla (বাংলা), or Banglish (Bengali written in Latin script, e.g., "amar beton dicche na").
+   - Detected input script: ${detectedInputScript}. Selected UI language: ${
+        safeLanguage === 'bn' ? 'Bangla (বাংলা)' : 'English'
+      }.
+   - If the user wrote in Bangla Unicode or Banglish, write clear, accessible Bangla (or match the selected UI language if they clearly requested English), avoiding dense legal jargon so an ordinary worker can understand every sentence.
+2. Strict Grounding & Anti-Hallucination:
+   - Base ALL legal citations strictly on the RETRIEVED LEGAL EXCERPTS below (${
+     fromFirestore ? 'verified statutory records' : 'demonstration excerpts'
+   }).
+   - NEVER fabricate section numbers, penalties, deadlines, or statutory text that are not in the retrieved excerpts.
+   - Strictly separate direct statutory text ("quotedText") from your plain-language explanation ("relevanceNote" and "plainExplanation").
+   - Explicitly note missing facts, unverified demonstration excerpts (when sourceType is demonstration_excerpt), or uncertainty in "uncertaintyAndGaps".
+3. 3-Stage Response Structure:
+   - Stage 1 (Understand): Summarize the main workplace issue in plain language ("issueSummary"). Include 0 to 3 short, essential "clarifyingQuestions" ONLY if missing facts materially change the legal position (e.g., permanent vs temporary status, length of service, written notice). Leave empty [] if enough detail is already provided.
+   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items with exact sectionNumber, chapterLabel, sourceType ('verified_statute' or 'demonstration_excerpt'), verbatim or faithful excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
+   - Stage 3 (Act): Provide STRICTLY 2 or 3 prioritized "initialActions" right now (what to do first, what proof to save, or who to contact — do NOT overwhelm with 6+ steps). Also include concise "evidenceToPreserve", "contactsAndAuthorities" (such as Employer HR, DIFE helpline 16357, National Legal Aid 16430), an optional polite "communicationDraft" the worker can send to their employer if helpful, and 2–3 clickable "furtherGuidanceTopics" the user can ask next.
+4. Immediate Physical Safety Rule:
+   - ${
+     isUrgentSafetyQuery
+       ? 'URGENT SAFETY SIGNAL DETECTED IN QUERY: Set isUrgentSafety=true and prioritize immediate physical safety, escaping danger, medical help, and emergency numbers (999 / Fire Service / DIFE 16357) BEFORE legal claims.'
+       : 'If the user describes immediate physical danger (fire, locked exits, toxic gas, severe injury, electrocution, building hazard, or assault), set isUrgentSafety=true and put immediate physical safety instructions first in urgentSafetyNotice and initialActions[0].'
+   }
+${occupationContext}
+
+RETRIEVED LEGAL EXCERPTS:
 ${contextText}`;
 
       const prompt = recentHistory
-        ? `Previous context:\n${recentHistory}\n\nCurrent question: ${question.trim()}`
-        : question.trim();
+        ? `Previous conversation:\n${recentHistory}\n\nCurrent question: ${safeQuestion}`
+        : safeQuestion;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -577,48 +709,198 @@ ${contextText}`;
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              answer: {
+              detectedLanguage: {
                 type: Type.STRING,
-                description:
-                  'Structured legal research explanation referencing only loaded excerpts.',
+                enum: ['en', 'bn', 'banglish'],
               },
-              citations: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    sectionNumber: { type: Type.STRING },
-                    chapterLabel: { type: Type.STRING },
-                    note: { type: Type.STRING },
+              isUrgentSafety: { type: Type.BOOLEAN },
+              urgentSafetyNotice: { type: Type.STRING },
+              stage1Understand: {
+                type: Type.OBJECT,
+                properties: {
+                  issueSummary: { type: Type.STRING },
+                  clarifyingQuestions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
                   },
-                  required: ['sectionNumber', 'chapterLabel', 'note'],
                 },
+                required: ['issueSummary', 'clarifyingQuestions'],
+              },
+              stage2Analyze: {
+                type: Type.OBJECT,
+                properties: {
+                  plainExplanation: { type: Type.STRING },
+                  statutoryBasis: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        sectionNumber: { type: Type.STRING },
+                        chapterLabel: { type: Type.STRING },
+                        sourceType: {
+                          type: Type.STRING,
+                          enum: ['verified_statute', 'demonstration_excerpt'],
+                        },
+                        quotedText: { type: Type.STRING },
+                        relevanceNote: { type: Type.STRING },
+                      },
+                      required: [
+                        'sectionNumber',
+                        'chapterLabel',
+                        'sourceType',
+                        'quotedText',
+                        'relevanceNote',
+                      ],
+                    },
+                  },
+                  uncertaintyAndGaps: { type: Type.STRING },
+                },
+                required: [
+                  'plainExplanation',
+                  'statutoryBasis',
+                  'uncertaintyAndGaps',
+                ],
+              },
+              stage3Act: {
+                type: Type.OBJECT,
+                properties: {
+                  initialActions: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        detail: { type: Type.STRING },
+                        priority: {
+                          type: Type.STRING,
+                          enum: ['immediate', 'next', 'optional'],
+                        },
+                      },
+                      required: ['title', 'detail', 'priority'],
+                    },
+                  },
+                  evidenceToPreserve: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  contactsAndAuthorities: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  communicationDraft: { type: Type.STRING },
+                  furtherGuidanceTopics: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: [
+                  'initialActions',
+                  'evidenceToPreserve',
+                  'contactsAndAuthorities',
+                  'furtherGuidanceTopics',
+                ],
               },
             },
-            required: ['answer', 'citations'],
+            required: [
+              'detectedLanguage',
+              'isUrgentSafety',
+              'stage1Understand',
+              'stage2Analyze',
+              'stage3Act',
+            ],
           },
         },
       });
 
       const rawText = (response.text ?? '{}').trim();
       const parsed = JSON.parse(rawText) as {
-        answer?: string;
-        citations?: Array<{
-          sectionNumber: string;
-          chapterLabel: string;
-          note: string;
-        }>;
+        detectedLanguage?: 'en' | 'bn' | 'banglish';
+        isUrgentSafety?: boolean;
+        urgentSafetyNotice?: string;
+        stage1Understand?: {
+          issueSummary?: string;
+          clarifyingQuestions?: string[];
+        };
+        stage2Analyze?: {
+          plainExplanation?: string;
+          statutoryBasis?: Array<{
+            sectionNumber: string;
+            chapterLabel: string;
+            sourceType: 'verified_statute' | 'demonstration_excerpt';
+            quotedText: string;
+            relevanceNote: string;
+          }>;
+          uncertaintyAndGaps?: string;
+        };
+        stage3Act?: {
+          initialActions?: Array<{
+            title: string;
+            detail: string;
+            priority: 'immediate' | 'next' | 'optional';
+          }>;
+          evidenceToPreserve?: string[];
+          contactsAndAuthorities?: string[];
+          communicationDraft?: string;
+          furtherGuidanceTopics?: string[];
+        };
       };
 
-      res.json({
-        answer: parsed.answer || 'No response generated.',
-        citations: (parsed.citations || []).map((c) => ({
-          ...c,
-          isDemoReference: true,
+      const stage1Understand = {
+        issueSummary:
+          parsed.stage1Understand?.issueSummary?.trim() ||
+          'Workplace rights inquiry under the Bangladesh Labour Act, 2006.',
+        clarifyingQuestions: (
+          parsed.stage1Understand?.clarifyingQuestions ?? []
+        ).slice(0, 3),
+      };
+
+      const stage2Analyze = {
+        plainExplanation:
+          parsed.stage2Analyze?.plainExplanation?.trim() ||
+          'Review the retrieved statutory excerpts below carefully.',
+        statutoryBasis: (parsed.stage2Analyze?.statutoryBasis ?? []).map((b) => ({
+          ...b,
+          sourceType: fromFirestore
+            ? b.sourceType
+            : ('demonstration_excerpt' as const),
         })),
-        disclaimer: language === 'bn' ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN,
-        requiresLawyerReview: true,
+        uncertaintyAndGaps:
+          parsed.stage2Analyze?.uncertaintyAndGaps?.trim() ||
+          (fromFirestore
+            ? 'Verify facts and documents against your employment contract and official records.'
+            : 'Grounded on demonstration excerpts pending publication of official Bangladesh Gazette sections.'),
+      };
+
+      const stage3Act = {
+        initialActions: (parsed.stage3Act?.initialActions ?? []).slice(0, 3),
+        evidenceToPreserve: (
+          parsed.stage3Act?.evidenceToPreserve ?? []
+        ).slice(0, 5),
+        contactsAndAuthorities: (
+          parsed.stage3Act?.contactsAndAuthorities ?? []
+        ).slice(0, 5),
+        communicationDraft: parsed.stage3Act?.communicationDraft?.trim() || '',
+        furtherGuidanceTopics: (
+          parsed.stage3Act?.furtherGuidanceTopics ?? []
+        ).slice(0, 4),
+      };
+
+      const isUrgentSafety =
+        Boolean(parsed.isUrgentSafety) || isUrgentSafetyQuery;
+
+      const disclaimer =
+        safeLanguage === 'bn' ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
+
+      res.json({
+        answer: `${stage1Understand.issueSummary}\n\n${stage2Analyze.plainExplanation}`,
+        detectedLanguage: parsed.detectedLanguage || detectedInputScript,
+        isUrgentSafety,
+        urgentSafetyNotice: parsed.urgentSafetyNotice?.trim() || undefined,
+        stage1Understand,
+        stage2Analyze,
+        stage3Act,
         isDemoGrounded: !fromFirestore,
+        disclaimer,
         verifiedUserRole: verifiedRole,
       });
     } catch (error) {

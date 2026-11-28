@@ -19,19 +19,17 @@ export function resolveEffectiveUserRole(params: {
   storedRole?: string | null;
 }): UserRole {
   if (!params.emailVerified) {
-    return 'worker';
+    return 'user';
   }
 
   if (isVerifiedDesignatedAdmin(params.email, params.emailVerified)) {
     return 'admin';
   }
 
-  if (
-    params.storedRole === 'admin' ||
-    params.storedRole === 'legal_professional'
-  ) {
-    return params.storedRole;
+  if (params.storedRole === 'admin') {
+    return 'admin';
   }
 
-  return 'worker';
+  // Normalize any legacy 'worker' or 'legal_professional' stored role to standard 'user'
+  return 'user';
 }

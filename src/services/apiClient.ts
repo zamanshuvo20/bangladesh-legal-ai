@@ -1,23 +1,20 @@
 import type {
-  AiCitation,
   BanglaEncodingReport,
   ExtractedPdfPage,
   Language,
+  ThreeStageAiResponse,
 } from '../types/legal';
 import { auth } from './firebase';
 
 export interface AssistantQueryRequest {
   question: string;
   language: Language;
+  occupation?: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
 }
 
-export interface AssistantQueryResponse {
+export interface AssistantQueryResponse extends ThreeStageAiResponse {
   answer: string;
-  citations: AiCitation[];
-  disclaimer: string;
-  requiresLawyerReview: boolean;
-  isDemoGrounded: boolean;
   verifiedUserRole?: string;
 }
 
@@ -42,7 +39,7 @@ export async function queryLegalAssistant(
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error(
-      'Real Firebase Authentication is required to call the AI Legal Assistant. Please sign in with an authorized Legal Professional or Admin account.'
+      'Please sign in or create a free account to ask the AI Legal Assistant.'
     );
   }
 
@@ -169,4 +166,3 @@ export async function extractLegalPdfOnServer(
 
   return record as unknown as ExtractPdfResponse;
 }
-

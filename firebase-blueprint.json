@@ -2,7 +2,7 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Authenticated platform user profile and server-enforced role.",
+      "description": "Authenticated platform user profile with optional occupation context and server-enforced role.",
       "type": "object",
       "properties": {
         "uid": {
@@ -22,9 +22,13 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "occupation": {
+          "type": "string",
+          "maxLength": 100
+        },
         "role": {
           "type": "string",
-          "enum": ["worker", "legal_professional", "admin"]
+          "enum": ["user", "admin"]
         },
         "createdAt": {
           "type": "string",
@@ -36,71 +40,6 @@
         }
       },
       "required": ["uid", "email", "role", "createdAt", "updatedAt"]
-    },
-    "AuthorizedLawyer": {
-      "title": "AuthorizedLawyer",
-      "description": "Admin-managed roster of authorized legal aid professionals.",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "fullName": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 120
-        },
-        "barCouncilId": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 64
-        },
-        "organization": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 160
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 254
-        },
-        "role": {
-          "type": "string",
-          "enum": ["legal_professional", "admin"]
-        },
-        "status": {
-          "type": "string",
-          "enum": ["active", "pending_verification", "suspended"]
-        },
-        "isDemo": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": [
-        "uid",
-        "fullName",
-        "barCouncilId",
-        "organization",
-        "email",
-        "role",
-        "status",
-        "isDemo",
-        "createdAt",
-        "updatedAt"
-      ]
     },
     "Faq": {
       "title": "Faq",
@@ -233,7 +172,7 @@
         },
         "pageExtractions": {
           "type": "array",
-          "description": "Per-page extraction method (Native PDF Text, OCR, Manual Correction), calibrated/raw OCR confidence, OCR mode, DPI, suspicious flag count, and uncertainty reason."
+          "description": "Per-page extraction method, calibrated/raw OCR confidence, OCR mode, DPI, suspicious flag count, and uncertainty reason."
         },
         "verificationStatus": {
           "type": "string",
@@ -427,7 +366,7 @@
     },
     "LegalChunk": {
       "title": "LegalChunk",
-      "description": "Chunked legal text unit prepared for Firestore Vector Search indexing.",
+      "description": "Chunked legal text unit indexed for RAG retrieval.",
       "type": "object",
       "properties": {
         "sectionId": {
@@ -489,53 +428,28 @@
         "updatedAt"
       ]
     },
-    "AiResponse": {
-      "title": "AiResponse",
-      "description": "AI-generated legal research draft queued for advocate validation.",
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "User-owned AI Legal Assistant conversation thread with user deletion control.",
       "type": "object",
       "properties": {
-        "authorId": {
+        "ownerId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "authorLabel": {
+        "title": {
           "type": "string",
-          "minLength": 2,
-          "maxLength": 120
-        },
-        "query": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 1500
+          "minLength": 1,
+          "maxLength": 140
         },
         "language": {
           "type": "string",
           "enum": ["en", "bn"]
         },
-        "aiResponse": {
-          "type": "string",
-          "minLength": 5,
-          "maxLength": 8000
-        },
-        "citedSections": {
-          "type": "array"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "validated", "flagged"]
-        },
-        "reviewerNotes": {
-          "type": "string",
-          "maxLength": 2000
-        },
-        "reviewerName": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "isDemo": {
-          "type": "boolean"
+        "messageCount": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
@@ -547,48 +461,54 @@
         }
       },
       "required": [
-        "authorId",
-        "authorLabel",
-        "query",
+        "ownerId",
+        "title",
         "language",
-        "aiResponse",
-        "citedSections",
-        "status",
-        "isDemo",
+        "messageCount",
         "createdAt",
         "updatedAt"
       ]
     },
-    "ValidationFeedback": {
-      "title": "ValidationFeedback",
-      "description": "Advocate validation decision and review notes for an AI response.",
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Individual user or AI Assistant message within a user-owned conversation.",
       "type": "object",
       "properties": {
-        "responseId": {
+        "ownerId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "reviewerId": {
+        "conversationId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "reviewerName": {
+        "role": {
           "type": "string",
-          "minLength": 2,
-          "maxLength": 120
+          "enum": ["user", "assistant"]
         },
-        "decision": {
+        "language": {
           "type": "string",
-          "enum": ["validated", "flagged"]
+          "enum": ["en", "bn"]
         },
-        "notes": {
+        "text": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 2000
+          "maxLength": 12000
+        },
+        "structuredJson": {
+          "type": "string",
+          "maxLength": 24000
+        },
+        "disclaimer": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "sequence": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
@@ -596,11 +516,12 @@
         }
       },
       "required": [
-        "responseId",
-        "reviewerId",
-        "reviewerName",
-        "decision",
-        "notes",
+        "ownerId",
+        "conversationId",
+        "role",
+        "language",
+        "text",
+        "sequence",
         "createdAt"
       ]
     }
@@ -608,11 +529,7 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
-      "description": "User profiles with strict role-escalation protection."
-    },
-    "/authorized_lawyers/{lawyerId}": {
-      "schema": { "$ref": "#/entities/AuthorizedLawyer" },
-      "description": "Authorized legal aid professional credentials managed by admins."
+      "description": "User profiles with strict role-escalation protection and optional occupation context."
     },
     "/faqs/{faqId}": {
       "schema": { "$ref": "#/entities/Faq" },
@@ -628,15 +545,15 @@
     },
     "/legal_chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/LegalChunk" },
-      "description": "Chunked legal clauses prepared for Firestore Vector Search."
+      "description": "Chunked legal clauses for AI RAG grounding."
     },
-    "/ai_responses/{responseId}": {
-      "schema": { "$ref": "#/entities/AiResponse" },
-      "description": "AI research responses pending or completed lawyer validation."
+    "/ai_conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/AiConversation" },
+      "description": "User-owned AI Legal Assistant conversation metadata."
     },
-    "/validation_feedback/{feedbackId}": {
-      "schema": { "$ref": "#/entities/ValidationFeedback" },
-      "description": "Immutable advocate validation feedback records."
+    "/ai_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "User-owned AI Legal Assistant messages."
     }
   }
 }

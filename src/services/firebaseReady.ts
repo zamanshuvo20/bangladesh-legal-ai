@@ -2,13 +2,12 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const FIRESTORE_COLLECTIONS = {
   users: 'users',
-  authorizedLawyers: 'authorized_lawyers',
   faqs: 'faqs',
   legalDocuments: 'legal_documents',
   labourSections: 'labour_sections',
   legalChunks: 'legal_chunks',
-  aiResponses: 'ai_responses',
-  validationFeedback: 'validation_feedback',
+  aiConversations: 'ai_conversations',
+  aiMessages: 'ai_messages',
 } as const;
 
 export interface FirebaseIntegrationStatus {
@@ -40,7 +39,7 @@ export function getFirebaseIntegrationStatus(): FirebaseIntegrationStatus {
       ? 'firebase_connected'
       : 'demonstration_preview',
     note: isFirestoreConfigured
-      ? `Connected to Firebase project "${projectId}" (Firestore database: ${firestoreDatabaseId}). Sign in for verified role-based access.`
+      ? `Connected to Firebase project "${projectId}" (Firestore database: ${firestoreDatabaseId}).`
       : 'Firebase project or named Firestore database configuration is missing or uses placeholder values.',
   };
 }

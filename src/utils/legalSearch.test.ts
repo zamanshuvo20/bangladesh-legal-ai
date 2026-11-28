@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEMO_CHAPTERS, DEMO_FAQS, DEMO_LAWYER_REVIEWS } from '../data/demoData';
+import { DEMO_CHAPTERS, DEMO_FAQS } from '../data/demoData';
 import {
   canAccessPage,
-  computeReviewStats,
   filterFaqs,
   getDefaultExpandedFaqId,
   highlightTextSegments,
@@ -115,27 +114,21 @@ test('highlightTextSegments splits text safely with case-insensitive matches', (
   );
 });
 
-test('computeReviewStats counts pending, validated, and flagged accurately', () => {
-  const stats = computeReviewStats(DEMO_LAWYER_REVIEWS);
-  assert.equal(stats.total, 4);
-  assert.equal(stats.pending, 2);
-  assert.equal(stats.validated, 1);
-  assert.equal(stats.flagged, 1);
-});
+test('canAccessPage allows public routes for everyone, protected assistant/profile for signed-in users, and admin only for admins', () => {
+  assert.equal(canAccessPage('user', 'landing', false), true);
+  assert.equal(canAccessPage('user', 'faq', false), true);
+  assert.equal(canAccessPage('user', 'act', false), true);
+  assert.equal(canAccessPage('user', 'assistant', false), false);
+  assert.equal(canAccessPage('user', 'profile', false), false);
+  assert.equal(canAccessPage('user', 'admin', false), false);
 
-test('canAccessPage enforces Worker, Legal Professional, and Admin roles', () => {
-  assert.equal(canAccessPage('worker', 'faq'), true);
-  assert.equal(canAccessPage('worker', 'act'), true);
-  assert.equal(canAccessPage('worker', 'assistant'), false);
-  assert.equal(canAccessPage('worker', 'lawyer'), false);
-  assert.equal(canAccessPage('worker', 'admin'), false);
+  assert.equal(canAccessPage('user', 'assistant', true), true);
+  assert.equal(canAccessPage('user', 'profile', true), true);
+  assert.equal(canAccessPage('user', 'admin', true), false);
 
-  assert.equal(canAccessPage('legal_professional', 'assistant'), true);
-  assert.equal(canAccessPage('legal_professional', 'lawyer'), true);
-  assert.equal(canAccessPage('legal_professional', 'admin'), false);
-
-  assert.equal(canAccessPage('admin', 'admin'), true);
-  assert.equal(canAccessPage('admin', 'lawyer'), true);
+  assert.equal(canAccessPage('admin', 'assistant', true), true);
+  assert.equal(canAccessPage('admin', 'profile', true), true);
+  assert.equal(canAccessPage('admin', 'admin', true), true);
 });
 
 test('resolveLabourActViewState keeps demo chapters until authentic published sections exist', () => {
@@ -227,4 +220,3 @@ test('resolveLabourActViewState keeps demo chapters until authentic published se
   assert.equal(publishedAuthentic.activeChapters.length, 1);
   assert.equal(publishedAuthentic.activeChapters[0].sections[0].id, 'sec-pub-1');
 });
-

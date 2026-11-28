@@ -5,20 +5,12 @@ import type {
   FaqItem,
   FaqLoadStatus,
   Language,
-  LawyerReviewItem,
   UserRole,
 } from '../types/legal';
 
 export interface TextSegment {
   text: string;
   highlighted: boolean;
-}
-
-export interface ReviewStats {
-  total: number;
-  pending: number;
-  validated: number;
-  flagged: number;
 }
 
 export interface FaqViewState {
@@ -198,25 +190,16 @@ export function highlightTextSegments(text: string, query: string): TextSegment[
     }));
 }
 
-export function computeReviewStats(reviews: LawyerReviewItem[]): ReviewStats {
-  return reviews.reduce<ReviewStats>(
-    (acc, item) => {
-      acc.total += 1;
-      if (item.status === 'pending') acc.pending += 1;
-      if (item.status === 'validated') acc.validated += 1;
-      if (item.status === 'flagged') acc.flagged += 1;
-      return acc;
-    },
-    { total: 0, pending: 0, validated: 0, flagged: 0 }
-  );
-}
-
-export function canAccessPage(role: UserRole, page: AppPage): boolean {
+export function canAccessPage(
+  role: UserRole,
+  page: AppPage,
+  isAuthenticated = false
+): boolean {
   if (page === 'landing' || page === 'faq' || page === 'act') {
     return true;
   }
-  if (page === 'assistant' || page === 'lawyer') {
-    return role === 'legal_professional' || role === 'admin';
+  if (page === 'assistant' || page === 'profile') {
+    return Boolean(isAuthenticated);
   }
   if (page === 'admin') {
     return role === 'admin';

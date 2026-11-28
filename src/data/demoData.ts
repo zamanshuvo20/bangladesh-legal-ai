@@ -1,19 +1,17 @@
 import type {
   ActChapter,
-  AuthorizedLawyer,
   ChatSessionSummary,
   FaqItem,
-  LawyerReviewItem,
   LegalDocumentRecord,
   PageExtractionSummary,
   SystemActivityItem,
 } from '../types/legal';
 
 export const LEGAL_DISCLAIMER_EN =
-  'Legal Notice: Bangladesh Legal AI provides general informational guidance and demonstration legal excerpts based on the structure of the Bangladesh Labour Act, 2006. It does not constitute formal legal advice, and AI-generated drafts are not legally verified until reviewed by an enrolled advocate or authorized legal aid professional.';
+  'Legal Disclaimer: Bangladesh Legal AI provides general legal information and practical guidance based on the Bangladesh Labour Act, 2006 to help workers and employees understand their rights. It is not formal legal advice or a substitute for a qualified advocate or official Bangladesh Gazette texts. For formal legal proceedings, consult a qualified lawyer, the Department of Inspection for Factories and Establishments (DIFE), or National Legal Aid Services (16430).';
 
 export const LEGAL_DISCLAIMER_BN =
-  'আইনি সতর্কবার্তা: বাংলাদেশ লিগ্যাল এআই কেবল সাধারণ তথ্যগত সহায়তা এবং বাংলাদেশ শ্রম আইন, ২০০৬-এর কাঠামো ভিত্তিক নমুনা (Demonstration) পাঠ্য প্রদান করে। এটি কোনো আনুষ্ঠানিক আইনি পরামর্শ নয় এবং অনুমোদিত আইনজীবীর পর্যালোচনা ছাড়া এআই-উৎপন্ন উত্তর আইনগতভাবে যাচাইকৃত বলে গণ্য হবে না।';
+  'আইনি সতর্কবার্তা: বাংলাদেশ লিগ্যাল এআই শ্রমিক ও কর্মীদের বাংলাদেশ শ্রম আইন, ২০০৬ সম্পর্কে সাধারণ তথ্য ও বাস্তবিক দিকনির্দেশনা প্রদানের জন্য তৈরি। এটি কোনো আনুষ্ঠানিক আইনি পরামর্শ নয় এবং সরকারি গেজেট বা অভিজ্ঞ আইনজীবীর বিকল্প নয়। আনুষ্ঠানিক আইনি পদক্ষেপের জন্য আইনজীবী, কলকারখানা ও প্রতিষ্ঠান পরিদর্শন অধিদপ্তর (DIFE) অথবা জাতীয় আইনগত সহায়তা কেন্দ্র (১৬৪৩০)-এর পরামর্শ নিন।';
 
 export const DEMO_FAQS: FaqItem[] = [
   {
@@ -271,24 +269,103 @@ export const DEMO_CHAPTERS: ActChapter[] = [
 export const DEMO_CHAT_SESSIONS: ChatSessionSummary[] = [
   {
     id: 'session-101',
-    title: 'Overtime allowance calculation for garment shift workers',
-    updatedAt: 'Today, 09:10 AM',
+    title: 'Unpaid overtime for 10-hour factory shifts',
+    language: 'en',
+    updatedAt: 'Sample Guide',
     messageCount: 2,
     messages: [
       {
         id: 'm-101',
         role: 'user',
         language: 'en',
-        timestamp: '09:08 AM',
-        text: 'How is overtime calculated when a factory worker works 10 hours a day for 5 days?',
+        timestamp: 'Sample',
+        text: 'I work 10 hours a day for 5 days a week at a garment factory, but my employer pays the normal hourly rate without extra overtime.',
       },
       {
         id: 'm-102',
         role: 'assistant',
         language: 'en',
-        timestamp: '09:09 AM',
-        verificationStatus: 'unverified_ai_draft',
-        text: 'Based on the loaded demonstration excerpts of the Bangladesh Labour Act, 2006, standard adult daily working hours are capped at 8 hours under Section 100 (Chapter IX). Any hours worked beyond the statutory daily or weekly threshold—such as 2 extra hours per day across 5 days (10 overtime hours total)—are compensated under Section 108 at twice the ordinary hourly rate of basic wage plus dearness allowance and interim pay, if any. Please verify against the official Gazette text and company wage register before formal legal filing.',
+        timestamp: 'Sample',
+        text: 'Normal adult daily working hours are 8 hours (Section 100), and hours beyond statutory limits generally qualify for double-rate overtime allowance (Section 108).',
+        structured: {
+          detectedLanguage: 'en',
+          isUrgentSafety: false,
+          stage1Understand: {
+            issueSummary:
+              'Potential underpayment of overtime wages for 2 extra hours per day beyond the standard 8-hour workday.',
+            clarifyingQuestions: [
+              'Do you have an attendance card, time-punch record, or salary slip showing your daily hours and basic wage?',
+              'Are you paid monthly or on a piece-rate basis?',
+            ],
+          },
+          stage2Analyze: {
+            plainExplanation:
+              'Under the Bangladesh Labour Act, 2006 framework, an adult worker ordinarily works up to 8 hours per day. Any overtime beyond standard daily or weekly hours should be paid at twice the ordinary hourly rate of basic wage plus dearness/ad-hoc allowance, not at your regular single rate.',
+            statutoryBasis: [
+              {
+                sectionNumber: 'Section 100',
+                chapterLabel: 'Chapter IX: Working Hours and Leave',
+                sourceType: 'demonstration_excerpt',
+                quotedText:
+                  'No adult worker shall ordinarily be required or allowed to work in an establishment for more than eight hours in any day, subject to overtime rules and statutory maximum limits under Section 108.',
+                relevanceNote:
+                  'Sets the baseline 8-hour daily limit so you can identify which hours count as overtime.',
+              },
+              {
+                sectionNumber: 'Section 108',
+                chapterLabel: 'Chapter IX: Working Hours and Leave',
+                sourceType: 'demonstration_excerpt',
+                quotedText:
+                  'Where a worker works in an establishment for more hours than the statutory daily or weekly standard hours, the worker shall be entitled in respect of overtime work to an allowance at the rate of twice their ordinary rate of basic wage and dearness allowance and ad-hoc or interim pay, if any.',
+                relevanceNote:
+                  'Requires overtime hours to be compensated at 2x the ordinary basic-wage hourly rate.',
+              },
+            ],
+            uncertaintyAndGaps:
+              'This preview uses demonstration excerpts until verified Gazette sections are published in your workspace. Exact payable amounts depend on your basic wage breakdown and verified attendance logs.',
+          },
+          stage3Act: {
+            initialActions: [
+              {
+                title: '1. Save proof of hours and pay',
+                detail:
+                  'Take clear photos of your factory ID card, attendance/punch card, overtime sheet, and salary slips or bKash/bank transfer records before raising the issue.',
+                priority: 'immediate',
+              },
+              {
+                title: '2. Ask HR or Accounts politely in writing',
+                detail:
+                  'Request an itemized breakdown of your regular hours versus overtime hours and ask them to adjust the double-rate overtime difference on the next wage cycle.',
+                priority: 'next',
+              },
+              {
+                title: '3. Contact DIFE or Labour Legal Aid if refused',
+                detail:
+                  'If management refuses or ignores your written request, you can file a complaint with the Department of Inspection for Factories and Establishments (DIFE) or seek free assistance via National Legal Aid (16430).',
+                priority: 'next',
+              },
+            ],
+            evidenceToPreserve: [
+              'Appointment letter and worker ID card',
+              'Daily attendance / punch card photos or shift roster',
+              'Monthly payslips or mobile banking/bank wage receipts',
+            ],
+            contactsAndAuthorities: [
+              'Factory HR / Welfare Officer or Accounts Department',
+              'Department of Inspection for Factories and Establishments (DIFE) district office / helpline 16357',
+              'National Legal Aid Services Organization (NLASO) toll-free helpline: 16430',
+            ],
+            communicationDraft:
+              'Subject: Request for Overtime Wage Breakdown\n\nDear Sir/Madam,\nI worked 10 hours daily over the past week, which includes 2 hours of daily overtime beyond the standard 8-hour workday. Kindly review my attendance records and ensure overtime allowance is calculated at the statutory double rate under Section 108 on my upcoming wage sheet. Thank you.',
+            furtherGuidanceTopics: [
+              'What if my employer refuses or threatens me?',
+              'How to calculate my exact hourly overtime rate',
+              'How to submit a complaint to DIFE',
+            ],
+          },
+          isDemoGrounded: true,
+          disclaimer: LEGAL_DISCLAIMER_EN,
+        },
         citations: [
           {
             sectionNumber: 'Section 100',
@@ -309,24 +386,102 @@ export const DEMO_CHAT_SESSIONS: ChatSessionSummary[] = [
   },
   {
     id: 'session-102',
-    title: 'বকেয়া মজুরি পরিশোধের সময়সীমা (Unpaid wages timeline)',
-    updatedAt: 'Yesterday, 04:25 PM',
+    title: 'বকেয়া মজুরি পরিশোধের সময়সীমা (Unpaid salary timeline)',
+    language: 'bn',
+    updatedAt: 'Sample Guide',
     messageCount: 2,
     messages: [
       {
         id: 'm-103',
         role: 'user',
         language: 'bn',
-        timestamp: '04:24 PM',
-        text: 'চাকরি অবসানের পর বকেয়া মজুরি কত দিনের মধ্যে পরিশোধ করতে হয়?',
+        timestamp: 'Sample',
+        text: 'মাস শেষ হওয়ার পরও মালিক আমার বেতন আটকে রেখেছে এবং চাকরি থেকে বাদ দিয়েছে। আমি কী করবো?',
       },
       {
         id: 'm-104',
         role: 'assistant',
         language: 'bn',
-        timestamp: '04:25 PM',
-        verificationStatus: 'pending_review',
-        text: 'নমুনা পাঠ্য অনুযায়ী, বাংলাদেশ শ্রম আইন, ২০০৬-এর দশম অধ্যায়ের ১২৩ ধারায় উল্লেখ রয়েছে যে মালিক কর্তৃক চাকরির অবসান ঘটানো হলে অবসানের তারিখ থেকে নির্ধারিত কর্মদিবসের মধ্যে প্রাপ্য সকল মজুরি পরিশোধ করতে হয়। নিয়মিত মাসিক মজুরি সাধারণত মজুরি-সময়কাল শেষ হওয়ার পরবর্তী ৭ কর্মদিবসের মধ্যে পরিশোধযোগ্য। চূড়ান্ত আইনি পদক্ষেপের আগে অনুমোদিত আইনজীবীর মাধ্যমে মূল গেজেট ধারা যাচাই করুন।',
+        timestamp: 'Sample',
+        text: 'বাংলাদেশ শ্রম আইন, ২০০৬ অনুযায়ী নিয়মিত মজুরি ৭ কর্মদিবসের মধ্যে এবং চাকরি অবসানের ক্ষেত্রে ৩০ কর্মদিবসের মধ্যে সকল প্রাপ্য পরিশোধ করতে হয়।',
+        structured: {
+          detectedLanguage: 'bn',
+          isUrgentSafety: false,
+          stage1Understand: {
+            issueSummary:
+              'বকেয়া মাসিক মজুরি আটকে রাখা এবং সম্ভাব্য নোটিশবিহীন চাকরি অবসান সংক্রান্ত বিরোধ।',
+            clarifyingQuestions: [
+              'আপনি উক্ত প্রতিষ্ঠানে কত দিন বা কত বছর ধরে স্থায়ীভাবে কাজ করছেন?',
+              'মালিক কি আপনাকে কোনো লিখিত অবসানপত্র বা নোটিশ দিয়েছেন?',
+            ],
+          },
+          stage2Analyze: {
+            plainExplanation:
+              'সাধারণ মাসিক মজুরি মাস শেষ হওয়ার পরবর্তী ৭ কর্মদিবসের মধ্যে পরিশোধ করা বাধ্যতামূলক। আর মালিক যদি অসদাচরণ ছাড়া চাকরি অবসান ঘটান, তবে স্থায়ী শ্রমিককে লিখিত নোটিশ (অথবা নোটিশের বদলে মজুরি) ও চাকরিকালীন ক্ষতিপূরণসহ ৩০ কর্মদিবসের মধ্যে সকল বকেয়া পরিশোধ করতে হয়।',
+            statutoryBasis: [
+              {
+                sectionNumber: 'Section 123',
+                chapterLabel: 'Chapter X: Wages and Payment',
+                sourceType: 'demonstration_excerpt',
+                quotedText:
+                  'প্রত্যেক শ্রমিকের মজুরি সংশ্লিষ্ট মজুরি-সময়কাল শেষ হইবার পরবর্তী সপ্তম কর্মদিবস অতিবাহিত হইবার পূর্বেই পরিশোধ করিতে হইবে।',
+                relevanceNote:
+                  'নিয়মিত বেতন ও চাকরি অবসানের পর প্রাপ্য পরিশোধের সময়সীমা নির্ধারণ করে।',
+              },
+              {
+                sectionNumber: 'Section 26',
+                chapterLabel: 'Chapter II: Conditions of Service and Employment',
+                sourceType: 'demonstration_excerpt',
+                quotedText:
+                  'অসদাচরণ ব্যতীত অন্য কোনো কারণে স্থায়ী শ্রমিকের চাকরি অবসানের ক্ষেত্রে লিখিত নোটিশ (বা নোটিশের পরিবর্তে মজুরি) এবং চাকরিকালীন প্রাপ্য ক্ষতিপূরণ প্রযোজ্য।',
+                relevanceNote:
+                  'লিখিত নোটিশ বা নোটিশ পে ছাড়া হঠাৎ চাকরি অবসান করা হয়েছে কি না তা যাচাই করতে সহায়তা করে।',
+              },
+            ],
+            uncertaintyAndGaps:
+              'আপনি স্থায়ী না অস্থায়ী শ্রমিক এবং চাকরির বয়স কত—তা জানা গেলে ক্ষতিপূরণের সঠিক হিসাব নিশ্চিত করা যাবে।',
+          },
+          stage3Act: {
+            initialActions: [
+              {
+                title: '১. কাজের প্রমাণ ও বকেয়ার হিসাব সংরক্ষণ করুন',
+                detail:
+                  'নিয়োগপত্র, আইডি কার্ড, হাজিরা খাতা বা কার্ডের ছবি, আগের বেতন স্লিপ এবং মালিক/সুপারভাইজারের সাথে মেসেজ সংরক্ষণ করুন।',
+                priority: 'immediate',
+              },
+              {
+                title: '২. মালিক বা এইচআর বরাবর লিখিত দাবি জানান',
+                detail:
+                  'বকেয়া বেতন ও প্রাপ্য সুবিধার তারিখ উল্লেখ করে একটি সংক্ষিপ্ত লিখিত আবেদন বা মেসেজ পাঠান এবং কপি রাখুন।',
+                priority: 'next',
+              },
+              {
+                title: '৩. সাড়া না পেলে DIFE বা সরকারি লিগ্যাল এইডে যোগাযোগ করুন',
+                detail:
+                  'মালিক অস্বীকার করলে কলকারখানা ও প্রতিষ্ঠান পরিদর্শন অধিদপ্তর (DIFE: ১৬৩৫৭) অথবা জাতীয় আইনগত সহায়তা হেল্পলাইন (১৬৪৩০)-এ অভিযোগ জানান।',
+                priority: 'next',
+              },
+            ],
+            evidenceToPreserve: [
+              'নিয়োগপত্র / সার্ভিস বই / প্রতিষ্ঠানের পরিচয়পত্র',
+              'পূর্ববর্তী মাসের বেতন রসিদ বা ব্যাংক/বিকাশ লেনদেন',
+              'চাকরি অবসান বা কথা বলার লিখিত মেসেজ বা সাক্ষী সহকর্মীর তথ্য',
+            ],
+            contactsAndAuthorities: [
+              'প্রতিষ্ঠানের মানবসম্পদ (HR) বা ব্যবস্থাপনা কর্তৃপক্ষ',
+              'কলকারখানা ও প্রতিষ্ঠান পরিদর্শন অধিদপ্তর (DIFE) — হেল্পলাইন ১৬৩৫৭',
+              'জাতীয় আইনগত সহায়তা কেন্দ্র (লিগ্যাল এইড) — টোল-ফ্রি ১৬৪৩০',
+            ],
+            communicationDraft:
+              'বিষয়: বকেয়া মজুরি ও প্রাপ্য পাওনা পরিশোধের আবেদন।\n\nজনাব,\nআমি আপনার প্রতিষ্ঠানে কর্মরত ছিলাম। আমার বিগত মাসের বকেয়া মজুরি এবং চাকরি অবসানজনিত প্রাপ্য পাওনা শ্রম আইন অনুযায়ী নির্ধারিত সময়ের মধ্যে পরিশোধ করার জন্য বিনীত অনুরোধ জানাচ্ছি।',
+            furtherGuidanceTopics: [
+              'মালিক লিখিত আবেদন না নিলে কী করবো?',
+              'শ্রম আদালতে বকেয়া বেতনের অভিযোগ করার নিয়ম',
+            ],
+          },
+          isDemoGrounded: true,
+          disclaimer: LEGAL_DISCLAIMER_BN,
+        },
         citations: [
           {
             sectionNumber: 'Section 123',
@@ -341,123 +496,9 @@ export const DEMO_CHAT_SESSIONS: ChatSessionSummary[] = [
   },
 ];
 
-export const DEMO_LAWYER_REVIEWS: LawyerReviewItem[] = [
-  {
-    id: 'rev-301',
-    query: 'Can an employer terminate a permanent worker without notice if production slows down?',
-    language: 'en',
-    aiResponse:
-      'Under the demonstration framework of Sections 20 and 26, a permanent worker cannot be separated without statutory written notice or wages in lieu of notice, plus applicable service-year compensation.',
-    citedSections: ['Chapter II · Section 20', 'Chapter II · Section 26'],
-    status: 'pending',
-    submittedBy: 'Legal Aid Researcher (Demo)',
-    submittedAt: '2026-11-26 08:45',
-    isDemo: true,
-  },
-  {
-    id: 'rev-302',
-    query: 'প্রসূতি ছুটির সময় কোনো নারী শ্রমিককে কি ছাঁটাই করা যায়?',
-    language: 'bn',
-    aiResponse:
-      'নমুনা পাঠ্য অনুযায়ী (অধ্যায় ৪, ধারা ৪৫-৪৬), প্রসূতি কল্যাণ সুবিধা প্রাপ্তির যোগ্য নারী শ্রমিককে প্রসবের পূর্ববর্তী ও পরবর্তী সুরক্ষিত সময়ে সাধারণভাবে চাকরিচ্যুত করা আইনগতভাবে সীমাবদ্ধ।',
-    citedSections: ['Chapter IV · Section 45', 'Chapter IV · Section 46'],
-    status: 'pending',
-    submittedBy: 'Dhaka Labour Clinic (Demo)',
-    submittedAt: '2026-11-26 09:05',
-    isDemo: true,
-  },
-  {
-    id: 'rev-303',
-    query: 'What is the maximum number of working days allowed to pay regular monthly wages?',
-    language: 'en',
-    aiResponse:
-      'Section 123 specifies payment before expiry of the seventh working day after the last day of the wage period.',
-    citedSections: ['Chapter X · Section 123'],
-    status: 'validated',
-    submittedBy: 'Legal Aid Researcher (Demo)',
-    submittedAt: '2026-11-25 14:20',
-    reviewerName: 'Adv. Farhana Rahman (Demo)',
-    reviewerNotes: 'Accurate citation to Chapter X Section 123 demonstration text. Approved for FAQ inclusion.',
-    reviewedAt: '2026-11-25 16:10',
-    isDemo: true,
-  },
-  {
-    id: 'rev-304',
-    query: 'Are casual leave days carried forward to the next calendar year?',
-    language: 'en',
-    aiResponse:
-      'Initial AI draft suggested casual leave accumulates up to 30 days. Flagged for correction: casual leave under Section 115 is non-cumulative across calendar years.',
-    citedSections: ['Chapter IX · Section 115'],
-    status: 'flagged',
-    submittedBy: 'Chattogram Legal Desk (Demo)',
-    submittedAt: '2026-11-24 11:15',
-    reviewerName: 'Adv. Mahmudul Hasan (Demo)',
-    reviewerNotes:
-      'Flagged: Draft confused casual leave (Section 115, non-cumulative) with annual earned leave accumulation rules (Section 117). Do not publish without correction.',
-    reviewedAt: '2026-11-24 13:40',
-    isDemo: true,
-  },
-];
-
-export const DEMO_LAWYERS: AuthorizedLawyer[] = [
-  {
-    id: 'law-01',
-    fullName: 'Adv. Farhana Rahman',
-    barCouncilId: 'DBC-2016-4419',
-    organization: 'Bangladesh Legal Aid Labour Cell (Demo)',
-    email: 'farhana.rahman@example.org',
-    role: 'legal_professional',
-    status: 'active',
-    joinedAt: '2026-08-14',
-    isDemo: true,
-  },
-  {
-    id: 'law-02',
-    fullName: 'Adv. Mahmudul Hasan',
-    barCouncilId: 'DBC-2013-2981',
-    organization: 'Dhaka Labour Court Panel (Demo)',
-    email: 'mahmudul.hasan@example.org',
-    role: 'admin',
-    status: 'active',
-    joinedAt: '2026-07-03',
-    isDemo: true,
-  },
-  {
-    id: 'law-03',
-    fullName: 'Adv. Nusrat Jahan',
-    barCouncilId: 'CBC-2019-7102',
-    organization: 'Chattogram Workers Rights Clinic (Demo)',
-    email: 'nusrat.jahan@example.org',
-    role: 'legal_professional',
-    status: 'pending_verification',
-    joinedAt: '2026-11-20',
-    isDemo: true,
-  },
-];
-
 export const DEMO_ACTIVITY_LOGS: SystemActivityItem[] = [
   {
     id: 'act-01',
-    actor: 'Adv. Farhana Rahman',
-    actorRole: 'legal_professional',
-    action: 'Validated AI draft citation',
-    target: 'Review #rev-303 (Section 123)',
-    timestamp: '2026-11-25 16:10',
-    category: 'review',
-    isDemo: true,
-  },
-  {
-    id: 'act-02',
-    actor: 'Adv. Mahmudul Hasan',
-    actorRole: 'admin',
-    action: 'Flagged leave accumulation mismatch',
-    target: 'Review #rev-304 (Section 115)',
-    timestamp: '2026-11-24 13:40',
-    category: 'review',
-    isDemo: true,
-  },
-  {
-    id: 'act-03',
     actor: 'System Administrator (Demo)',
     actorRole: 'admin',
     action: 'Loaded demonstration chapter package',
@@ -467,13 +508,13 @@ export const DEMO_ACTIVITY_LOGS: SystemActivityItem[] = [
     isDemo: true,
   },
   {
-    id: 'act-04',
+    id: 'act-02',
     actor: 'System Administrator (Demo)',
     actorRole: 'admin',
-    action: 'Queued advocate credential check',
-    target: 'Adv. Nusrat Jahan (CBC-2019-7102)',
+    action: 'Published worker FAQ guidance',
+    target: 'Wages & Overtime · Section 108',
     timestamp: '2026-11-20 15:30',
-    category: 'lawyer',
+    category: 'faq',
     isDemo: true,
   },
 ];

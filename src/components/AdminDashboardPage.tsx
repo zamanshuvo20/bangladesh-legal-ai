@@ -5,15 +5,12 @@ import {
   EyeOff,
   Plus,
   Trash2,
-  UserCheck,
-  UserX,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
 import type {
   ActChapter,
   ActSection,
-  AuthorizedLawyer,
   FaqItem,
   LegalChunkItem,
   LegalDocumentRecord,
@@ -90,18 +87,13 @@ interface AdminDashboardPageProps {
     titleEn: string,
     bodyEn: string
   ) => Promise<void> | void;
-  lawyers: AuthorizedLawyer[];
   users: UserProfile[];
   onUpdateUserRole: (uid: string, role: UserRole) => Promise<void> | void;
-  onToggleLawyerStatus: (id: string) => Promise<void> | void;
-  onAddLawyer: (
-    lawyer: Omit<AuthorizedLawyer, 'id' | 'joinedAt' | 'isDemo'>
-  ) => Promise<void> | void;
   onSeedFirestore: () => Promise<{ seededCount: number }>;
   activityLogs: SystemActivityItem[];
 }
 
-type AdminTab = 'faqs' | 'documents' | 'lawyers' | 'users' | 'activity';
+type AdminTab = 'faqs' | 'documents' | 'users' | 'activity';
 
 export function AdminDashboardPage({
   isFirebaseAuthenticated,
@@ -122,11 +114,8 @@ export function AdminDashboardPage({
   onSetSectionVerificationStatus,
   onDeleteLabourSection,
   onAddSection,
-  lawyers,
   users,
   onUpdateUserRole,
-  onToggleLawyerStatus,
-  onAddLawyer,
   onSeedFirestore,
   activityLogs,
 }: AdminDashboardPageProps) {
@@ -151,14 +140,6 @@ export function AdminDashboardPage({
   const [confirmDeleteFaqId, setConfirmDeleteFaqId] = useState<string | null>(
     null
   );
-
-  // Lawyer form state
-  const [lawyerUid, setLawyerUid] = useState('');
-  const [lawyerName, setLawyerName] = useState('');
-  const [barId, setBarId] = useState('');
-  const [organization, setOrganization] = useState('');
-  const [lawyerEmail, setLawyerEmail] = useState('');
-  const [lawyerError, setLawyerError] = useState<string | null>(null);
 
   const resetFaqForm = () => {
     setEditingFaqId(null);
@@ -279,40 +260,6 @@ export function AdminDashboardPage({
     }
   };
 
-  const handleLawyerSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !lawyerName.trim() ||
-      !barId.trim() ||
-      !organization.trim() ||
-      !lawyerEmail.trim()
-    ) {
-      setLawyerError('All advocate credential fields are required.');
-      return;
-    }
-    try {
-      await onAddLawyer({
-        uid: lawyerUid.trim() || undefined,
-        fullName: lawyerName.trim(),
-        barCouncilId: barId.trim(),
-        organization: organization.trim(),
-        email: lawyerEmail.trim(),
-        role: 'legal_professional',
-        status: 'active',
-      });
-      setLawyerUid('');
-      setLawyerName('');
-      setBarId('');
-      setOrganization('');
-      setLawyerEmail('');
-      setLawyerError(null);
-    } catch (err) {
-      setLawyerError(
-        err instanceof Error ? err.message : 'Failed to save advocate record.'
-      );
-    }
-  };
-
   return (
     <section className="mx-auto max-w-[1200px] px-4 py-10 sm:px-6 lg:px-8">
       <div className="flex flex-col gap-5 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
@@ -327,7 +274,7 @@ export function AdminDashboardPage({
             Admin Management Console
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-slate-600">
-            Manage bilingual FAQ entries, legal document collections, vector-ready legal chunks, authorized Bar Council advocates, and server-enforced user roles.
+            Manage bilingual worker FAQ entries, statutory PDF extraction and manual page verification, RAG legal chunks, and server-enforced user roles.
           </p>
         </div>
 
@@ -363,7 +310,6 @@ export function AdminDashboardPage({
               id: 'documents',
               label: `Legal Documents (${legalDocuments.length})`,
             },
-            { id: 'lawyers', label: `Authorized Lawyers (${lawyers.length})` },
             { id: 'users', label: `User Roles (${users.length})` },
             { id: 'activity', label: `System Activity (${activityLogs.length})` },
           ] as const
@@ -721,196 +667,14 @@ export function AdminDashboardPage({
         />
       )}
 
-      {/* Tab 3: Manage Authorized Lawyers */}
-      {activeTab === 'lawyers' && (
-        <div className="mt-8 grid gap-8 lg:grid-cols-12">
-          <form
-            onSubmit={(e) => void handleLawyerSubmit(e)}
-            className="h-fit rounded-xl border border-slate-200 bg-white p-6 lg:col-span-4"
-          >
-            <h2 className="text-base font-semibold text-navy-900">
-              Register Legal Aid Advocate
-            </h2>
-            <div className="mt-4 space-y-4">
-              <div>
-                <label
-                  htmlFor="admin-lawyer-uid"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Firebase Auth UID (Optional)
-                </label>
-                <input
-                  id="admin-lawyer-uid"
-                  type="text"
-                  value={lawyerUid}
-                  onChange={(e) => setLawyerUid(e.target.value)}
-                  placeholder="Link user UID for direct Firestore RBAC"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-lawyer-name"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Full Name
-                </label>
-                <input
-                  id="admin-lawyer-name"
-                  type="text"
-                  value={lawyerName}
-                  onChange={(e) => setLawyerName(e.target.value)}
-                  placeholder="Adv. Name"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-lawyer-bar"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Bar Council Enrollment ID
-                </label>
-                <input
-                  id="admin-lawyer-bar"
-                  type="text"
-                  value={barId}
-                  onChange={(e) => setBarId(e.target.value)}
-                  placeholder="e.g., DBC-2021-8830"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-lawyer-org"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Legal Aid Organization
-                </label>
-                <input
-                  id="admin-lawyer-org"
-                  type="text"
-                  value={organization}
-                  onChange={(e) => setOrganization(e.target.value)}
-                  placeholder="Organization name"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-lawyer-email"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Official Email
-                </label>
-                <input
-                  id="admin-lawyer-email"
-                  type="email"
-                  value={lawyerEmail}
-                  onChange={(e) => setLawyerEmail(e.target.value)}
-                  placeholder="advocate@example.org"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
-              </div>
-
-              {lawyerError && (
-                <p className="text-xs font-medium text-red-700">
-                  {lawyerError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-navy-800"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Add Advocate Record
-              </button>
-            </div>
-          </form>
-
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white lg:col-span-8">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <tr>
-                  <th className="px-4 py-3">Advocate</th>
-                  <th className="px-4 py-3">Bar ID</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {lawyers.map((lawyer) => (
-                  <tr key={lawyer.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <p className="font-semibold text-navy-900">
-                        {lawyer.fullName}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {lawyer.organization}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700">
-                      {lawyer.barCouncilId}
-                    </td>
-                    <td className="px-4 py-3 text-xs font-semibold">
-                      <span
-                        className={
-                          lawyer.status === 'active'
-                            ? 'text-emerald-700'
-                            : lawyer.status === 'pending_verification'
-                            ? 'text-amber-700'
-                            : 'text-red-700'
-                        }
-                      >
-                        {lawyer.status === 'active'
-                          ? 'Active'
-                          : lawyer.status === 'pending_verification'
-                          ? 'Pending Verification'
-                          : 'Suspended'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void onToggleLawyerStatus(lawyer.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        {lawyer.status === 'active' ? (
-                          <>
-                            <UserX className="h-3.5 w-3.5" aria-hidden="true" />
-                            Suspend
-                          </>
-                        ) : (
-                          <>
-                            <UserCheck
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                            Activate
-                          </>
-                        )}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 4: Admin-Controlled User Role Assignment */}
+      {/* Tab 3: Admin-Controlled User Role Assignment */}
       {activeTab === 'users' && (
         <div className="mt-8 overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
               <tr>
                 <th className="px-4 py-3">User Email &amp; UID</th>
+                <th className="px-4 py-3">Occupation (Optional)</th>
                 <th className="px-4 py-3">Current Role</th>
                 <th className="px-4 py-3 text-right">Assign Role</th>
               </tr>
@@ -919,7 +683,7 @@ export function AdminDashboardPage({
               {users.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={3}
+                    colSpan={4}
                     className="px-4 py-8 text-center text-xs text-slate-500"
                   >
                     {isFirebaseAuthenticated
@@ -934,6 +698,9 @@ export function AdminDashboardPage({
                       <p className="font-semibold text-navy-900">{u.email}</p>
                       <p className="font-mono text-xs text-slate-500">{u.uid}</p>
                     </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {u.occupation || '—'}
+                    </td>
                     <td className="px-4 py-3 font-mono text-xs font-semibold text-navy-800">
                       {u.role}
                     </td>
@@ -943,7 +710,7 @@ export function AdminDashboardPage({
                       </label>
                       <select
                         id={`role-${u.uid}`}
-                        value={u.role}
+                        value={u.role === 'admin' ? 'admin' : 'user'}
                         onChange={(e) =>
                           void onUpdateUserRole(
                             u.uid,
@@ -952,10 +719,7 @@ export function AdminDashboardPage({
                         }
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-700 focus:outline-none"
                       >
-                        <option value="worker">worker</option>
-                        <option value="legal_professional">
-                          legal_professional
-                        </option>
+                        <option value="user">user</option>
                         <option value="admin">admin</option>
                       </select>
                     </td>

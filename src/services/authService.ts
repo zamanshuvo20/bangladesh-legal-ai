@@ -54,7 +54,8 @@ export async function signInWithEmail(
 export async function registerWithEmail(
   email: string,
   password: string,
-  displayName?: string
+  displayName?: string,
+  occupation?: string
 ): Promise<{ user: User; profile: UserProfile; verificationSent: boolean }> {
   try {
     const credential = await createUserWithEmailAndPassword(
@@ -74,7 +75,9 @@ export async function registerWithEmail(
     } catch {
       verificationSent = false;
     }
-    const profile = await ensureUserProfile(credential.user);
+    const profile = await ensureUserProfile(credential.user, {
+      occupation: occupation?.trim() || undefined,
+    });
     return { user: credential.user, profile, verificationSent };
   } catch (error) {
     throw new Error(mapAuthError(error));
