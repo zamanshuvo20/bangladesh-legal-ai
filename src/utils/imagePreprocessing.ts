@@ -687,31 +687,46 @@ export function detectTableStructureFromBinary(
     );
 
     if (columns.length >= 2 && columns.length <= 6) {
-      // Verify at least 60% of text bands have ink in >= 2 columns (guards against single-column prose!)
-      let multiColRows = 0;
-      for (const band of textBands) {
-        let nonEmptyCols = 0;
-        for (const col of columns) {
-          if (bandHasInk(binaryGray, width, col.xStart, col.xEnd, band.yStart, band.yEnd)) {
-            nonEmptyCols += 1;
-          }
-        }
-        if (nonEmptyCols >= 2) multiColRows += 1;
-      }
+      const totalSpan = Math.max(
+        1,
+        columns[columns.length - 1].xEnd - columns[0].xStart
+      );
+      const firstColRatio = (columns[0].xEnd - columns[0].xStart) / totalSpan;
+      const lastColRatio =
+        (columns[columns.length - 1].xEnd - columns[columns.length - 1].xStart) /
+        totalSpan;
+      // Guard against indented single-column legal prose (narrow left section/clause numbers + wide right prose)
+      const looksLikeIndentedProse =
+        columns.length === 2 && firstColRatio < 0.14 && lastColRatio > 0.68;
 
-      if (multiColRows >= Math.max(4, Math.floor(textBands.length * 0.55))) {
-        return {
-          hasTable: true,
-          tableType: 'columnar',
-          rowBands: textBands,
-          columns,
-          tableBounds: {
-            xStart: columns[0].xStart,
-            yStart: regionStart,
-            xEnd: columns[columns.length - 1].xEnd,
-            yEnd: regionEnd,
-          },
-        };
+      if (!looksLikeIndentedProse) {
+        // Verify a strong majority of text bands have ink in >= 2 columns
+        let multiColRows = 0;
+        for (const band of textBands) {
+          let nonEmptyCols = 0;
+          for (const col of columns) {
+            if (bandHasInk(binaryGray, width, col.xStart, col.xEnd, band.yStart, band.yEnd)) {
+              nonEmptyCols += 1;
+            }
+          }
+          if (nonEmptyCols >= 2) multiColRows += 1;
+        }
+
+        const requiredMultiColRatio = columns.length >= 3 ? 0.6 : 0.72;
+        if (multiColRows >= Math.max(5, Math.floor(textBands.length * requiredMultiColRatio))) {
+          return {
+            hasTable: true,
+            tableType: 'columnar',
+            rowBands: textBands,
+            columns,
+            tableBounds: {
+              xStart: columns[0].xStart,
+              yStart: regionStart,
+              xEnd: columns[columns.length - 1].xEnd,
+              yEnd: regionEnd,
+            },
+          };
+        }
       }
     }
   }
@@ -767,7 +782,7 @@ function detectColumnGuttersInBand(
 
   // Gutter threshold: almost zero ink across the entire vertical slice (< 1.5% of rows)
   const gutterMaxInk = Math.max(1, Math.floor(bandHeight * 0.015));
-  const minGutterWidth = Math.max(14, Math.round(width * 0.014));
+  const minGutterWidth = Math.max(22, Math.round(width * 0.022));
   const gutters: Array<{ start: number; end: number }> = [];
 
   let inGutter = false;
@@ -904,21 +919,38 @@ export function detectPageTextRegions(
 }
 
 /**
- * Analyzes whether significant ink regions on the page (including bottom/right edges and 3x3 grid zones)
- * lack recognized text, ensuring universal completeness detection regardless of layout or page count.
+ * Analyzes whether significant ink regions on the page lack recognized text,
+ * scaling ink-to-character density quadratically with render DPI (72–600 DPI).
  */
 export function analyzePageTextCoverage(
   binaryGray: Uint8Array,
   width: number,
   height: number,
-  recognizedText: string
-): { coverageRatio: number; missingRegionsCount: number; hasCoverageGap: boolean } {
+  recognizedText: string,
+  options?: { dpi?: number }
+): {
+  coverageRatio: number;
+  missingRegionsCount: number;
+  hasCoverageGap: boolean;
+  missingZoneIndices: number[];
+} {
   if (width < 100 || height < 100) {
-    return { coverageRatio: 1.0, missingRegionsCount: 0, hasCoverageGap: false };
+    return {
+      coverageRatio: 1.0,
+      missingRegionsCount: 0,
+      hasCoverageGap: false,
+      missingZoneIndices: [],
+    };
   }
 
   const textNorm = (recognizedText || '').replace(/\s+/g, '').toLowerCase();
   const rawWordCount = (recognizedText || '').trim().split(/\s+/).filter(Boolean).length;
+
+  // Infer DPI from page width (~8.27in standard legal/A4 width) when omitted
+  const effectiveDpi =
+    typeof options?.dpi === 'number' && Number.isFinite(options.dpi)
+      ? Math.max(72, Math.min(600, options.dpi))
+      : Math.max(110, Math.min(450, Math.round(width / 8.2)));
 
   // 1. Compute total page ink and 3x3 grid zone ink distribution
   const cellW = Math.max(1, Math.round(width / 3));
@@ -938,48 +970,61 @@ export function analyzePageTextCoverage(
     }
   }
 
-  if (totalInk < 100) {
-    // Blank or near-blank page
-    return { coverageRatio: 1.0, missingRegionsCount: 0, hasCoverageGap: false };
+  // Blank or near-blank threshold scales with DPI squared
+  const dpiScale = effectiveDpi / 150;
+  const blankInkThreshold = Math.round(120 * dpiScale * dpiScale);
+  if (totalInk < blankInkThreshold) {
+    return {
+      coverageRatio: 1.0,
+      missingRegionsCount: 0,
+      hasCoverageGap: false,
+      missingZoneIndices: [],
+    };
   }
 
-  // 2. Evaluate expected character/word density: typical legal page has ~1 character per 35-45 ink pixels
-  const expectedMinChars = Math.round(totalInk / 55);
+  // 2. DPI-aware expected character yield: ~55 ink px/char at 150 DPI -> ~344 ink px/char at 375 DPI
+  const expectedInkPerChar = Math.max(45, 55 * dpiScale * dpiScale);
+  const expectedMinChars = Math.max(10, Math.round(totalInk / expectedInkPerChar));
   const actualChars = textNorm.length;
+  const globalYieldRatio = expectedMinChars > 0 ? actualChars / expectedMinChars : 1.0;
 
-  // 3. Inspect zones with high ink (especially bottom row zones 6,7,8 and right column zones 2,5,8)
+  // 3. Inspect 3x3 zones with meaningful ink when total yield is deficient
   let missingZonesCount = 0;
   let zoneCoveredInk = 0;
+  const missingZoneIndices: number[] = [];
 
   for (let z = 0; z < 9; z += 1) {
     const zInk = zoneInks[z];
     if (zInk < totalInk * 0.04) {
-      // Zone has very little ink, count as covered
       zoneCoveredInk += zInk;
       continue;
     }
-    // Check if recognized text volume is proportional to zone ink
-    const zoneExpectedChars = Math.max(8, Math.round(zInk / 50));
-    // If text length is severely deficient relative to total page ink or bottom/right edge ink
-    const isEdgeZone = z === 2 || z === 5 || z === 6 || z === 7 || z === 8;
-    const ratioThreshold = isEdgeZone ? 0.35 : 0.25;
 
-    if (actualChars < expectedMinChars * ratioThreshold && rawWordCount < 15) {
+    const isEdgeZone = z === 2 || z === 5 || z === 6 || z === 7 || z === 8;
+    const yieldThreshold = isEdgeZone ? 0.52 : 0.4;
+
+    if (globalYieldRatio < yieldThreshold && rawWordCount < Math.max(12, Math.round(expectedMinChars * 0.08))) {
       missingZonesCount += 1;
+      missingZoneIndices.push(z);
     } else {
       zoneCoveredInk += zInk;
     }
   }
 
-  const coverageRatio = totalInk > 0 ? Math.max(0, Math.min(1.0, zoneCoveredInk / totalInk)) : 1.0;
+  const coverageRatio =
+    totalInk > 0
+      ? Math.max(0, Math.min(1.0, Math.min(zoneCoveredInk / totalInk, globalYieldRatio * 1.35)))
+      : 1.0;
+  const meaningfulInkThreshold = Math.round(1500 * dpiScale * dpiScale);
   const hasCoverageGap =
-    coverageRatio < 0.72 ||
+    coverageRatio < 0.65 ||
     missingZonesCount >= 2 ||
-    (actualChars < expectedMinChars * 0.45 && totalInk > 1500);
+    (globalYieldRatio < 0.45 && totalInk > meaningfulInkThreshold);
 
   return {
     coverageRatio: Number(coverageRatio.toFixed(2)),
     missingRegionsCount: missingZonesCount,
     hasCoverageGap,
+    missingZoneIndices,
   };
 }

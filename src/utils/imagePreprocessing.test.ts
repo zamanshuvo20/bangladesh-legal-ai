@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   adaptiveThresholdBradley,
+  analyzePageTextCoverage,
   denoiseGrayscaleEdgePreserving,
   detectTableStructureFromBinary,
   enhanceContrastPercentile,
@@ -147,3 +148,52 @@ test('preprocessGrayscaleForBengaliOcr produces clean binary output and detects 
   assert.equal(table.rowBands.length, 5);
   assert.equal(table.columns.length, 3);
 });
+
+test('analyzePageTextCoverage scales expected ink density with DPI so 375 DPI dense pages do not false-flag coverage gaps', () => {
+  // Simulate 2400x3200 (~375 DPI) canvas with ~300,000 ink pixels distributed across 3x3 zones
+  const width = 900;
+  const height = 1200;
+  const binary = new Uint8Array(width * height).fill(255);
+  // Draw ~45,000 ink pixels (~equivalent density for 375 DPI crop ratio)
+  let ink = 0;
+  for (let y = 80; y < 1120 && ink < 45000; y += 4) {
+    for (let x = 80; x < 820 && ink < 45000; x += 2) {
+      binary[y * width + x] = 0;
+      ink += 1;
+    }
+  }
+
+  // At 375 DPI, 300 chars for ~45,000 ink pixels (~150 ink/char vs 344 threshold) is full coverage
+  const denseText = 'বাংলাদেশ শ্রম আইন ২০০৬ অনুযায়ী শ্রমিকের অধিকার '.repeat(7);
+  const res375 = analyzePageTextCoverage(binary, width, height, denseText, { dpi: 375 });
+  assert.equal(res375.hasCoverageGap, false);
+  assert.ok(res375.coverageRatio >= 0.85, `expected high coverage ratio, got ${res375.coverageRatio}`);
+
+  // If almost no text was recognized on the same dense ink page, coverage gap MUST trigger
+  const sparseRes = analyzePageTextCoverage(binary, width, height, 'অস্পষ্ট', { dpi: 375 });
+  assert.equal(sparseRes.hasCoverageGap, true);
+  assert.ok(sparseRes.missingRegionsCount >= 2);
+});
+
+test('detectTableStructureFromBinary does not misclassify indented single-column legal prose as a columnar table', () => {
+  const width = 600;
+  const height = 500;
+  const binary = new Uint8Array(width * height).fill(255);
+  // Narrow left clause labels (x=30..65) + wide indented word-spaced body prose (x=110..560) across 10 bands
+  for (let band = 0; band < 10; band += 1) {
+    const y0 = 30 + band * 42;
+    for (let y = y0; y < y0 + 18; y += 1) {
+      for (let x = 30; x <= 65; x += 1) {
+        if (x % 12 < 8) binary[y * width + x] = 0;
+      }
+      for (let x = 110; x <= 560; x += 1) {
+        // Simulate word gaps every ~28px so prose is not an unbroken horizontal rule line
+        if (x % 28 < 20) binary[y * width + x] = 0;
+      }
+    }
+  }
+
+  const detection = detectTableStructureFromBinary(binary, width, height);
+  assert.equal(detection.hasTable, false);
+});
+

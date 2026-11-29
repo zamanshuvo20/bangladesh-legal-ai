@@ -5,14 +5,18 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -24,9 +28,11 @@ import type {
   ActSection,
   ChatMessage,
   ChatSessionSummary,
+  ExtractedPdfPage,
   FaqItem,
   Language,
   LegalChunkItem,
+  LegalDocumentPageRecord,
   LegalDocumentRecord,
   LegalVerificationStatus,
   OcrProcessingMode,
@@ -49,10 +55,24 @@ import {
   resolveEffectiveUserRole,
 } from '../utils/adminAuth';
 import {
+  FIRESTORE_PAGE_TEXT_CHAR_LIMIT,
   hasCorruptedBanglaEncoding,
+  truncateTextSafelyForFirestoreParent,
   validateLegalSectionSaveInput,
   type LegalSectionSaveInput,
 } from '../utils/legalDocumentParser';
+import {
+  buildInitialUserProfilePayload,
+  computeMissingProfileBackfill,
+  mergeProfileWithBackfill,
+  peekPendingRegistration,
+} from '../utils/userProfileSync';
+import {
+  buildDesiredChunksForSection,
+  planChunkSyncOperations,
+  resolveSafeChunkVerificationStatus,
+  type ExistingLegalChunkSnapshot,
+} from '../utils/legalChunkSync';
 
 function formatTimestamp(ts: unknown): string {
   if (ts instanceof Timestamp) {
@@ -80,12 +100,15 @@ function sanitizeId(raw: string): string {
   return cleaned || `doc-${Date.now()}`;
 }
 
-export async function ensureUserProfile(
+const profileLockByUid = new Map<string, Promise<UserProfile>>();
+
+async function ensureUserProfileInternal(
   firebaseUser: User,
-  options?: { occupation?: string }
+  options?: { displayName?: string; occupation?: string }
 ): Promise<UserProfile> {
   const path = `${FIRESTORE_COLLECTIONS.users}/${firebaseUser.uid}`;
   const userRef = doc(db, FIRESTORE_COLLECTIONS.users, firebaseUser.uid);
+  const pending = peekPendingRegistration(firebaseUser.email);
 
   try {
     const isDesignatedAdmin = isVerifiedDesignatedAdmin(
@@ -97,20 +120,39 @@ export async function ensureUserProfile(
       const data = snap.data();
       const storedRole = data.role === 'admin' ? 'admin' : 'user';
 
+      const backfill = computeMissingProfileBackfill({
+        existingData: data,
+        incomingDisplayName:
+          options?.displayName ??
+          firebaseUser.displayName ??
+          pending?.displayName,
+        incomingOccupation: options?.occupation ?? pending?.occupation,
+      });
+
+      const updateFields: Record<string, unknown> = {};
       if (isDesignatedAdmin && data.role !== 'admin') {
-        await updateDoc(userRef, {
-          role: 'admin',
-          updatedAt: serverTimestamp(),
-        });
+        updateFields.role = 'admin';
+      }
+      if (backfill.displayName) {
+        updateFields.displayName = backfill.displayName;
+      }
+      if (backfill.occupation) {
+        updateFields.occupation = backfill.occupation;
+      }
+
+      if (Object.keys(updateFields).length > 0) {
+        updateFields.updatedAt = serverTimestamp();
+        await updateDoc(userRef, updateFields);
       }
 
       const resolvedRole = resolveEffectiveUserRole({
         email: firebaseUser.email,
         emailVerified: firebaseUser.emailVerified,
-        storedRole,
+        storedRole:
+          updateFields.role === 'admin' ? 'admin' : storedRole,
       });
 
-      return {
+      const baseProfile: UserProfile = {
         uid: String(data.uid ?? firebaseUser.uid),
         email: String(data.email ?? firebaseUser.email ?? ''),
         displayName: data.displayName ? String(data.displayName) : undefined,
@@ -119,39 +161,55 @@ export async function ensureUserProfile(
         createdAt: formatTimestamp(data.createdAt),
         updatedAt: formatTimestamp(data.updatedAt),
       };
+
+      return mergeProfileWithBackfill(baseProfile, backfill);
     }
 
-    // Bootstrapped admin email only when verified; all other registrations start strictly as 'user'
-    const initialRole: UserRole = isDesignatedAdmin ? 'admin' : 'user';
-
-    const payload: Record<string, unknown> = {
+    const initialPayload = buildInitialUserProfilePayload({
       uid: firebaseUser.uid,
-      email: (firebaseUser.email ?? 'unknown@example.com').slice(0, 254),
-      role: initialRole,
+      email: firebaseUser.email,
+      authDisplayName: firebaseUser.displayName,
+      optionDisplayName: options?.displayName,
+      optionOccupation: options?.occupation,
+      pendingData: pending,
+      isDesignatedAdmin,
+    });
+
+    await setDoc(userRef, {
+      ...initialPayload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-
-    if (firebaseUser.displayName?.trim()) {
-      payload.displayName = firebaseUser.displayName.trim().slice(0, 120);
-    }
-    if (options?.occupation?.trim()) {
-      payload.occupation = options.occupation.trim().slice(0, 100);
-    }
-
-    await setDoc(userRef, payload);
+    });
 
     return {
-      uid: firebaseUser.uid,
-      email: String(payload.email),
-      displayName: payload.displayName ? String(payload.displayName) : undefined,
-      occupation: payload.occupation ? String(payload.occupation) : undefined,
-      role: initialRole,
+      uid: initialPayload.uid,
+      email: initialPayload.email,
+      displayName: initialPayload.displayName,
+      occupation: initialPayload.occupation,
+      role: initialPayload.role,
       createdAt: new Date().toISOString().slice(0, 10),
       updatedAt: new Date().toISOString().slice(0, 10),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function ensureUserProfile(
+  firebaseUser: User,
+  options?: { displayName?: string; occupation?: string }
+): Promise<UserProfile> {
+  const prev = profileLockByUid.get(firebaseUser.uid);
+  const nextPromise = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(
+    () => ensureUserProfileInternal(firebaseUser, options)
+  );
+  profileLockByUid.set(firebaseUser.uid, nextPromise);
+  try {
+    return await nextPromise;
+  } finally {
+    if (profileLockByUid.get(firebaseUser.uid) === nextPromise) {
+      profileLockByUid.delete(firebaseUser.uid);
+    }
   }
 }
 
@@ -533,6 +591,16 @@ export function subscribeLegalDocumentsForAdmin(
           fileSizeBytes: Number(data.fileSizeBytes ?? 0),
           mimeType: 'application/pdf',
           storageMode: 'firestore_only',
+          pageStorageMode:
+            data.pageStorageMode === 'subcollection_pages'
+              ? 'subcollection_pages'
+              : data.pageStorageMode === 'inline_preview'
+              ? 'inline_preview'
+              : undefined,
+          persistedPageCount:
+            typeof data.persistedPageCount === 'number'
+              ? data.persistedPageCount
+              : undefined,
           fileSha256: data.fileSha256 ? String(data.fileSha256) : undefined,
           storagePath: data.storagePath ? String(data.storagePath) : undefined,
           downloadUrl: data.downloadUrl ? String(data.downloadUrl) : undefined,
@@ -644,6 +712,15 @@ export function subscribeLegalChunks(
     (snapshot) => {
       const items: LegalChunkItem[] = snapshot.docs.map((d) => {
         const data = d.data();
+        const rawVer = data.verificationStatus;
+        const verificationStatus: LegalVerificationStatus | undefined =
+          rawVer === 'Uploaded' ||
+          rawVer === 'Text Extracted' ||
+          rawVer === 'Pending Verification' ||
+          rawVer === 'Verified' ||
+          rawVer === 'Published'
+            ? rawVer
+            : undefined;
         return {
           id: d.id,
           sectionId: String(data.sectionId ?? ''),
@@ -651,6 +728,7 @@ export function subscribeLegalChunks(
           sectionNumber: String(data.sectionNumber ?? ''),
           language: data.language === 'bn' ? 'bn' : 'en',
           content: String(data.content ?? ''),
+          verificationStatus,
           embeddingStatus:
             data.embeddingStatus === 'indexed'
               ? 'indexed'
@@ -1187,6 +1265,436 @@ function sanitizePageExtractionsForFirestore(
   });
 }
 
+function buildSanitizedSubcollectionPageFields(params: {
+  documentId: string;
+  page: ExtractedPdfPage;
+  defaultVerificationStatus: LegalVerificationStatus;
+  preservedOriginalOcrText?: string;
+}): Record<string, unknown> {
+  const pageNumber = Math.max(1, Math.min(2000, Math.round(params.page.pageNumber || 1)));
+  const method: PageExtractionMethod =
+    params.page.extractionMethod === 'OCR' ||
+    params.page.extractionMethod === 'Manual Correction'
+      ? params.page.extractionMethod
+      : 'Native PDF Text';
+
+  const verificationStatus: LegalVerificationStatus =
+    params.page.verificationStatus === 'Uploaded' ||
+    params.page.verificationStatus === 'Text Extracted' ||
+    params.page.verificationStatus === 'Pending Verification' ||
+    params.page.verificationStatus === 'Verified' ||
+    params.page.verificationStatus === 'Published'
+      ? params.page.verificationStatus
+      : params.defaultVerificationStatus;
+
+  const fields: Record<string, unknown> = {
+    documentId: params.documentId,
+    pageNumber,
+    text: String(params.page.text ?? '').slice(0, FIRESTORE_PAGE_TEXT_CHAR_LIMIT),
+    extractionMethod: method,
+    verificationStatus,
+  };
+
+  if (
+    typeof params.page.ocrConfidence === 'number' &&
+    Number.isFinite(params.page.ocrConfidence)
+  ) {
+    fields.ocrConfidence = Math.max(0, Math.min(100, Math.round(params.page.ocrConfidence)));
+  }
+  if (
+    typeof params.page.rawOcrConfidence === 'number' &&
+    Number.isFinite(params.page.rawOcrConfidence)
+  ) {
+    fields.rawOcrConfidence = Math.max(0, Math.min(100, Math.round(params.page.rawOcrConfidence)));
+  }
+  if (
+    params.page.ocrMode === 'ben_first' ||
+    params.page.ocrMode === 'ben_eng' ||
+    params.page.ocrMode === 'table_aware'
+  ) {
+    fields.ocrMode = params.page.ocrMode;
+  }
+  if (
+    typeof params.page.dpi === 'number' &&
+    Number.isFinite(params.page.dpi) &&
+    params.page.dpi >= 72 &&
+    params.page.dpi <= 600
+  ) {
+    fields.dpi = Math.round(params.page.dpi);
+  }
+  if (typeof params.page.hadCorruptedNativeText === 'boolean') {
+    fields.hadCorruptedNativeText = params.page.hadCorruptedNativeText;
+  }
+  if (typeof params.page.uncertain === 'boolean') {
+    fields.uncertain = params.page.uncertain;
+  }
+  if (Array.isArray(params.page.suspiciousFlags) && params.page.suspiciousFlags.length > 0) {
+    fields.suspiciousFlagCount = Math.max(0, Math.min(50, params.page.suspiciousFlags.length));
+  }
+  if (typeof params.page.uncertainReason === 'string' && params.page.uncertainReason.trim()) {
+    fields.uncertainReason = params.page.uncertainReason.trim().slice(0, 300);
+  }
+  if (
+    typeof params.page.completenessWarning === 'string' &&
+    params.page.completenessWarning.trim()
+  ) {
+    fields.completenessWarning = params.page.completenessWarning.trim().slice(0, 500);
+  }
+  if (
+    typeof params.page.textCoverageRatio === 'number' &&
+    Number.isFinite(params.page.textCoverageRatio)
+  ) {
+    fields.textCoverageRatio = Number(params.page.textCoverageRatio.toFixed(3));
+  }
+  if (typeof params.page.reviewedBy === 'string' && params.page.reviewedBy.trim()) {
+    fields.reviewedBy = params.page.reviewedBy.trim().slice(0, 128);
+  }
+  if (typeof params.page.reviewedAt === 'string' && params.page.reviewedAt.trim()) {
+    fields.reviewedAt = params.page.reviewedAt.trim().slice(0, 60);
+  }
+  const origOcr =
+    params.preservedOriginalOcrText !== undefined
+      ? params.preservedOriginalOcrText
+      : params.page.originalOcrText;
+  if (typeof origOcr === 'string') {
+    fields.originalOcrText = origOcr.slice(0, FIRESTORE_PAGE_TEXT_CHAR_LIMIT);
+  }
+  if (typeof params.page.editedText === 'string') {
+    fields.editedText = params.page.editedText.slice(0, FIRESTORE_PAGE_TEXT_CHAR_LIMIT);
+  }
+  if (
+    params.page.visualVerificationState === 'directly_compared' ||
+    params.page.visualVerificationState === 'persisted_metadata_only' ||
+    params.page.visualVerificationState === 'not_visually_reviewed'
+  ) {
+    fields.visualVerificationState = params.page.visualVerificationState;
+  }
+  if (typeof params.page.reviewNotes === 'string' && params.page.reviewNotes.trim()) {
+    fields.reviewNotes = params.page.reviewNotes.trim().slice(0, 2000);
+  }
+  if (typeof params.page.isMandatoryReview === 'boolean') {
+    fields.isMandatoryReview = params.page.isMandatoryReview;
+  }
+  return fields;
+}
+
+export async function saveLegalDocumentPagesToFirestore(params: {
+  documentId: string;
+  pages: ExtractedPdfPage[];
+  defaultVerificationStatus?: LegalVerificationStatus;
+  preserveExistingOriginalOcr?: boolean;
+  overwriteOnlyEmptyPages?: boolean;
+  updateParentStorageMeta?: boolean;
+}): Promise<{
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  totalPersistedPages: number;
+}> {
+  const uid = await requireVerifiedAdminUid();
+  const safeDocId = sanitizeId(params.documentId);
+  const pagesColRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'pages'
+  );
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}/pages`;
+  const defaultStatus = params.defaultVerificationStatus ?? 'Pending Verification';
+  const preserveOrig = params.preserveExistingOriginalOcr !== false;
+  const overwriteOnlyEmpty = params.overwriteOnlyEmptyPages === true;
+
+  try {
+    const existingSnap = await getDocs(pagesColRef);
+    const existingById = new Map<string, Record<string, unknown>>();
+    for (const d of existingSnap.docs) {
+      existingById.set(d.id, d.data());
+    }
+
+    const operations: Array<{
+      kind: 'create' | 'update';
+      pageId: string;
+      payload: Record<string, unknown>;
+    }> = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const persistedPageIds = new Set<string>(existingById.keys());
+
+    for (const page of params.pages) {
+      if (!page || typeof page.pageNumber !== 'number' || page.pageNumber < 1) {
+        continue;
+      }
+      const pageNum = Math.min(2000, Math.round(page.pageNumber));
+      const pageId = sanitizeId(`page-${pageNum}`);
+      const existingData = existingById.get(pageId);
+
+      if (existingData) {
+        if (
+          overwriteOnlyEmpty &&
+          typeof existingData.text === 'string' &&
+          existingData.text.trim().length > 0
+        ) {
+          skippedCount += 1;
+          continue;
+        }
+        const preservedOrigText =
+          preserveOrig &&
+          typeof existingData.originalOcrText === 'string' &&
+          existingData.originalOcrText.length > 0
+            ? existingData.originalOcrText
+            : undefined;
+
+        const fields = buildSanitizedSubcollectionPageFields({
+          documentId: safeDocId,
+          page,
+          defaultVerificationStatus: defaultStatus,
+          preservedOriginalOcrText: preservedOrigText,
+        });
+
+        operations.push({
+          kind: 'update',
+          pageId,
+          payload: {
+            ...fields,
+            documentId: existingData.documentId ?? safeDocId,
+            createdBy: existingData.createdBy ?? uid,
+            createdAt: existingData.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        updatedCount += 1;
+        persistedPageIds.add(pageId);
+      } else {
+        const fields = buildSanitizedSubcollectionPageFields({
+          documentId: safeDocId,
+          page,
+          defaultVerificationStatus: defaultStatus,
+        });
+        operations.push({
+          kind: 'create',
+          pageId,
+          payload: {
+            ...fields,
+            documentId: safeDocId,
+            createdBy: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        createdCount += 1;
+        persistedPageIds.add(pageId);
+      }
+    }
+
+    const BATCH_LIMIT = 300;
+    for (let i = 0; i < operations.length; i += BATCH_LIMIT) {
+      const slice = operations.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const op of slice) {
+        const pageRef = doc(pagesColRef, op.pageId);
+        if (op.kind === 'create') {
+          batch.set(pageRef, op.payload);
+        } else {
+          batch.update(pageRef, op.payload);
+        }
+      }
+      await batch.commit();
+    }
+
+    const totalPersistedPages = persistedPageIds.size;
+    if (params.updateParentStorageMeta) {
+      await updateDoc(doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId), {
+        pageStorageMode: 'subcollection_pages',
+        persistedPageCount: Math.min(2000, totalPersistedPages),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return {
+      createdCount,
+      updatedCount,
+      skippedCount,
+      totalPersistedPages,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function mapSubcollectionPageDoc(
+  id: string,
+  data: Record<string, unknown>
+): LegalDocumentPageRecord {
+  const method: PageExtractionMethod =
+    data.extractionMethod === 'OCR' ||
+    data.extractionMethod === 'Manual Correction'
+      ? data.extractionMethod
+      : 'Native PDF Text';
+  const ver = data.verificationStatus;
+  const verificationStatus: LegalVerificationStatus =
+    ver === 'Uploaded' ||
+    ver === 'Text Extracted' ||
+    ver === 'Pending Verification' ||
+    ver === 'Verified' ||
+    ver === 'Published'
+      ? ver
+      : 'Pending Verification';
+
+  return {
+    id,
+    documentId: String(data.documentId ?? ''),
+    pageNumber: Number(data.pageNumber ?? 1),
+    text: String(data.text ?? ''),
+    extractionMethod: method,
+    ocrConfidence:
+      typeof data.ocrConfidence === 'number' ? data.ocrConfidence : undefined,
+    rawOcrConfidence:
+      typeof data.rawOcrConfidence === 'number'
+        ? data.rawOcrConfidence
+        : undefined,
+    ocrMode:
+      data.ocrMode === 'ben_first' ||
+      data.ocrMode === 'ben_eng' ||
+      data.ocrMode === 'table_aware'
+        ? (data.ocrMode as OcrProcessingMode)
+        : undefined,
+    dpi: typeof data.dpi === 'number' ? data.dpi : undefined,
+    hadCorruptedNativeText:
+      typeof data.hadCorruptedNativeText === 'boolean'
+        ? data.hadCorruptedNativeText
+        : undefined,
+    uncertain:
+      typeof data.uncertain === 'boolean' ? data.uncertain : undefined,
+    suspiciousFlagCount:
+      typeof data.suspiciousFlagCount === 'number'
+        ? data.suspiciousFlagCount
+        : undefined,
+    uncertainReason: data.uncertainReason
+      ? String(data.uncertainReason)
+      : undefined,
+    completenessWarning: data.completenessWarning
+      ? String(data.completenessWarning)
+      : undefined,
+    textCoverageRatio:
+      typeof data.textCoverageRatio === 'number'
+        ? data.textCoverageRatio
+        : undefined,
+    verificationStatus,
+    reviewedBy: data.reviewedBy ? String(data.reviewedBy) : undefined,
+    reviewedAt: data.reviewedAt ? String(data.reviewedAt) : undefined,
+    originalOcrText:
+      typeof data.originalOcrText === 'string' ? data.originalOcrText : undefined,
+    editedText:
+      typeof data.editedText === 'string' ? data.editedText : undefined,
+    visualVerificationState:
+      data.visualVerificationState === 'directly_compared' ||
+      data.visualVerificationState === 'persisted_metadata_only' ||
+      data.visualVerificationState === 'not_visually_reviewed'
+        ? (data.visualVerificationState as VisualVerificationState)
+        : undefined,
+    reviewNotes: data.reviewNotes ? String(data.reviewNotes) : undefined,
+    isMandatoryReview:
+      typeof data.isMandatoryReview === 'boolean'
+        ? data.isMandatoryReview
+        : undefined,
+    createdBy: String(data.createdBy ?? ''),
+    createdAt: formatDateTime(data.createdAt),
+    updatedAt: formatDateTime(data.updatedAt),
+  };
+}
+
+export async function fetchLegalDocumentPagesPaginated(params: {
+  documentId: string;
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot;
+}): Promise<{
+  pages: LegalDocumentPageRecord[];
+  lastDoc: QueryDocumentSnapshot | null;
+  hasMore: boolean;
+}> {
+  const safeDocId = sanitizeId(params.documentId);
+  const pageSize = Math.max(1, Math.min(100, params.pageSize ?? 50));
+  const pagesColRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'pages'
+  );
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}/pages`;
+
+  try {
+    const q = params.cursor
+      ? query(
+          pagesColRef,
+          orderBy('pageNumber', 'asc'),
+          startAfter(params.cursor),
+          limit(pageSize)
+        )
+      : query(pagesColRef, orderBy('pageNumber', 'asc'), limit(pageSize));
+
+    const snap = await getDocs(q);
+    const pages = snap.docs.map((d) => mapSubcollectionPageDoc(d.id, d.data()));
+    const lastDoc =
+      snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      pages,
+      lastDoc,
+      hasMore: snap.docs.length === pageSize,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllLegalDocumentPagesInChunks(
+  documentId: string,
+  pageSize = 50
+): Promise<{ pages: ExtractedPdfPage[]; chunkCount: number }> {
+  const collected: ExtractedPdfPage[] = [];
+  let cursor: QueryDocumentSnapshot | undefined;
+  let chunkCount = 0;
+
+  while (chunkCount < 50) {
+    const res = await fetchLegalDocumentPagesPaginated({
+      documentId,
+      pageSize,
+      cursor,
+    });
+    chunkCount += 1;
+    for (const p of res.pages) {
+      collected.push({
+        pageNumber: p.pageNumber,
+        text: p.text,
+        extractionMethod: p.extractionMethod,
+        ocrConfidence: p.ocrConfidence,
+        rawOcrConfidence: p.rawOcrConfidence,
+        ocrMode: p.ocrMode,
+        dpi: p.dpi,
+        hadCorruptedNativeText: p.hadCorruptedNativeText,
+        uncertain: p.uncertain,
+        uncertainReason: p.uncertainReason,
+        completenessWarning: p.completenessWarning,
+        textCoverageRatio: p.textCoverageRatio,
+        verificationStatus: p.verificationStatus,
+        reviewedBy: p.reviewedBy,
+        reviewedAt: p.reviewedAt,
+        originalOcrText: p.originalOcrText,
+        editedText: p.editedText,
+        visualVerificationState: p.visualVerificationState,
+        reviewNotes: p.reviewNotes,
+        isMandatoryReview: p.isMandatoryReview,
+      });
+    }
+    if (!res.hasMore || !res.lastDoc) {
+      break;
+    }
+    cursor = res.lastDoc;
+  }
+
+  return { pages: collected, chunkCount };
+}
+
 export async function createLegalDocumentRecord(params: {
   documentId?: string;
   actName: string;
@@ -1200,6 +1708,7 @@ export async function createLegalDocumentRecord(params: {
   sourceLanguage: 'en' | 'bn' | 'bilingual';
   detectedSectionCount: number;
   pageExtractions?: PageExtractionSummary[];
+  pages?: ExtractedPdfPage[];
   auditTrail?: PageReviewAuditEntry[];
   verificationStatus: LegalVerificationStatus;
 }): Promise<string> {
@@ -1210,6 +1719,10 @@ export async function createLegalDocumentRecord(params: {
   const safeActName = (params.actName ?? '').trim().slice(0, 200) || 'Bangladesh Labour Act, 2006';
   const safeFileName = (params.fileName ?? '').trim().slice(0, 240) || 'document.pdf';
   const safeExtractedText = typeof params.extractedText === 'string' ? params.extractedText : '';
+  const truncatedParent = truncateTextSafelyForFirestoreParent(safeExtractedText);
+  const subcollectionPages = Array.isArray(params.pages)
+    ? params.pages.filter((p) => p && typeof p.pageNumber === 'number' && p.pageNumber >= 1)
+    : [];
 
   const payload: Record<string, unknown> = {
     actName: safeActName,
@@ -1217,8 +1730,12 @@ export async function createLegalDocumentRecord(params: {
     fileSizeBytes: Math.max(1, Math.min(15728640, Math.round(params.fileSizeBytes || 1))),
     mimeType: 'application/pdf',
     storageMode: 'firestore_only',
+    pageStorageMode:
+      subcollectionPages.length > 0 ? 'subcollection_pages' : 'inline_preview',
+    persistedPageCount:
+      subcollectionPages.length > 0 ? subcollectionPages.length : 0,
     pageCount: Math.max(1, Math.min(2000, Math.round(params.pageCount || 1))),
-    extractedText: safeExtractedText.slice(0, 400000),
+    extractedText: truncatedParent.previewText,
     sourceLanguage: params.sourceLanguage,
     detectedSectionCount: Math.max(0, Math.min(500, Math.round(params.detectedSectionCount || 0))),
     verificationStatus: params.verificationStatus,
@@ -1249,8 +1766,67 @@ export async function createLegalDocumentRecord(params: {
     payload.downloadUrl = params.downloadUrl.trim().slice(0, 2000);
   }
 
+  const parentRef = doc(db, FIRESTORE_COLLECTIONS.legalDocuments, documentId);
+  const pagesColRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    documentId,
+    'pages'
+  );
+
   try {
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.legalDocuments, documentId), payload);
+    if (subcollectionPages.length === 0) {
+      await setDoc(parentRef, payload);
+      return documentId;
+    }
+
+    // Batch 0 commits parent doc + first up to 250 subcollection pages atomically
+    // so existsAfter(/legal_documents/{documentId}) passes in firestore.rules
+    const firstSlice = subcollectionPages.slice(0, 250);
+    const batch0 = writeBatch(db);
+    batch0.set(parentRef, payload);
+    for (const page of firstSlice) {
+      const pageNum = Math.min(2000, Math.round(page.pageNumber));
+      const pageId = sanitizeId(`page-${pageNum}`);
+      const fields = buildSanitizedSubcollectionPageFields({
+        documentId,
+        page,
+        defaultVerificationStatus: params.verificationStatus,
+      });
+      batch0.set(doc(pagesColRef, pageId), {
+        ...fields,
+        documentId,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch0.commit();
+
+    // Remaining pages committed in <= 300-op batches
+    const BATCH_LIMIT = 300;
+    for (let i = 250; i < subcollectionPages.length; i += BATCH_LIMIT) {
+      const slice = subcollectionPages.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const page of slice) {
+        const pageNum = Math.min(2000, Math.round(page.pageNumber));
+        const pageId = sanitizeId(`page-${pageNum}`);
+        const fields = buildSanitizedSubcollectionPageFields({
+          documentId,
+          page,
+          defaultVerificationStatus: params.verificationStatus,
+        });
+        batch.set(doc(pagesColRef, pageId), {
+          ...fields,
+          documentId,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
     return documentId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1266,12 +1842,14 @@ export async function updateLegalDocumentRecord(
     sourceLanguage?: 'en' | 'bn' | 'bilingual';
     detectedSectionCount?: number;
     pageExtractions?: PageExtractionSummary[];
+    pages?: ExtractedPdfPage[];
     auditTrail?: PageReviewAuditEntry[];
     verificationStatus?: LegalVerificationStatus;
   }
 ): Promise<void> {
   const uid = await requireVerifiedAdminUid();
-  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${documentId}`;
+  const safeDocId = sanitizeId(documentId);
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}`;
 
   const payload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
@@ -1284,7 +1862,8 @@ export async function updateLegalDocumentRecord(
     payload.pageCount = Math.max(1, Math.min(2000, Math.round(updates.pageCount)));
   }
   if (typeof updates.extractedText === 'string') {
-    payload.extractedText = updates.extractedText.slice(0, 400000);
+    const truncated = truncateTextSafelyForFirestoreParent(updates.extractedText);
+    payload.extractedText = truncated.previewText;
   }
   if (updates.sourceLanguage) {
     payload.sourceLanguage = updates.sourceLanguage;
@@ -1314,12 +1893,28 @@ export async function updateLegalDocumentRecord(
       payload.verifiedBy = uid;
     }
   }
+  if (Array.isArray(updates.pages) && updates.pages.length > 0) {
+    payload.pageStorageMode = 'subcollection_pages';
+    payload.persistedPageCount = Math.min(2000, updates.pages.length);
+  }
 
   try {
     await updateDoc(
-      doc(db, FIRESTORE_COLLECTIONS.legalDocuments, documentId),
+      doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId),
       payload
     );
+
+    if (Array.isArray(updates.pages) && updates.pages.length > 0) {
+      await saveLegalDocumentPagesToFirestore({
+        documentId: safeDocId,
+        pages: updates.pages,
+        defaultVerificationStatus:
+          updates.verificationStatus ?? 'Pending Verification',
+        preserveExistingOriginalOcr: true,
+        overwriteOnlyEmptyPages: false,
+        updateParentStorageMeta: false,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1329,12 +1924,89 @@ export async function deleteLegalDocumentRecord(
   documentId: string
 ): Promise<void> {
   await requireVerifiedAdminUid();
-  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${documentId}`;
+  const safeDocId = sanitizeId(documentId);
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}`;
+  const pagesColRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'pages'
+  );
+
   try {
-    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.legalDocuments, documentId));
+    const pagesSnap = await getDocs(pagesColRef);
+    const pageRefs = pagesSnap.docs.map((d) => d.ref);
+    const BATCH_LIMIT = 300;
+    for (let i = 0; i < pageRefs.length; i += BATCH_LIMIT) {
+      const slice = pageRefs.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const ref of slice) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+async function fetchExistingChunksForSection(
+  sectionId: string
+): Promise<ExistingLegalChunkSnapshot[]> {
+  const safeSecId = sanitizeId(sectionId);
+  const byId = new Map<string, ExistingLegalChunkSnapshot>();
+
+  const q = query(
+    collection(db, FIRESTORE_COLLECTIONS.legalChunks),
+    where('sectionId', '==', sectionId)
+  );
+  const snap = await getDocs(q);
+  for (const d of snap.docs) {
+    const data = d.data();
+    byId.set(d.id, {
+      id: d.id,
+      sectionId: String(data.sectionId ?? sectionId),
+      chapterNumber: data.chapterNumber ? String(data.chapterNumber) : undefined,
+      sectionNumber: data.sectionNumber ? String(data.sectionNumber) : undefined,
+      language: data.language === 'bn' ? 'bn' : 'en',
+      content: data.content ? String(data.content) : undefined,
+      verificationStatus: data.verificationStatus
+        ? String(data.verificationStatus)
+        : undefined,
+      isDemo: Boolean(data.isDemo ?? false),
+    });
+  }
+
+  // Also check deterministic legacy/bilingual IDs in case any doc lacks query index alignment
+  const candidateIds = [
+    sanitizeId(`chunk-${safeSecId}`),
+    sanitizeId(`chunk-${safeSecId}-bn`),
+    sanitizeId(`chunk-${safeSecId}-en`),
+  ];
+  for (const candId of candidateIds) {
+    if (byId.has(candId)) continue;
+    const candSnap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.legalChunks, candId));
+    if (candSnap.exists()) {
+      const data = candSnap.data();
+      if (!data.sectionId || data.sectionId === sectionId || data.sectionId === safeSecId) {
+        byId.set(candSnap.id, {
+          id: candSnap.id,
+          sectionId: String(data.sectionId ?? sectionId),
+          chapterNumber: data.chapterNumber ? String(data.chapterNumber) : undefined,
+          sectionNumber: data.sectionNumber ? String(data.sectionNumber) : undefined,
+          language: data.language === 'bn' ? 'bn' : 'en',
+          content: data.content ? String(data.content) : undefined,
+          verificationStatus: data.verificationStatus
+            ? String(data.verificationStatus)
+            : undefined,
+          isDemo: Boolean(data.isDemo ?? false),
+        });
+      }
+    }
+  }
+
+  return Array.from(byId.values());
 }
 
 export async function saveLegalSectionsFromDocument(
@@ -1348,8 +2020,7 @@ export async function saveLegalSectionsFromDocument(
   const preparedItems: Array<{
     sectionId: string;
     docPayload: Record<string, unknown>;
-    chunkId: string | null;
-    chunkPayload: Record<string, unknown> | null;
+    chunks: Array<{ id: string; payload: Record<string, unknown> }>;
   }> = [];
   const createdIds: string[] = [];
   const baseTs = Date.now();
@@ -1419,29 +2090,40 @@ export async function saveLegalSectionsFromDocument(
       docPayload.sourceDocumentId = sanitizeId(item.sourceDocumentId);
     }
 
-    const chunkText = (bodyBn || bodyEn).slice(0, 4000);
-    const chunkId = chunkText.length >= 5 ? sanitizeId(`chunk-${sectionId}`) : null;
-    const chunkPayload =
-      chunkId !== null
-        ? {
-            sectionId,
-            chapterNumber: item.chapterNumber.slice(0, 64),
-            sectionNumber: item.sectionNumber.slice(0, 64),
-            language: bodyBn.length >= bodyEn.length ? 'bn' : 'en',
-            content: chunkText,
-            embeddingStatus: 'pending_vector_index',
-            isDemo: false,
-            createdBy: uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }
-        : null;
+    const desiredChunks = buildDesiredChunksForSection({
+      sectionId,
+      chapterNumber: item.chapterNumber,
+      sectionNumber: item.sectionNumber,
+      bodyEn,
+      bodyBn,
+      verificationStatus: item.verificationStatus,
+      isDemo: false,
+    });
 
-    preparedItems.push({ sectionId, docPayload, chunkId, chunkPayload });
+    preparedItems.push({
+      sectionId,
+      docPayload,
+      chunks: desiredChunks.map((c) => ({
+        id: c.id,
+        payload: {
+          sectionId: c.sectionId,
+          chapterNumber: c.chapterNumber,
+          sectionNumber: c.sectionNumber,
+          language: c.language,
+          content: c.content,
+          verificationStatus: c.verificationStatus,
+          embeddingStatus: c.embeddingStatus,
+          isDemo: c.isDemo,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      })),
+    });
   }
 
-  // Commit in chunks of <= 200 sections (<= 400 Firestore ops per batch, well under 500 limit)
-  const CHUNK_SIZE = 200;
+  // Commit in slices of <= 150 sections (<= 450 Firestore writes per batch, under 500 limit)
+  const CHUNK_SIZE = 150;
   try {
     for (let offset = 0; offset < preparedItems.length; offset += CHUNK_SIZE) {
       const slice = preparedItems.slice(offset, offset + CHUNK_SIZE);
@@ -1451,10 +2133,10 @@ export async function saveLegalSectionsFromDocument(
           doc(db, FIRESTORE_COLLECTIONS.labourSections, entry.sectionId),
           entry.docPayload
         );
-        if (entry.chunkId && entry.chunkPayload) {
+        for (const chunkEntry of entry.chunks) {
           batch.set(
-            doc(db, FIRESTORE_COLLECTIONS.legalChunks, entry.chunkId),
-            entry.chunkPayload
+            doc(db, FIRESTORE_COLLECTIONS.legalChunks, chunkEntry.id),
+            chunkEntry.payload
           );
         }
       }
@@ -1474,7 +2156,7 @@ export async function updateLegalSectionInFirestore(
   sectionId: string,
   input: LegalSectionSaveInput
 ): Promise<void> {
-  await requireVerifiedAdminUid();
+  const uid = await requireVerifiedAdminUid();
   const validated = validateLegalSectionSaveInput(input);
   if (!validated.valid) {
     throw new Error(validated.error);
@@ -1498,7 +2180,23 @@ export async function updateLegalSectionInFirestore(
     item.verificationStatus === 'Published' ? 'published' : 'draft';
 
   try {
-    await updateDoc(doc(db, FIRESTORE_COLLECTIONS.labourSections, sectionId), {
+    const existingChunks = await fetchExistingChunksForSection(sectionId);
+    const desiredChunks = buildDesiredChunksForSection({
+      sectionId,
+      chapterNumber: item.chapterNumber,
+      sectionNumber: item.sectionNumber,
+      bodyEn,
+      bodyBn,
+      verificationStatus: item.verificationStatus,
+      isDemo: false,
+    });
+    const syncPlan = planChunkSyncOperations({
+      existingChunks,
+      desiredChunks,
+    });
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, FIRESTORE_COLLECTIONS.labourSections, sectionId), {
       actName: item.actName.slice(0, 200),
       chapterNumber: item.chapterNumber.slice(0, 64),
       chapterTitle: item.chapterTitle.slice(0, 200),
@@ -1518,6 +2216,35 @@ export async function updateLegalSectionInFirestore(
       isDemo: false,
       updatedAt: serverTimestamp(),
     });
+
+    for (const chunkToCreate of syncPlan.toCreate) {
+      batch.set(doc(db, FIRESTORE_COLLECTIONS.legalChunks, chunkToCreate.id), {
+        sectionId: chunkToCreate.sectionId,
+        chapterNumber: chunkToCreate.chapterNumber,
+        sectionNumber: chunkToCreate.sectionNumber,
+        language: chunkToCreate.language,
+        content: chunkToCreate.content,
+        verificationStatus: chunkToCreate.verificationStatus,
+        embeddingStatus: chunkToCreate.embeddingStatus,
+        isDemo: chunkToCreate.isDemo,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const chunkToUpdate of syncPlan.toUpdate) {
+      batch.update(doc(db, FIRESTORE_COLLECTIONS.legalChunks, chunkToUpdate.id), {
+        ...chunkToUpdate.patch,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const deleteId of syncPlan.toDeleteIds) {
+      batch.delete(doc(db, FIRESTORE_COLLECTIONS.legalChunks, deleteId));
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1527,35 +2254,95 @@ export async function setLegalSectionVerificationStatus(
   sectionId: string,
   verificationStatus: LegalVerificationStatus
 ): Promise<void> {
-  await requireVerifiedAdminUid();
+  const uid = await requireVerifiedAdminUid();
   const path = `${FIRESTORE_COLLECTIONS.labourSections}/${sectionId}`;
   const docRef = doc(db, FIRESTORE_COLLECTIONS.labourSections, sectionId);
 
-  if (verificationStatus === 'Verified' || verificationStatus === 'Published') {
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      const combined = [
-        String(data.sectionTitle ?? data.titleEn ?? ''),
-        String(data.contentBangla ?? data.bodyBn ?? ''),
-        String(data.contentEnglish ?? data.bodyEn ?? ''),
-      ].join('\n');
-      if (hasCorruptedBanglaEncoding(combined)) {
-        throw new Error(
-          'Cannot verify or publish this section while it contains suspected corrupted Bangla / legacy Bijoy encoding. Edit the section with clean Bangla Unicode first.'
-        );
-      }
+  const snap = await getDoc(docRef);
+  const parentData = snap.exists() ? snap.data() : undefined;
+
+  if (
+    parentData &&
+    (verificationStatus === 'Verified' || verificationStatus === 'Published')
+  ) {
+    const combined = [
+      String(parentData.sectionTitle ?? parentData.titleEn ?? ''),
+      String(parentData.contentBangla ?? parentData.bodyBn ?? ''),
+      String(parentData.contentEnglish ?? parentData.bodyEn ?? ''),
+    ].join('\n');
+    if (hasCorruptedBanglaEncoding(combined)) {
+      throw new Error(
+        'Cannot verify or publish this section while it contains suspected corrupted Bangla / legacy Bijoy encoding. Edit the section with clean Bangla Unicode first.'
+      );
     }
   }
 
-  const status = verificationStatus === 'Published' ? 'published' : 'draft';
+  const isParentDemo = Boolean(parentData?.isDemo ?? false);
+  const effectiveVerificationStatus =
+    isParentDemo && verificationStatus === 'Published'
+      ? 'Pending Verification'
+      : verificationStatus;
+  const status =
+    effectiveVerificationStatus === 'Published'
+      ? 'published'
+      : isParentDemo
+      ? 'demonstration'
+      : 'draft';
 
   try {
-    await updateDoc(docRef, {
-      verificationStatus,
+    const existingChunks = await fetchExistingChunksForSection(sectionId);
+    const safeChunkStatus = resolveSafeChunkVerificationStatus(
+      effectiveVerificationStatus,
+      isParentDemo
+    );
+
+    const batch = writeBatch(db);
+    batch.update(docRef, {
+      verificationStatus: effectiveVerificationStatus,
       status,
       updatedAt: serverTimestamp(),
     });
+
+    if (existingChunks.length > 0) {
+      for (const existing of existingChunks) {
+        batch.update(doc(db, FIRESTORE_COLLECTIONS.legalChunks, existing.id), {
+          verificationStatus: safeChunkStatus,
+          isDemo: isParentDemo,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (
+      parentData &&
+      !isParentDemo &&
+      effectiveVerificationStatus === 'Published'
+    ) {
+      const desiredChunks = buildDesiredChunksForSection({
+        sectionId,
+        chapterNumber: String(parentData.chapterNumber ?? 'Chapter I'),
+        sectionNumber: String(parentData.sectionNumber ?? 'Section'),
+        bodyEn: String(parentData.contentEnglish ?? parentData.bodyEn ?? ''),
+        bodyBn: String(parentData.contentBangla ?? parentData.bodyBn ?? ''),
+        verificationStatus: safeChunkStatus,
+        isDemo: false,
+      });
+      for (const c of desiredChunks) {
+        batch.set(doc(db, FIRESTORE_COLLECTIONS.legalChunks, c.id), {
+          sectionId: c.sectionId,
+          chapterNumber: c.chapterNumber,
+          sectionNumber: c.sectionNumber,
+          language: c.language,
+          content: c.content,
+          verificationStatus: c.verificationStatus,
+          embeddingStatus: c.embeddingStatus,
+          isDemo: c.isDemo,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1567,7 +2354,19 @@ export async function deleteLegalSectionInFirestore(
   await requireVerifiedAdminUid();
   const path = `${FIRESTORE_COLLECTIONS.labourSections}/${sectionId}`;
   try {
-    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.labourSections, sectionId));
+    const existingChunks = await fetchExistingChunksForSection(sectionId);
+    const syncPlan = planChunkSyncOperations({
+      existingChunks,
+      desiredChunks: [],
+      sectionDeleted: true,
+    });
+
+    const batch = writeBatch(db);
+    batch.delete(doc(db, FIRESTORE_COLLECTIONS.labourSections, sectionId));
+    for (const chunkId of syncPlan.toDeleteIds) {
+      batch.delete(doc(db, FIRESTORE_COLLECTIONS.legalChunks, chunkId));
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1614,6 +2413,7 @@ export async function createLabourSectionInFirestore(params: {
     sectionNumber: params.sectionNumber.slice(0, 64),
     language: 'en',
     content: params.bodyEn.slice(0, 4000),
+    verificationStatus: 'Pending Verification',
     embeddingStatus: 'pending_vector_index',
     isDemo: true,
     createdBy: uid,
@@ -1713,6 +2513,7 @@ export async function seedDemoContentToFirestore(): Promise<{
         sectionNumber: sec.sectionNumber,
         language: 'en',
         content: sec.bodyEn.slice(0, 4000),
+        verificationStatus: 'Pending Verification',
         embeddingStatus: 'pending_vector_index',
         isDemo: true,
         createdBy: uid,

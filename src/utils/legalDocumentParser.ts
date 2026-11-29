@@ -10,10 +10,115 @@ import type {
 import {
   calibrateOcrPageQuality,
   detectSuspiciousOcrIssues,
+  parseBengaliOrAsciiInt,
 } from './ocrCalibration.ts';
 
 export const MAX_LEGAL_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
 export const UNCERTAIN_OCR_CONFIDENCE_THRESHOLD = 75;
+export const FIRESTORE_EXTRACTED_TEXT_CHAR_LIMIT = 400000;
+export const FIRESTORE_PARENT_PREVIEW_CHAR_LIMIT = 350000;
+export const FIRESTORE_PARENT_PREVIEW_UTF8_BYTE_LIMIT = 520000;
+export const FIRESTORE_PAGE_TEXT_CHAR_LIMIT = 50000;
+
+/**
+ * Truncates text safely within both character and UTF-8 byte limits so
+ * multi-byte Bangla Unicode documents never exceed Firestore's 1 MiB document cap.
+ */
+export function truncateTextSafelyForFirestoreParent(
+  text: string,
+  maxChars = FIRESTORE_PARENT_PREVIEW_CHAR_LIMIT,
+  maxUtf8Bytes = FIRESTORE_PARENT_PREVIEW_UTF8_BYTE_LIMIT
+): {
+  previewText: string;
+  wasTruncated: boolean;
+  utf8ByteLength: number;
+} {
+  const input = typeof text === 'string' ? text : '';
+  const encoder = new TextEncoder();
+  const fullBytes = encoder.encode(input).length;
+  if (input.length <= maxChars && fullBytes <= maxUtf8Bytes) {
+    return {
+      previewText: input,
+      wasTruncated: false,
+      utf8ByteLength: fullBytes,
+    };
+  }
+
+  let low = 0;
+  let high = Math.min(input.length, maxChars);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const slice = input.slice(0, mid);
+    if (encoder.encode(slice).length <= maxUtf8Bytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  // Avoid cutting inside a UTF-16 surrogate pair
+  if (low > 0 && low < input.length) {
+    const code = input.charCodeAt(low - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      low -= 1;
+    }
+  }
+
+  let candidate = input.slice(0, low);
+  const lastPageMarker = candidate.lastIndexOf('\n\n--- Page ');
+  if (lastPageMarker > Math.floor(low * 0.5)) {
+    candidate = candidate.slice(0, lastPageMarker).trimEnd();
+  }
+
+  return {
+    previewText: candidate,
+    wasTruncated: true,
+    utf8ByteLength: encoder.encode(candidate).length,
+  };
+}
+
+/**
+ * Non-destructively merges paginated subcollection page records over
+ * pages parsed from the parent document's extractedText + pageExtractions.
+ */
+export function mergePersistedSubcollectionPages(
+  basePages: ExtractedPdfPage[],
+  subcollectionPages: ExtractedPdfPage[]
+): ExtractedPdfPage[] {
+  if (!Array.isArray(subcollectionPages) || subcollectionPages.length === 0) {
+    return basePages;
+  }
+
+  const mergedByPageNum = new Map<number, ExtractedPdfPage>();
+  for (const base of basePages) {
+    if (base && typeof base.pageNumber === 'number' && base.pageNumber > 0) {
+      mergedByPageNum.set(base.pageNumber, base);
+    }
+  }
+
+  for (const sub of subcollectionPages) {
+    if (!sub || typeof sub.pageNumber !== 'number' || sub.pageNumber <= 0) {
+      continue;
+    }
+    const existing = mergedByPageNum.get(sub.pageNumber);
+    if (!existing) {
+      mergedByPageNum.set(sub.pageNumber, sub);
+      continue;
+    }
+    const subHasText = (sub.text ?? '').trim().length > 0;
+    mergedByPageNum.set(sub.pageNumber, {
+      ...existing,
+      ...sub,
+      text: subHasText ? sub.text : existing.text,
+      originalOcrText: sub.originalOcrText ?? existing.originalOcrText,
+      editedText: sub.editedText ?? existing.editedText,
+    });
+  }
+
+  return Array.from(mergedByPageNum.values()).sort(
+    (a, b) => a.pageNumber - b.pageNumber
+  );
+}
 
 export function sanitizeStorageFileName(fileName: string): string {
   const base = fileName.trim().split(/[/\\]/).pop() || 'document.pdf';
@@ -362,6 +467,117 @@ export function buildFullTextFromPages(pages: ExtractedPdfPage[]): string {
     .trim();
 }
 
+export interface TextTruncationReport {
+  isTruncated: boolean;
+  isNearLimit: boolean;
+  hasSubcollectionPages: boolean;
+  charCount: number;
+  charLimit: number;
+  expectedPageCount: number;
+  parsedPageCount: number;
+  missingPageNumbers: number[];
+  warningMessage?: string;
+}
+
+/**
+ * Detects whether extracted document text hit or approached Firestore's
+ * parent extractedText cap, while recognizing full page-level subcollection persistence.
+ */
+export function detectExtractedTextTruncation(params: {
+  fullText: string;
+  expectedPageCount?: number;
+  pageExtractions?: PageExtractionSummary[];
+  charLimit?: number;
+  pages?: ExtractedPdfPage[];
+  pageStorageMode?: 'inline_preview' | 'subcollection_pages';
+  persistedPageCount?: number;
+}): TextTruncationReport {
+  const charLimit = params.charLimit ?? FIRESTORE_EXTRACTED_TEXT_CHAR_LIMIT;
+  const text = typeof params.fullText === 'string' ? params.fullText : '';
+  const charCount = text.length;
+  const markerRegex = /^---\s*Page\s+(\d+)\s*---\s*$/gm;
+  const presentPages = new Set<number>();
+  for (const m of text.matchAll(markerRegex)) {
+    const pNum = Number(m[1]);
+    if (Number.isFinite(pNum) && pNum > 0) {
+      presentPages.add(pNum);
+    }
+  }
+
+  if (Array.isArray(params.pages)) {
+    for (const page of params.pages) {
+      if (
+        page &&
+        typeof page.pageNumber === 'number' &&
+        page.pageNumber > 0 &&
+        typeof page.text === 'string' &&
+        page.text.trim().length > 0
+      ) {
+        presentPages.add(Math.round(page.pageNumber));
+      }
+    }
+  }
+
+  const summaryCount = Array.isArray(params.pageExtractions)
+    ? params.pageExtractions.length
+    : 0;
+  const expectedPageCount = Math.max(
+    params.expectedPageCount ?? 0,
+    summaryCount,
+    presentPages.size
+  );
+
+  const missingPageNumbers: number[] = [];
+  if (presentPages.size > 0 && expectedPageCount > presentPages.size) {
+    for (let p = 1; p <= expectedPageCount; p += 1) {
+      if (!presentPages.has(p)) {
+        missingPageNumbers.push(p);
+      }
+    }
+  }
+
+  const hasSubcollectionPages =
+    params.pageStorageMode === 'subcollection_pages' ||
+    (typeof params.persistedPageCount === 'number' &&
+      params.persistedPageCount > 0);
+
+  const isTruncated =
+    missingPageNumbers.length > 0 ||
+    (!hasSubcollectionPages && charCount >= charLimit);
+  const isNearLimit =
+    !isTruncated &&
+    !hasSubcollectionPages &&
+    charCount >= Math.round(charLimit * 0.92);
+
+  let warningMessage: string | undefined;
+  if (missingPageNumbers.length > 0) {
+    const missingRange = ` Pages missing from persisted full-text preview: ${missingPageNumbers[0]}${
+      missingPageNumbers.length > 1
+        ? `–${missingPageNumbers[missingPageNumbers.length - 1]}`
+        : ''
+    } (${missingPageNumbers.length} page(s)).`;
+    warningMessage = `Firestore parent document text preview limit reached (${charCount.toLocaleString()} / ${charLimit.toLocaleString()} chars).${missingRange} Existing page records remain preserved in pageExtractions; attach the matching local PDF to backfill only the missing pages into page-level subcollection storage without overwriting existing pages.`;
+  } else if (hasSubcollectionPages && expectedPageCount > 0) {
+    warningMessage = `Page-level storage active: all ${presentPages.size} of ${expectedPageCount} pages are preserved individually in /legal_documents/.../pages without hitting the 400,000-character parent limit.`;
+  } else if (isTruncated) {
+    warningMessage = `Firestore 400,000-character parent preview limit reached (${charCount.toLocaleString()} / ${charLimit.toLocaleString()} chars).`;
+  } else if (isNearLimit) {
+    warningMessage = `Extracted text is approaching Firestore's 400,000-character limit (${charCount.toLocaleString()} / ${charLimit.toLocaleString()} chars).`;
+  }
+
+  return {
+    isTruncated,
+    isNearLimit,
+    hasSubcollectionPages,
+    charCount,
+    charLimit,
+    expectedPageCount,
+    parsedPageCount: presentPages.size || (text.trim() ? 1 : 0),
+    missingPageNumbers,
+    warningMessage,
+  };
+}
+
 export function splitTextIntoPages(
   fullText: string,
   existingSummaries?: PageExtractionSummary[]
@@ -380,8 +596,10 @@ export function splitTextIntoPages(
   const matches = Array.from(text.matchAll(markerRegex));
 
   const rawPages: Array<{ pageNumber: number; text: string }> = [];
+  const seenPageNums = new Set<number>();
   if (matches.length === 0) {
     rawPages.push({ pageNumber: 1, text: text.trim() });
+    seenPageNums.add(1);
   } else {
     for (let i = 0; i < matches.length; i += 1) {
       const match = matches[i];
@@ -394,6 +612,20 @@ export function splitTextIntoPages(
       rawPages.push({
         pageNumber,
         text: text.slice(start, end).trim(),
+      });
+      seenPageNums.add(pageNumber);
+    }
+  }
+
+  // Rehydrate any trailing pages present in existingSummaries that were cut off at the 400k char limit
+  if (summaryMap.size > 0) {
+    const missingSummaries = Array.from(summaryMap.values())
+      .filter((s) => !seenPageNums.has(s.pageNumber))
+      .sort((a, b) => a.pageNumber - b.pageNumber);
+    for (const missingMeta of missingSummaries) {
+      rawPages.push({
+        pageNumber: missingMeta.pageNumber,
+        text: (missingMeta.editedText ?? missingMeta.originalOcrText ?? '').trim(),
       });
     }
   }
@@ -423,9 +655,19 @@ export function splitTextIntoPages(
       hasCorruptedBangla: analysis.hasCorruptedBangla,
       needsOcrFallback: analysis.needsOcrFallback,
       uncertainReason: meta?.uncertainReason,
+      completenessWarning: meta?.completenessWarning,
+      textCoverageRatio: meta?.textCoverageRatio,
       suspiciousFlags,
       tableDetected: meta?.ocrMode === 'table_aware',
       corruptedReason: analysis.reason,
+      verificationStatus: meta?.verificationStatus,
+      reviewedBy: meta?.reviewedBy,
+      reviewedAt: meta?.reviewedAt,
+      originalOcrText: meta?.originalOcrText,
+      editedText: meta?.editedText,
+      visualVerificationState: meta?.visualVerificationState,
+      reviewNotes: meta?.reviewNotes,
+      isMandatoryReview: meta?.isMandatoryReview,
     };
     page.uncertain = meta?.uncertain ?? isUncertainOcrPage(page);
     if (method === 'OCR') {
@@ -495,6 +737,30 @@ export function buildPageExtractionSummaries(
     }
     if (typeof p.textCoverageRatio === 'number' && Number.isFinite(p.textCoverageRatio)) {
       summary.textCoverageRatio = p.textCoverageRatio;
+    }
+    if (p.verificationStatus) {
+      summary.verificationStatus = p.verificationStatus;
+    }
+    if (p.reviewedBy) {
+      summary.reviewedBy = p.reviewedBy;
+    }
+    if (p.reviewedAt) {
+      summary.reviewedAt = p.reviewedAt;
+    }
+    if (typeof p.originalOcrText === 'string') {
+      summary.originalOcrText = p.originalOcrText;
+    }
+    if (typeof p.editedText === 'string') {
+      summary.editedText = p.editedText;
+    }
+    if (p.visualVerificationState) {
+      summary.visualVerificationState = p.visualVerificationState;
+    }
+    if (p.reviewNotes) {
+      summary.reviewNotes = p.reviewNotes;
+    }
+    if (typeof p.isMandatoryReview === 'boolean') {
+      summary.isMandatoryReview = p.isMandatoryReview;
     }
     return summary;
   });
@@ -671,18 +937,97 @@ function splitLineLanguages(lines: string[]): {
   };
 }
 
+const BN_ORDINAL_CHAPTER_WORDS =
+  'প্রথম|দ্বিতীয়|দ্বিতীয়|তৃতীয়|তৃতীয়|চতুর্থ|পঞ্চম|ষষ্ঠ|সপ্তম|অষ্টম|নবম|দশম|একাদশ|দ্বাদশ|ত্রয়োদশ|ত্রয়োদশ|চতুর্দশ|পঞ্চদশ|ষোড়শ|ষোড়শ|সপ্তদশ|অষ্টাদশ|উনবিংশ|ঊনবিংশ|বিংশ|একবিংশ|দ্বাবিংশ';
+
 const EN_CHAPTER_REGEX =
   /^(CHAPTER\s+(?:[IVXLCDM]+|\d+))\s*[:.—–-]?\s*(.*)$/i;
-const BN_CHAPTER_REGEX =
-  /^((?:প্রথম|দ্বিতীয়|দ্বিতীয়|তৃতীয়|তৃতীয়|চতুর্থ|পঞ্চম|ষষ্ঠ|সপ্তম|অষ্টম|নবম|দশম|একাদশ|দ্বাদশ|[০-৯\d]+)\s*অধ্যায়|অধ্যায়\s*[-:—–]?\s*[০-৯\d]+)\s*[:।.—–-]?\s*(.*)$/;
+const BN_CHAPTER_REGEX = new RegExp(
+  `^((?:(?:${BN_ORDINAL_CHAPTER_WORDS})|[০-৯\\d]+(?:ম|য়|য়|র্থ|ষ্ঠ|শ)?)\\s*অধ্যা(?:য়|য়)|অধ্যা(?:য়|য়)\\s*[-:—–]?\\s*(?:${BN_ORDINAL_CHAPTER_WORDS}|[০-৯\\d]+))\\s*[:।.—–-]?\\s*(.*)$`
+);
 const EN_SECTION_WITH_PREFIX_REGEX =
   /^(?:Section|Sec\.?)\s+(\d+[A-Za-z]?)\s*[.:—–-]?\s*(.*)$/i;
 const EN_SECTION_NUMBERED_REGEX =
-  /^(\d+[A-Za-z]?)\.\s+([A-Z][^\n]{2,160})$/;
+  /^(\d+[A-Za-z]?)\.\s+([A-Z][^\n]{2,})$/;
 const BN_SECTION_WITH_PREFIX_REGEX =
-  /^ধারা\s+([০-৯\d]+[ক-হ]?)\s*[.:।—–-]?\s*(.*)$/;
+  /^ধারা\s+([০-৯\d]+[ক-হ]?)\s*[।|.:—–-]?\s*(.*)$/;
+// Tolerates OCR substitutions for '।' ('.', '|', ':') and optional space before delimiter
 const BN_SECTION_NUMBERED_REGEX =
-  /^([০-৯]+[ক-হ]?)।\s*([^\n]{2,160})$/;
+  /^([০-৯]+[ক-হ]?)\s*[।|.:]\s*[—–-]?\s*([^\n]{2,})$/;
+
+function isValidStatutorySectionToken(token: string): boolean {
+  const numericPrefix = token.match(/^[০-৯\d]+/)?.[0] ?? '';
+  const num = parseBengaliOrAsciiInt(numericPrefix);
+  return num !== null && num >= 1 && num <= 450;
+}
+
+/**
+ * Splits Gazette inline headings like "সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।—(১) এই আইন..."
+ * into title + body line without inventing or altering any words.
+ */
+function splitInlineSectionHeadingAndBody(rawRest: string): {
+  title: string;
+  inlineBody?: string;
+} {
+  const trimmed = rawRest.trim();
+  if (!trimmed) return { title: '' };
+
+  // Match official Gazette em-dash or sub-clause start right after heading punctuation
+  const dashSplit = trimmed.match(
+    /^(.{2,160}?[।|.])\s*[—–-]+\s*(.+)$/
+  );
+  if (dashSplit) {
+    return {
+      title: dashSplit[1].trim(),
+      inlineBody: dashSplit[2].trim(),
+    };
+  }
+
+  // Match inline subsection start "(১)" or "(1)" after heading punctuation
+  const subsecSplit = trimmed.match(
+    /^(.{2,160}?(?:[।|.]|\s))\s*(\((?:[০-৯\d]+)\)\s+.+)$/
+  );
+  if (subsecSplit) {
+    return {
+      title: subsecSplit[1].trim(),
+      inlineBody: subsecSplit[2].trim(),
+    };
+  }
+
+  return { title: trimmed };
+}
+
+/**
+ * Extracts explicit statutory subsections and clauses ((১), (২), (ক), (1), (a))
+ * from a section body without modifying wording.
+ */
+export function extractSubsectionsFromSectionText(
+  text: string
+): Array<{ marker: string; text: string }> {
+  const normalized = (text || '').normalize('NFC').trim();
+  if (!normalized) return [];
+
+  const markerRegex =
+    /(?:^|\n)\s*(\((?:[০-৯]{1,3}[ক-হ]?|[ক-হ]{1,2}|[0-9]{1,3}[a-zA-Z]?|[a-z]{1,2})\))\s+/g;
+  const matches = Array.from(normalized.matchAll(markerRegex));
+  if (matches.length === 0) return [];
+
+  const items: Array<{ marker: string; text: string }> = [];
+  for (let i = 0; i < matches.length; i += 1) {
+    const m = matches[i];
+    const marker = m[1];
+    const bodyStart = (m.index ?? 0) + m[0].length;
+    const bodyEnd =
+      i + 1 < matches.length
+        ? (matches[i + 1].index ?? normalized.length)
+        : normalized.length;
+    const snippet = normalized.slice(bodyStart, bodyEnd).trim();
+    if (snippet) {
+      items.push({ marker, text: snippet });
+    }
+  }
+  return items;
+}
 
 export function parseExtractedLegalPages(
   pages: ExtractedPdfPage[],
@@ -744,12 +1089,15 @@ export function parseExtractedLegalPages(
       if (!line) continue;
 
       if (expectingChapterTitle) {
-        if (
-          !EN_SECTION_WITH_PREFIX_REGEX.test(line) &&
-          !BN_SECTION_WITH_PREFIX_REGEX.test(line) &&
-          !EN_SECTION_NUMBERED_REGEX.test(line) &&
-          !BN_SECTION_NUMBERED_REGEX.test(line)
-        ) {
+        const looksLikeSec =
+          EN_SECTION_WITH_PREFIX_REGEX.test(line) ||
+          BN_SECTION_WITH_PREFIX_REGEX.test(line) ||
+          EN_SECTION_NUMBERED_REGEX.test(line) ||
+          (BN_SECTION_NUMBERED_REGEX.test(line) &&
+            isValidStatutorySectionToken(
+              line.match(BN_SECTION_NUMBERED_REGEX)?.[1] ?? ''
+            ));
+        if (!looksLikeSec && !EN_CHAPTER_REGEX.test(line) && !BN_CHAPTER_REGEX.test(line)) {
           currentChapterTitle = line.slice(0, 200);
           expectingChapterTitle = false;
           continue;
@@ -786,10 +1134,11 @@ export function parseExtractedLegalPages(
       }
 
       const enSecPrefixed = line.match(EN_SECTION_WITH_PREFIX_REGEX);
-      if (enSecPrefixed) {
+      if (enSecPrefixed && isValidStatutorySectionToken(enSecPrefixed[1])) {
         flushActive();
         const secNum = `Section ${enSecPrefixed[1]}`;
-        const secTitle = enSecPrefixed[2]?.trim() || secNum;
+        const split = splitInlineSectionHeadingAndBody(enSecPrefixed[2] ?? '');
+        const secTitle = split.title || secNum;
         activeSection = {
           actName,
           chapterNumber: currentChapterNumber,
@@ -797,16 +1146,17 @@ export function parseExtractedLegalPages(
           sectionNumber: secNum,
           sectionTitle: secTitle.slice(0, 300),
           sourcePage: page.pageNumber,
-          lines: secTitle !== secNum ? [] : [],
+          lines: split.inlineBody ? [split.inlineBody] : [],
         };
         continue;
       }
 
       const bnSecPrefixed = line.match(BN_SECTION_WITH_PREFIX_REGEX);
-      if (bnSecPrefixed) {
+      if (bnSecPrefixed && isValidStatutorySectionToken(bnSecPrefixed[1])) {
         flushActive();
         const secNum = `ধারা ${bnSecPrefixed[1]}`;
-        const secTitle = bnSecPrefixed[2]?.trim() || secNum;
+        const split = splitInlineSectionHeadingAndBody(bnSecPrefixed[2] ?? '');
+        const secTitle = split.title || secNum;
         activeSection = {
           actName,
           chapterNumber: currentChapterNumber,
@@ -814,37 +1164,43 @@ export function parseExtractedLegalPages(
           sectionNumber: secNum,
           sectionTitle: secTitle.slice(0, 300),
           sourcePage: page.pageNumber,
-          lines: [],
+          lines: split.inlineBody ? [split.inlineBody] : [],
         };
         continue;
       }
 
       const enSecNum = line.match(EN_SECTION_NUMBERED_REGEX);
-      if (enSecNum) {
+      if (enSecNum && isValidStatutorySectionToken(enSecNum[1])) {
         flushActive();
+        const split = splitInlineSectionHeadingAndBody(enSecNum[2]);
         activeSection = {
           actName,
           chapterNumber: currentChapterNumber,
           chapterTitle: currentChapterTitle,
           sectionNumber: `Section ${enSecNum[1]}`,
-          sectionTitle: enSecNum[2].trim().slice(0, 300),
+          sectionTitle: split.title.slice(0, 300),
           sourcePage: page.pageNumber,
-          lines: [],
+          lines: split.inlineBody ? [split.inlineBody] : [],
         };
         continue;
       }
 
       const bnSecNum = line.match(BN_SECTION_NUMBERED_REGEX);
-      if (bnSecNum) {
+      if (
+        bnSecNum &&
+        isValidStatutorySectionToken(bnSecNum[1]) &&
+        /[\u0980-\u09FF]{2,}/.test(bnSecNum[2])
+      ) {
         flushActive();
+        const split = splitInlineSectionHeadingAndBody(bnSecNum[2]);
         activeSection = {
           actName,
           chapterNumber: currentChapterNumber,
           chapterTitle: currentChapterTitle,
           sectionNumber: `ধারা ${bnSecNum[1]}`,
-          sectionTitle: bnSecNum[2].trim().slice(0, 300),
+          sectionTitle: split.title.slice(0, 300),
           sourcePage: page.pageNumber,
-          lines: [],
+          lines: split.inlineBody ? [split.inlineBody] : [],
         };
         continue;
       }
@@ -859,7 +1215,16 @@ export function parseExtractedLegalPages(
 
   const sections: DetectedLegalSection[] = workingSections
     .map((sec, idx) => {
-      const { contentBangla, contentEnglish } = splitLineLanguages(sec.lines);
+      const effectiveLines =
+        sec.lines.length > 0
+          ? sec.lines
+          : sec.sectionTitle !== sec.sectionNumber && sec.sectionTitle.length >= 12
+          ? [sec.sectionTitle]
+          : [];
+      const { contentBangla, contentEnglish } = splitLineLanguages(effectiveLines);
+      const subsections = extractSubsectionsFromSectionText(
+        [contentBangla, contentEnglish].filter(Boolean).join('\n')
+      );
       return {
         id: `detected-${idx + 1}`,
         actName: sec.actName,
@@ -870,6 +1235,7 @@ export function parseExtractedLegalPages(
         contentBangla,
         contentEnglish,
         sourcePage: sec.sourcePage,
+        subsections: subsections.length > 0 ? subsections : undefined,
       };
     })
     .filter(
@@ -883,6 +1249,148 @@ export function parseExtractedLegalPages(
     fullText,
     sections,
     encodingReport,
+  };
+}
+
+export interface RepresentativePageDiagnostic {
+  position: 'beginning' | 'first_ocr' | 'middle' | 'end';
+  pageNumber: number;
+  extractionMethod: string;
+  rawConfidence?: number;
+  storedCalibratedConfidence?: number;
+  recalibratedConfidence?: number;
+  storedUncertain: boolean;
+  recalibratedUncertain: boolean;
+  charCount: number;
+  banglaCharCount: number;
+  textCoverageRatio?: number;
+  highFlagCount: number;
+  mediumFlagCount: number;
+  flagSummary: string[];
+  detectedChaptersCount: number;
+  detectedSectionsCount: number;
+  detectedSubsectionsCount: number;
+  isTruncatedOrEmpty: boolean;
+  textPreview: string;
+}
+
+export interface SamplePagesDiagnosticReport {
+  totalPages: number;
+  samples: RepresentativePageDiagnostic[];
+  truncationReport: TextTruncationReport;
+}
+
+/**
+ * Selects beginning, first OCR (if page 1 is native), middle, and end pages
+ * for fast representative quality auditing without modifying records.
+ */
+export function selectRepresentativeDiagnosticPages(
+  pages: ExtractedPdfPage[]
+): Array<{ position: RepresentativePageDiagnostic['position']; page: ExtractedPdfPage }> {
+  if (!Array.isArray(pages) || pages.length === 0) return [];
+  const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const picked = new Map<number, { position: RepresentativePageDiagnostic['position']; page: ExtractedPdfPage }>();
+
+  const first = sorted[0];
+  picked.set(first.pageNumber, { position: 'beginning', page: first });
+
+  const firstOcr = sorted.find((p) => p.extractionMethod === 'OCR');
+  if (firstOcr && !picked.has(firstOcr.pageNumber)) {
+    picked.set(firstOcr.pageNumber, { position: 'first_ocr', page: firstOcr });
+  }
+
+  if (sorted.length >= 3) {
+    const midIdx = Math.floor(sorted.length / 2);
+    const mid = sorted[midIdx];
+    if (!picked.has(mid.pageNumber)) {
+      picked.set(mid.pageNumber, { position: 'middle', page: mid });
+    }
+  }
+
+  const last = sorted[sorted.length - 1];
+  if (!picked.has(last.pageNumber)) {
+    picked.set(last.pageNumber, { position: 'end', page: last });
+  }
+
+  return Array.from(picked.values());
+}
+
+/**
+ * Runs a non-destructive read-only diagnostic on representative beginning, middle, and end pages
+ * comparing stored vs recalibrated confidence, Bengali glyph flags, and detected chapters/sections/subsections.
+ */
+export function buildSamplePagesDiagnosticReport(
+  pages: ExtractedPdfPage[],
+  actNameOverride?: string
+): SamplePagesDiagnosticReport {
+  const safePages = Array.isArray(pages) ? pages : [];
+  const fullText = buildFullTextFromPages(safePages);
+  const truncationReport = detectExtractedTextTruncation({
+    fullText,
+    expectedPageCount: safePages.length,
+  });
+
+  const selected = selectRepresentativeDiagnosticPages(safePages);
+  const samples: RepresentativePageDiagnostic[] = selected.map(({ position, page }) => {
+    const txt = (page.text ?? '').normalize('NFC');
+    const banglaCharCount = (txt.match(/[\u0980-\u09FF]/g) ?? []).length;
+    const rawConf =
+      typeof page.rawOcrConfidence === 'number'
+        ? page.rawOcrConfidence
+        : page.ocrConfidence;
+    const recal =
+      page.extractionMethod === 'OCR'
+        ? calibrateOcrPageQuality({
+            text: txt,
+            rawConfidence: rawConf ?? 0,
+            ocrMode: page.ocrMode ?? 'ben_first',
+            tableDetected: page.tableDetected,
+            textCoverageRatio: page.textCoverageRatio,
+            hasCoverageGap:
+              (typeof page.textCoverageRatio === 'number' &&
+                page.textCoverageRatio < 0.65) ||
+              txt.trim().length < 40,
+          })
+        : null;
+
+    const parsedPage = parseExtractedLegalPages([page], actNameOverride);
+    const chapterSet = new Set(parsedPage.sections.map((s) => s.chapterNumber));
+    const subsectionCount = parsedPage.sections.reduce(
+      (sum, s) => sum + (s.subsections?.length ?? 0),
+      0
+    );
+
+    const flags = recal ? recal.suspiciousFlags : page.suspiciousFlags ?? [];
+    const highFlagCount = flags.filter((f) => f.severity === 'high').length;
+    const mediumFlagCount = flags.filter((f) => f.severity === 'medium').length;
+
+    return {
+      position,
+      pageNumber: page.pageNumber,
+      extractionMethod: page.extractionMethod ?? 'Native PDF Text',
+      rawConfidence: rawConf,
+      storedCalibratedConfidence: page.ocrConfidence,
+      recalibratedConfidence: recal ? recal.calibratedConfidence : page.ocrConfidence,
+      storedUncertain: Boolean(page.uncertain),
+      recalibratedUncertain: recal ? recal.uncertain : Boolean(page.uncertain),
+      charCount: txt.trim().length,
+      banglaCharCount,
+      textCoverageRatio: page.textCoverageRatio,
+      highFlagCount,
+      mediumFlagCount,
+      flagSummary: flags.slice(0, 4).map((f) => `[${f.severity}] ${f.code}: ${f.message}`),
+      detectedChaptersCount: chapterSet.size,
+      detectedSectionsCount: parsedPage.sections.length,
+      detectedSubsectionsCount: subsectionCount,
+      isTruncatedOrEmpty: txt.trim().length === 0,
+      textPreview: txt.trim().slice(0, 240),
+    };
+  });
+
+  return {
+    totalPages: safePages.length,
+    samples,
+    truncationReport,
   };
 }
 

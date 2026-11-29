@@ -28,8 +28,10 @@ import {
   deleteLegalDocumentRecord,
   deleteLegalSectionInFirestore,
   ensureUserProfile,
+  fetchAllLegalDocumentPagesInChunks,
   fetchConversationMessages,
   saveAiTurnToFirestore,
+  saveLegalDocumentPagesToFirestore,
   saveLegalSectionsFromDocument,
   seedDemoContentToFirestore,
   setFaqPublishedInFirestore,
@@ -59,6 +61,7 @@ import type {
   ActSection,
   AppPage,
   ChatSessionSummary,
+  ExtractedPdfPage,
   FaqItem,
   FaqLoadStatus,
   Language,
@@ -77,6 +80,7 @@ import {
   resolveLabourActViewState,
 } from './utils/legalSearch';
 import { resolveEffectiveUserRole } from './utils/adminAuth';
+import { waitForActiveRegistration } from './utils/userProfileSync';
 
 export default function App() {
   const [activePage, setActivePage] = useState<AppPage>('landing');
@@ -166,6 +170,7 @@ export default function App() {
       setFirebaseUser(user);
       if (user) {
         try {
+          await waitForActiveRegistration(user.email);
           const profile = await ensureUserProfile(user);
           setUserProfile(profile);
         } catch (err) {
@@ -180,6 +185,7 @@ export default function App() {
       } else {
         setUserProfile(null);
         setUsers([]);
+        setLegalChunks([]);
         setUserConversations([]);
         setAdminFirestoreFaqs([]);
         setAdminLegalDocuments([]);
@@ -242,14 +248,7 @@ export default function App() {
 
     const unsubs: Array<() => void> = [];
 
-    // All authenticated users can read legal chunks & their own saved AI conversations
-    unsubs.push(
-      subscribeLegalChunks(
-        (chunks) => setLegalChunks(chunks),
-        (err) => console.warn('legal_chunks listener notice:', err.message)
-      )
-    );
-
+    // Authenticated users read their own saved AI conversations
     unsubs.push(
       subscribeUserConversations(
         firebaseUser.uid,
@@ -281,6 +280,13 @@ export default function App() {
       }) === 'admin';
 
     if (effectiveAdmin && firebaseUser.emailVerified) {
+      unsubs.push(
+        subscribeLegalChunks(
+          (chunks) => setLegalChunks(chunks),
+          (err) => console.warn('legal_chunks listener notice:', err.message)
+        )
+      );
+
       unsubs.push(
         subscribeAllUsers(
           (liveUsers) => setUsers(liveUsers),
@@ -611,6 +617,7 @@ export default function App() {
     sourceLanguage: 'en' | 'bn' | 'bilingual';
     detectedSectionCount: number;
     pageExtractions?: PageExtractionSummary[];
+    pages?: ExtractedPdfPage[];
     auditTrail?: PageReviewAuditEntry[];
     verificationStatus: LegalVerificationStatus;
   }) => {
@@ -625,6 +632,11 @@ export default function App() {
       fileSizeBytes: params.fileSizeBytes,
       mimeType: 'application/pdf',
       storageMode: 'firestore_only',
+      pageStorageMode:
+        params.pages && params.pages.length > 0
+          ? 'subcollection_pages'
+          : 'inline_preview',
+      persistedPageCount: params.pages?.length ?? 0,
       fileSha256: params.fileSha256,
       pageCount: params.pageCount,
       extractedText: params.extractedText,
@@ -658,6 +670,7 @@ export default function App() {
       sourceLanguage?: 'en' | 'bn' | 'bilingual';
       detectedSectionCount?: number;
       pageExtractions?: PageExtractionSummary[];
+      pages?: ExtractedPdfPage[];
       auditTrail?: PageReviewAuditEntry[];
       verificationStatus?: LegalVerificationStatus;
     }
@@ -671,6 +684,14 @@ export default function App() {
           ? {
               ...d,
               ...updates,
+              pageStorageMode:
+                updates.pages && updates.pages.length > 0
+                  ? 'subcollection_pages'
+                  : d.pageStorageMode,
+              persistedPageCount:
+                updates.pages && updates.pages.length > 0
+                  ? updates.pages.length
+                  : d.persistedPageCount,
               pageExtractions: updates.pageExtractions ?? d.pageExtractions,
               auditTrail: updates.auditTrail ?? d.auditTrail,
               updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
@@ -898,6 +919,34 @@ export default function App() {
           onCreateDocumentRecord={handleCreateDocumentRecord}
           onUpdateDocumentRecord={handleUpdateDocumentRecord}
           onDeleteDocumentRecord={handleDeleteDocumentRecord}
+          onFetchDocumentPages={async (docId) =>
+            isFirebaseAuthenticated
+              ? fetchAllLegalDocumentPagesInChunks(docId)
+              : { pages: [], chunkCount: 0 }
+          }
+          onBackfillMissingPages={async (docId, missingPages) => {
+            const result = isFirebaseAuthenticated
+              ? await saveLegalDocumentPagesToFirestore({
+                  documentId: docId,
+                  pages: missingPages,
+                  defaultVerificationStatus: 'Pending Verification',
+                  preserveExistingOriginalOcr: true,
+                  overwriteOnlyEmptyPages: true,
+                  updateParentStorageMeta: true,
+                })
+              : {
+                  createdCount: missingPages.length,
+                  updatedCount: 0,
+                  skippedCount: 0,
+                  totalPersistedPages: missingPages.length,
+                };
+            recordActivity(
+              'Backfilled missing PDF pages to subcollection',
+              `${docId} (${result.createdCount} created, ${result.skippedCount} preserved)`,
+              'document'
+            );
+            return result;
+          }}
           onSaveExtractedSections={handleSaveExtractedSections}
           onUpdateLabourSection={handleUpdateLabourSection}
           onSetSectionVerificationStatus={handleSetSectionVerificationStatus}

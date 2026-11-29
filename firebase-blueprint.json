@@ -197,6 +197,15 @@
           "type": "array",
           "description": "Page-level manual verification audit log recording reviewer identity, document ID, page number, review timestamp, verification status, and original vs edited text."
         },
+        "pageStorageMode": {
+          "type": "string",
+          "enum": ["inline_preview", "subcollection_pages"],
+          "description": "Indicates whether full per-page extracted texts are persisted in the /pages subcollection beyond the 400,000-character preview."
+        },
+        "persistedPageCount": {
+          "type": "number",
+          "description": "Total number of page documents persisted in /legal_documents/{documentId}/pages."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -217,6 +226,127 @@
         "detectedSectionCount",
         "verificationStatus",
         "uploadedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LegalDocumentPage": {
+      "title": "LegalDocumentPage",
+      "description": "Individual extracted page text and verification metadata stored under /legal_documents/{documentId}/pages/{pageId} to avoid Firestore 400,000-character and 1 MiB document limits.",
+      "type": "object",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pageNumber": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "extractionMethod": {
+          "type": "string",
+          "enum": ["Native PDF Text", "OCR", "Manual Correction"]
+        },
+        "ocrConfidence": {
+          "type": "number"
+        },
+        "rawOcrConfidence": {
+          "type": "number"
+        },
+        "ocrMode": {
+          "type": "string",
+          "enum": ["ben_first", "ben_eng", "table_aware"]
+        },
+        "dpi": {
+          "type": "number"
+        },
+        "hadCorruptedNativeText": {
+          "type": "boolean"
+        },
+        "uncertain": {
+          "type": "boolean"
+        },
+        "suspiciousFlagCount": {
+          "type": "number"
+        },
+        "uncertainReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "completenessWarning": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "textCoverageRatio": {
+          "type": "number"
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": [
+            "Uploaded",
+            "Text Extracted",
+            "Pending Verification",
+            "Verified",
+            "Published"
+          ]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "originalOcrText": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "editedText": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "visualVerificationState": {
+          "type": "string",
+          "enum": [
+            "directly_compared",
+            "persisted_metadata_only",
+            "not_visually_reviewed"
+          ]
+        },
+        "reviewNotes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "isMandatoryReview": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "documentId",
+        "pageNumber",
+        "text",
+        "extractionMethod",
+        "verificationStatus",
+        "createdBy",
         "createdAt",
         "updatedAt"
       ]
@@ -366,7 +496,7 @@
     },
     "LegalChunk": {
       "title": "LegalChunk",
-      "description": "Chunked legal text unit indexed for RAG retrieval.",
+      "description": "Chunked legal text unit indexed for RAG retrieval with verification gating.",
       "type": "object",
       "properties": {
         "sectionId": {
@@ -377,12 +507,12 @@
         },
         "chapterNumber": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 64
         },
         "sectionNumber": {
           "type": "string",
-          "minLength": 2,
+          "minLength": 1,
           "maxLength": 64
         },
         "language": {
@@ -391,8 +521,19 @@
         },
         "content": {
           "type": "string",
-          "minLength": 10,
+          "minLength": 5,
           "maxLength": 4000
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": [
+            "Uploaded",
+            "Text Extracted",
+            "Pending Verification",
+            "Verified",
+            "Published",
+            "Rejected"
+          ]
         },
         "embeddingStatus": {
           "type": "string",
@@ -421,6 +562,7 @@
         "sectionNumber",
         "language",
         "content",
+        "verificationStatus",
         "embeddingStatus",
         "isDemo",
         "createdBy",
@@ -537,7 +679,11 @@
     },
     "/legal_documents/{documentId}": {
       "schema": { "$ref": "#/entities/LegalDocument" },
-      "description": "Uploaded PDF legal source documents and extracted text managed exclusively by admins."
+      "description": "Uploaded PDF legal source documents and extracted text metadata managed exclusively by admins."
+    },
+    "/legal_documents/{documentId}/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/LegalDocumentPage" },
+      "description": "Page-level extracted text and verification state for long legal PDF documents, stored per page to avoid single-document character and 1 MiB limits."
     },
     "/labour_sections/{sectionId}": {
       "schema": { "$ref": "#/entities/LabourSection" },

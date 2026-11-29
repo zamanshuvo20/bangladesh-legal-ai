@@ -22,9 +22,9 @@ import {
   validatePdfUploadMeta,
 } from './src/utils/legalDocumentParser.ts';
 import {
-  rankLegalContextItems,
-  type RagCandidateItem,
-} from './src/utils/legalRag.ts';
+  retrieveVerifiedLegalContextFromFirestore,
+  type LegalRetrievalResult,
+} from './src/utils/firestoreRagRetrieval.ts';
 import type { ExtractedPdfPage } from './src/types/legal.ts';
 
 dotenv.config();
@@ -104,166 +104,67 @@ async function resolveVerifiedRoleFromFirestore(
   return 'user';
 }
 
-interface FirestoreRestDoc {
-  name?: string;
-  fields?: Record<
-    string,
-    {
-      stringValue?: string;
-      booleanValue?: boolean;
-      integerValue?: string;
-      arrayValue?: { values?: Array<{ stringValue?: string }> };
-    }
-  >;
-}
-
 async function fetchRelevantLegalContext(
   idToken: string,
   question: string
-): Promise<{
-  contextText: string;
-  fromFirestore: boolean;
-  isUrgentSafetyQuery: boolean;
-  detectedInputScript: 'en' | 'bn' | 'banglish';
-}> {
-  const candidates: RagCandidateItem[] = [];
+): Promise<LegalRetrievalResult> {
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
   )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
 
-  try {
-    const [sectionsResp, chunksResp] = await Promise.all([
-      fetch(`${baseUrl}/labour_sections?pageSize=120`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      }),
-      fetch(`${baseUrl}/legal_chunks?pageSize=120`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      }),
-    ]);
-
-    if (sectionsResp.ok) {
-      const data = (await sectionsResp.json()) as {
-        documents?: FirestoreRestDoc[];
-      };
-      for (const docItem of data.documents ?? []) {
-        const f = docItem.fields;
-        if (!f) continue;
-        const isDemo = Boolean(f.isDemo?.booleanValue);
-        const verStatus = f.verificationStatus?.stringValue ?? '';
-        const status = f.status?.stringValue ?? '';
-        // Prioritize authentic Published / Verified statutory sections; skip drafts
-        if (
-          isDemo ||
-          (verStatus !== 'Published' &&
-            verStatus !== 'Verified' &&
-            status !== 'published' &&
-            status !== 'verified')
-        ) {
-          continue;
-        }
-        const keywords =
-          f.keywords?.arrayValue?.values
-            ?.map((v) => v.stringValue ?? '')
-            .filter(Boolean) ?? [];
-        candidates.push({
-          id: docItem.name ?? '',
-          sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
-          chapterLabel: `${f.chapterNumber?.stringValue ?? ''} ${
-            f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ''
-          }`.trim(),
-          title:
-            f.sectionTitle?.stringValue ??
-            f.titleEn?.stringValue ??
-            f.titleBn?.stringValue ??
-            '',
-          textEn: f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? '',
-          textBn: f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? '',
-          keywords,
-          sourceType: 'verified_statute',
-          sourcePage: f.sourcePage?.integerValue
-            ? Number(f.sourcePage.integerValue)
-            : undefined,
-        });
-      }
-    }
-
-    if (chunksResp.ok) {
-      const data = (await chunksResp.json()) as {
-        documents?: FirestoreRestDoc[];
-      };
-      for (const docItem of data.documents ?? []) {
-        const f = docItem.fields;
-        if (!f) continue;
-        const isDemo = Boolean(f.isDemo?.booleanValue);
-        if (isDemo) continue;
-        const content = f.content?.stringValue ?? '';
-        if (!content.trim()) continue;
-        const lang = f.language?.stringValue === 'bn' ? 'bn' : 'en';
-        candidates.push({
-          id: docItem.name ?? '',
-          sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
-          chapterLabel: f.chapterNumber?.stringValue ?? '',
-          title: '',
-          textEn: lang === 'en' ? content : '',
-          textBn: lang === 'bn' ? content : '',
-          keywords: [],
-          sourceType: 'verified_statute',
-        });
-      }
-    }
-  } catch (err) {
-    console.warn('Firestore RAG retrieval notice:', err);
-  }
-
-  const demoCandidates: RagCandidateItem[] = DEMO_CHAPTERS.flatMap((chapter) =>
-    chapter.sections.map((sec) => ({
-      id: sec.id,
-      sectionNumber: sec.sectionNumber,
-      chapterLabel: `${chapter.chapterNumber}: ${chapter.titleEn}`,
-      title: `${sec.titleEn} / ${sec.titleBn}`,
-      textEn: sec.bodyEn,
-      textBn: sec.bodyBn,
-      keywords: sec.keywords,
-      sourceType: 'demonstration_excerpt' as const,
-    }))
-  );
-
-  const pool = candidates.length > 0 ? candidates : demoCandidates;
-  const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
+  return retrieveVerifiedLegalContextFromFirestore({
+    baseUrl,
+    idToken,
     question,
-    pool,
-    8
-  );
+  });
+}
 
-  const contextText = ranked
-    .map((item) => {
-      const tag =
-        item.sourceType === 'verified_statute'
-          ? '[SOURCE TYPE: verified_statute — Official / Admin-Verified Statutory Text]'
-          : '[SOURCE TYPE: demonstration_excerpt — Demonstration Reference Only]';
-      const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : '';
-      return [
-        `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
-        tag,
-        item.title ? `Title: ${item.title}` : '',
-        item.textEn ? `English Text: ${item.textEn}` : '',
-        item.textBn ? `Bangla Text: ${item.textBn}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    })
-    .join('\n\n---\n\n');
-
-  return {
-    contextText,
-    fromFirestore: hasVerifiedStatutes,
-    isUrgentSafetyQuery: expanded.isUrgentSafetyQuery,
-    detectedInputScript: expanded.detectedInputScript,
-  };
+function isTrustedOrigin(origin: string): boolean {
+  if (!origin) return false;
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl && origin === appUrl) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com')
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function createServer() {
   const app = express();
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && isTrustedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '1mb' }));
 
   const upload = multer({
@@ -369,6 +270,9 @@ async function createServer() {
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       firebaseProjectId: firebaseConfig.projectId,
       firebaseAuthVerified: true,
+      runtime: process.version,
+      pdfExtractorReady: true,
+      maxPdfBytes: MAX_LEGAL_PDF_BYTES,
     });
   });
 
@@ -648,7 +552,15 @@ async function createServer() {
         fromFirestore,
         isUrgentSafetyQuery,
         detectedInputScript,
+        retrievalErrors,
       } = await fetchRelevantLegalContext(idToken, safeQuestion);
+
+      if (retrievalErrors.length > 0) {
+        console.error(
+          '[Assistant RAG] Published statute retrieval encountered errors:',
+          retrievalErrors.join('; ')
+        );
+      }
 
       const recentHistory = Array.isArray(history)
         ? history
@@ -854,6 +766,11 @@ ${contextText}`;
         ).slice(0, 3),
       };
 
+      const retrievalErrorNote =
+        retrievalErrors.length > 0 && !fromFirestore
+          ? ` Verified Firestore retrieval notice: ${retrievalErrors[0]}.`
+          : '';
+
       const stage2Analyze = {
         plainExplanation:
           parsed.stage2Analyze?.plainExplanation?.trim() ||
@@ -865,10 +782,11 @@ ${contextText}`;
             : ('demonstration_excerpt' as const),
         })),
         uncertaintyAndGaps:
-          parsed.stage2Analyze?.uncertaintyAndGaps?.trim() ||
-          (fromFirestore
-            ? 'Verify facts and documents against your employment contract and official records.'
-            : 'Grounded on demonstration excerpts pending publication of official Bangladesh Gazette sections.'),
+          (parsed.stage2Analyze?.uncertaintyAndGaps?.trim() ||
+            (fromFirestore
+              ? 'Verify facts and documents against your employment contract and official records.'
+              : 'Grounded on demonstration excerpts pending publication of official Bangladesh Gazette sections.')) +
+          retrievalErrorNote,
       };
 
       const stage3Act = {
@@ -913,6 +831,46 @@ ${contextText}`;
     }
   });
 
+  // Guarantee JSON 404 for unknown /api/* routes instead of falling through to SPA HTML
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
+  // Global JSON error handler for /api/* and upload/body-parser errors (prevents HTML 500 responses)
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const status =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? ((err as { status: number }).status)
+          : typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+          ? ((err as { statusCode: number }).statusCode)
+          : 500;
+      const message =
+        err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+          ? 'PDF file exceeds the 15 MB maximum upload limit.'
+          : err instanceof Error && err.message
+          ? err.message
+          : 'Unexpected server error.';
+
+      if (req.path.startsWith('/api')) {
+        res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+        return;
+      }
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
+  );
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -928,9 +886,11 @@ ${contextText}`;
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Bangladesh Legal AI server running on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout = 300_000;
+  httpServer.headersTimeout = 65_000;
 }
 
 createServer();

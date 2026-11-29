@@ -174,6 +174,36 @@ export interface DetectedLegalSection {
   contentBangla: string;
   contentEnglish: string;
   sourcePage: number;
+  subsections?: Array<{ marker: string; text: string }>;
+}
+
+export interface LegalDocumentPageRecord {
+  id: string;
+  documentId: string;
+  pageNumber: number;
+  text: string;
+  extractionMethod: PageExtractionMethod;
+  ocrConfidence?: number;
+  rawOcrConfidence?: number;
+  ocrMode?: OcrProcessingMode;
+  dpi?: number;
+  hadCorruptedNativeText?: boolean;
+  uncertain?: boolean;
+  suspiciousFlagCount?: number;
+  uncertainReason?: string;
+  completenessWarning?: string;
+  textCoverageRatio?: number;
+  verificationStatus: LegalVerificationStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  originalOcrText?: string;
+  editedText?: string;
+  visualVerificationState?: VisualVerificationState;
+  reviewNotes?: string;
+  isMandatoryReview?: boolean;
+  createdBy: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface LegalDocumentRecord {
@@ -183,6 +213,8 @@ export interface LegalDocumentRecord {
   fileSizeBytes: number;
   mimeType: 'application/pdf';
   storageMode?: 'firestore_only';
+  pageStorageMode?: 'inline_preview' | 'subcollection_pages';
+  persistedPageCount?: number;
   fileSha256?: string;
   storagePath?: string;
   downloadUrl?: string;
@@ -240,6 +272,7 @@ export interface LegalChunkItem {
   sectionNumber: string;
   language: Language;
   content: string;
+  verificationStatus?: LegalVerificationStatus;
   embeddingStatus: 'pending_vector_index' | 'indexed';
   isDemo: boolean;
   createdAt?: string;

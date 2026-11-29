@@ -5,14 +5,22 @@ import {
   analyzePageEncodingQuality,
   buildFullTextFromPages,
   buildPageExtractionSummaries,
+  buildSamplePagesDiagnosticReport,
+  detectExtractedTextTruncation,
+  extractSubsectionsFromSectionText,
+  FIRESTORE_EXTRACTED_TEXT_CHAR_LIMIT,
+  FIRESTORE_PARENT_PREVIEW_CHAR_LIMIT,
+  FIRESTORE_PARENT_PREVIEW_UTF8_BYTE_LIMIT,
   hasCorruptedBanglaEncoding,
   hasUncertainOcrResults,
   isUncertainOcrPage,
   MAX_LEGAL_PDF_BYTES,
   mergeOcrResultsIntoPages,
+  mergePersistedSubcollectionPages,
   parseExtractedLegalPages,
   sanitizeStorageFileName,
   splitTextIntoPages,
+  truncateTextSafelyForFirestoreParent,
   validateLegalSectionSaveInput,
   validatePdfUploadMeta,
 } from './legalDocumentParser';
@@ -275,3 +283,210 @@ test('validateLegalSectionSaveInput rejects empty legal text and invalid page nu
     true
   );
 });
+
+test('parseExtractedLegalPages detects Bangla chapters 1 through 21 (including Chapters 13-21 ordinals and numeric forms)', () => {
+  const chapters = [
+    'প্রথম অধ্যায়',
+    'দ্বিতীয় অধ্যায়',
+    'তৃতীয় অধ্যায়',
+    'চতুর্থ অধ্যায়',
+    'পঞ্চম অধ্যায়',
+    'ষষ্ঠ অধ্যায়',
+    'সপ্তম অধ্যায়',
+    'অষ্টম অধ্যায়',
+    'নবম অধ্যায়',
+    'দশম অধ্যায়',
+    'একাদশ অধ্যায়',
+    'দ্বাদশ অধ্যায়',
+    'ত্রয়োদশ অধ্যায়',
+    'চতুর্দশ অধ্যায়',
+    'পঞ্চদশ অধ্যায়',
+    'ষোড়শ অধ্যায়',
+    'সপ্তদশ অধ্যায়',
+    'অষ্টাদশ অধ্যায়',
+    'ঊনবিংশ অধ্যায়',
+    'বিংশ অধ্যায়',
+    'একবিংশ অধ্যায়',
+  ];
+
+  const text = chapters
+    .map(
+      (ch, idx) =>
+        `${ch}\nঅধ্যায়ের শিরোনাম ${idx + 1}\nধারা ${idx + 1}। পরীক্ষামূলক ধারা শিরোনাম।\nএই ধারার অধীন শ্রমিকের প্রাপ্য অধিকার প্রযোজ্য হইবে।`
+    )
+    .join('\n\n');
+
+  const parsed = parseExtractedLegalPages([{ pageNumber: 1, text }]);
+  assert.equal(parsed.sections.length, 21);
+  assert.equal(parsed.sections[0].chapterNumber, 'প্রথম অধ্যায়');
+  assert.equal(parsed.sections[12].chapterNumber, 'ত্রয়োদশ অধ্যায়');
+  assert.equal(parsed.sections[20].chapterNumber, 'একবিংশ অধ্যায়');
+
+  // Also test numeric ordinal form e.g. ১৩শ অধ্যায়
+  const numericParsed = parseExtractedLegalPages([
+    {
+      pageNumber: 90,
+      text: '১৩শ অধ্যায়\nট্রেড ইউনিয়ন ও শিল্প সম্পর্ক\n১৭৬। ট্রেড ইউনিয়ন সংক্রান্ত অধিকার।—(১) প্রত্যেক শ্রমিকের সংঘ গঠনের অধিকার থাকিবে।',
+    },
+  ]);
+  assert.equal(numericParsed.sections.length, 1);
+  assert.equal(numericParsed.sections[0].chapterNumber, '১৩শ অধ্যায়');
+  assert.equal(numericParsed.sections[0].sectionNumber, 'ধারা ১৭৬');
+});
+
+test('parseExtractedLegalPages detects Gazette inline sections, OCR dari variations (space/dot/pipe), subsections, and ignores year false-positives', () => {
+  const ocrPageText = [
+    'প্রথম অধ্যায়',
+    'প্রারম্ভিক',
+    '১। সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।—(১) এই আইন বাংলাদেশ শ্রম আইন, ২০০৬ নামে অভিহিত হইবে।',
+    '(২) ইহা সমগ্র বাংলাদেশে প্রযোজ্য হইবে।',
+    '(ক) কারখানা ও প্রতিষ্ঠানে কার্যকর হইবে।',
+    '২ক। কতিপয় সংজ্ঞা . শ্রমিক ও মালিক সংক্রান্ত বিধান।',
+    'কোনো ব্যক্তি মজুরির বিনিময়ে নিয়োজিত হইলে শ্রমিক গণ্য হইবেন।',
+    '২০০৬। সালে প্রণীত এই বিধান কার্যকর থাকিবে।',
+    '১৭ । অতিরিক্ত কর্মঘণ্টা ও ভাতা',
+    'কোনো শ্রমিক নির্ধারিত সময়ের অধিক কাজ করিবেন না।',
+    '১৮. সাপ্তাহিক ছুটি সংক্রান্ত বিধান',
+    'প্রতিটি কারখানায় শ্রমিকের সাপ্তাহিক ছুটি নিশ্চিত করিতে হইবে।',
+    '১৯| ক্ষতিপূরণ ও নিরাপত্তা',
+    'দুর্ঘটনাজনিত কারণে শ্রমিক ক্ষতিপূরণ প্রাপ্য হইবেন।',
+  ].join('\n');
+
+  const parsed = parseExtractedLegalPages([{ pageNumber: 3, text: ocrPageText }]);
+  assert.equal(parsed.sections.length, 5);
+  assert.equal(parsed.sections[0].sectionNumber, 'ধারা ১');
+  assert.equal(parsed.sections[0].sectionTitle, 'সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।');
+  assert.match(parsed.sections[0].contentBangla, /\(১\) এই আইন/);
+  assert.equal(parsed.sections[0].subsections?.length, 3);
+  assert.equal(parsed.sections[0].subsections?.[0].marker, '(১)');
+  assert.equal(parsed.sections[0].subsections?.[2].marker, '(ক)');
+
+  // Year '২০০৬।' must NOT become ধারা ২০০৬
+  assert.equal(
+    parsed.sections.some((s) => s.sectionNumber === 'ধারা ২০০৬'),
+    false
+  );
+  assert.equal(parsed.sections[1].sectionNumber, 'ধারা ২ক');
+  assert.equal(parsed.sections[2].sectionNumber, 'ধারা ১৭');
+  assert.equal(parsed.sections[3].sectionNumber, 'ধারা ১৮');
+  assert.equal(parsed.sections[4].sectionNumber, 'ধারা ১৯');
+
+  const standaloneSubsecs = extractSubsectionsFromSectionText(
+    '(১) প্রথম উপধারা।\n(২) দ্বিতীয় উপধারা।'
+  );
+  assert.equal(standaloneSubsecs.length, 2);
+});
+
+test('detectExtractedTextTruncation and splitTextIntoPages preserve trailing pages when Firestore 400k limit truncates text', () => {
+  const summaries = Array.from({ length: 172 }, (_, i) => ({
+    pageNumber: i + 1,
+    extractionMethod: (i === 0 ? 'Native PDF Text' : 'OCR') as 'Native PDF Text' | 'OCR',
+    ocrConfidence: i === 0 ? undefined : 85,
+    rawOcrConfidence: i === 0 ? undefined : 87,
+    uncertain: false,
+  }));
+
+  // Simulate extractedText capped before pages 150-172 and reaching 400,000 chars
+  const partialPagesText = Array.from({ length: 149 }, (_, i) =>
+    `--- Page ${i + 1} ---\nধারা ${i + 1}। বাংলাদেশ শ্রম আইন পাঠ্য।`
+  )
+    .join('\n\n')
+    .padEnd(FIRESTORE_EXTRACTED_TEXT_CHAR_LIMIT, ' ');
+
+  const report = detectExtractedTextTruncation({
+    fullText: partialPagesText,
+    expectedPageCount: 172,
+    pageExtractions: summaries,
+  });
+
+  assert.equal(report.isTruncated, true);
+  assert.equal(report.missingPageNumbers.length, 23);
+  assert.equal(report.missingPageNumbers[0], 150);
+  assert.equal(report.missingPageNumbers[22], 172);
+  assert.ok(report.warningMessage?.includes('400,000'));
+
+  // Rehydration must preserve all 172 page slots instead of silently dropping pages 150-172
+  const rehydrated = splitTextIntoPages(partialPagesText, summaries);
+  assert.equal(rehydrated.length, 172);
+  assert.equal(rehydrated[171].pageNumber, 172);
+  assert.equal(rehydrated[171].extractionMethod, 'OCR');
+});
+
+test('buildSamplePagesDiagnosticReport audits beginning, first OCR, middle, and end pages read-only', () => {
+  const pages = Array.from({ length: 172 }, (_, i) => ({
+    pageNumber: i + 1,
+    extractionMethod: (i === 0 ? 'Native PDF Text' : 'OCR') as 'Native PDF Text' | 'OCR',
+    rawOcrConfidence: i === 0 ? undefined : 87,
+    ocrConfidence: i === 0 ? undefined : 22,
+    textCoverageRatio: 1.0,
+    uncertain: i !== 0,
+    text:
+      i === 0
+        ? 'Bangladesh Labour Act, 2006 — Cover Page'
+        : `অষ্টম অধ্যায়\nধারা ${i + 10}। শ্রমিকের নিরাপত্তা বিধান।\n(১) কারখানায় নিরাপত্তা ব্যবস্থা থাকিবে।`,
+  }));
+
+  const diag = buildSamplePagesDiagnosticReport(pages, 'Bangladesh Labour Act, 2006');
+  assert.equal(diag.totalPages, 172);
+  assert.deepEqual(
+    diag.samples.map((s) => s.position),
+    ['beginning', 'first_ocr', 'middle', 'end']
+  );
+  assert.equal(diag.samples[0].pageNumber, 1);
+  assert.equal(diag.samples[1].pageNumber, 2);
+  assert.equal(diag.samples[2].pageNumber, 87);
+  assert.equal(diag.samples[3].pageNumber, 172);
+  assert.equal(diag.samples[1].recalibratedConfidence, 87);
+  assert.equal(diag.samples[1].recalibratedUncertain, false);
+  assert.equal(diag.samples[1].detectedSectionsCount, 1);
+  assert.equal(diag.samples[1].detectedSubsectionsCount, 1);
+});
+
+test('truncateTextSafelyForFirestoreParent bounds multi-byte Bangla text safely under Firestore 1 MiB & 400k char limits', () => {
+  const banglaPage = (n: number) =>
+    `--- Page ${n} ---\n` + 'বাংলাদেশ শ্রম আইন ২০০৬ ধারা ও বিধান। '.repeat(80);
+  const full172 = Array.from({ length: 172 }, (_, idx) => banglaPage(idx + 1)).join('\n\n');
+
+  const truncated = truncateTextSafelyForFirestoreParent(full172);
+  assert.equal(truncated.wasTruncated, true);
+  assert.ok(truncated.previewText.length <= FIRESTORE_PARENT_PREVIEW_CHAR_LIMIT);
+  assert.ok(truncated.utf8ByteLength <= FIRESTORE_PARENT_PREVIEW_UTF8_BYTE_LIMIT);
+  assert.ok(truncated.previewText.startsWith('--- Page 1 ---'));
+});
+
+test('mergePersistedSubcollectionPages and detectExtractedTextTruncation resolve 172-page persistence without overwriting existing pages', () => {
+  const parentBase = Array.from({ length: 172 }, (_, idx) => ({
+    pageNumber: idx + 1,
+    text: idx < 93 ? `Existing page ${idx + 1} text` : '',
+    extractionMethod: 'OCR' as const,
+    originalOcrText: idx < 93 ? `Existing page ${idx + 1} text` : undefined,
+  }));
+
+  const subcollectionBackfill = Array.from({ length: 79 }, (_, idx) => ({
+    pageNumber: 94 + idx,
+    text: `Backfilled page ${94 + idx} Bangla text`,
+    extractionMethod: 'OCR' as const,
+  }));
+
+  const merged = mergePersistedSubcollectionPages(parentBase, subcollectionBackfill);
+  assert.equal(merged.length, 172);
+  assert.equal(merged[0].text, 'Existing page 1 text');
+  assert.equal(merged[92].text, 'Existing page 93 text');
+  assert.equal(merged[93].text, 'Backfilled page 94 Bangla text');
+  assert.equal(merged[171].text, 'Backfilled page 172 Bangla text');
+
+  const report = detectExtractedTextTruncation({
+    fullText: '--- Page 1 ---\nShort parent preview',
+    expectedPageCount: 172,
+    pages: merged,
+    pageStorageMode: 'subcollection_pages',
+    persistedPageCount: 172,
+  });
+
+  assert.equal(report.hasSubcollectionPages, true);
+  assert.equal(report.isTruncated, false);
+  assert.equal(report.missingPageNumbers.length, 0);
+  assert.equal(report.parsedPageCount, 172);
+});
+
+

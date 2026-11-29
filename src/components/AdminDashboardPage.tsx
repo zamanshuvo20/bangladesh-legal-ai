@@ -11,6 +11,7 @@ import { useState } from 'react';
 import type {
   ActChapter,
   ActSection,
+  ExtractedPdfPage,
   FaqItem,
   LegalChunkItem,
   LegalDocumentRecord,
@@ -52,6 +53,7 @@ interface AdminDashboardPageProps {
     sourceLanguage: 'en' | 'bn' | 'bilingual';
     detectedSectionCount: number;
     pageExtractions?: PageExtractionSummary[];
+    pages?: ExtractedPdfPage[];
     auditTrail?: PageReviewAuditEntry[];
     verificationStatus: LegalVerificationStatus;
   }) => Promise<string>;
@@ -64,11 +66,24 @@ interface AdminDashboardPageProps {
       sourceLanguage?: 'en' | 'bn' | 'bilingual';
       detectedSectionCount?: number;
       pageExtractions?: PageExtractionSummary[];
+      pages?: ExtractedPdfPage[];
       auditTrail?: PageReviewAuditEntry[];
       verificationStatus?: LegalVerificationStatus;
     }
   ) => Promise<void>;
   onDeleteDocumentRecord: (documentId: string) => Promise<void>;
+  onFetchDocumentPages?: (
+    documentId: string
+  ) => Promise<{ pages: ExtractedPdfPage[]; chunkCount: number }>;
+  onBackfillMissingPages?: (
+    documentId: string,
+    missingPages: ExtractedPdfPage[]
+  ) => Promise<{
+    createdCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    totalPersistedPages: number;
+  }>;
   onSaveExtractedSections: (
     sections: LegalSectionSaveInput[]
   ) => Promise<string[]>;
@@ -109,6 +124,8 @@ export function AdminDashboardPage({
   onCreateDocumentRecord,
   onUpdateDocumentRecord,
   onDeleteDocumentRecord,
+  onFetchDocumentPages,
+  onBackfillMissingPages,
   onSaveExtractedSections,
   onUpdateLabourSection,
   onSetSectionVerificationStatus,
@@ -659,6 +676,8 @@ export function AdminDashboardPage({
           onCreateDocumentRecord={onCreateDocumentRecord}
           onUpdateDocumentRecord={onUpdateDocumentRecord}
           onDeleteDocumentRecord={onDeleteDocumentRecord}
+          onFetchDocumentPages={onFetchDocumentPages}
+          onBackfillMissingPages={onBackfillMissingPages}
           onSaveExtractedSections={onSaveExtractedSections}
           onUpdateLabourSection={onUpdateLabourSection}
           onSetSectionVerificationStatus={onSetSectionVerificationStatus}

@@ -8,6 +8,7 @@
 4. **Authorized Legal Research (`/ai_responses`, `/legal_chunks`)**: Only verified Admins or active `legal_professional` users can read/create AI research records, and `authorId` must equal `request.auth.uid`.
 5. **Relational & Terminal State Integrity (`/validation_feedback`, `/ai_responses`)**: A `validation_feedback` document requires `exists()` on the referenced `ai_responses/{responseId}` document, `reviewerId == request.auth.uid`, and server timestamps (`request.time`).
 6. **Temporal Integrity & Strict Allowlists**: Every document creation requires `createdAt == request.time`, every update requires `updatedAt == request.time`, and every write enforces `keys().hasAll(...) && keys().hasOnly(...)` or `affectedKeys().hasOnly(...)`.
+7. **Page-Level Document Storage (`/legal_documents/{documentId}/pages/{pageId}`)**: Only verified Admins (`isAdmin()`) may read or write page documents; creates require `existsAfter(/databases/$(database)/documents/legal_documents/$(documentId))`, `incoming().documentId == documentId`, `incoming().createdBy == request.auth.uid`, and strict field bounds (`text.size() <= 50000`, `originalOcrText.size() <= 50000`, `editedText.size() <= 50000`).
 
 ## 2. The "Dirty Dozen" Attack Payloads (Expected: `PERMISSION_DENIED`)
 
@@ -22,4 +23,4 @@
 9. **Draft Labour Section read by public**: Worker reading `/labour_sections/{id}` where `status == "draft"` -> DENIED.
 10. **Worker creating AI response**: Worker creating `/ai_responses/{id}` -> DENIED (`isAuthorizedLawyer()` fails).
 11. **Identity spoofing (`ai_responses`)**: Legal professional creating `/ai_responses/{id}` with `authorId: "another-uid"` -> DENIED.
-12. **Orphaned validation feedback**: Legal professional creating `/validation_feedback/{id}` referencing non-existent `responseId: "missing-id"` -> DENIED (`exists()` fails).
+12. **Orphaned validation feedback / page record**: Legal professional creating `/validation_feedback/{id}` referencing non-existent `responseId`, or user writing `/legal_documents/{docId}/pages/{pageId}` without Admin verification or parent document -> DENIED (`exists()` / `existsAfter()` / `isAdmin()` fails).

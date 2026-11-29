@@ -100,7 +100,7 @@ service cloud.firestore {
           'pageCount', 'extractedText', 'sourceLanguage',
           'detectedSectionCount', 'pageExtractions', 'verificationStatus',
           'uploadedBy', 'verifiedBy', 'createdAt', 'updatedAt',
-          'auditTrail'
+          'auditTrail', 'pageStorageMode', 'persistedPageCount'
         ])
         && isStringBounded(data.actName, 2, 200)
         && isStringBounded(data.fileName, 1, 240)
@@ -112,6 +112,8 @@ service cloud.firestore {
         && (!('fileSha256' in data) || (data.fileSha256 is string && data.fileSha256.size() == 64))
         && (!('storagePath' in data) || isStringBounded(data.storagePath, 5, 500))
         && (!('downloadUrl' in data) || isStringBounded(data.downloadUrl, 1, 2000))
+        && (!('pageStorageMode' in data) || data.pageStorageMode in ['inline_preview', 'subcollection_pages'])
+        && (!('persistedPageCount' in data) || (data.persistedPageCount is number && data.persistedPageCount >= 0 && data.persistedPageCount <= 2000))
         && data.pageCount is number
         && data.pageCount >= 1
         && data.pageCount <= 2000
@@ -154,6 +156,50 @@ service cloud.firestore {
         && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published']
         && isValidId(data.uploadedBy)
         && (!('verifiedBy' in data) || isValidId(data.verifiedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalDocumentPage(data) {
+      return data.keys().hasAll([
+          'documentId', 'pageNumber', 'text', 'extractionMethod',
+          'verificationStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'documentId', 'pageNumber', 'text', 'extractionMethod',
+          'ocrConfidence', 'rawOcrConfidence', 'ocrMode', 'dpi',
+          'hadCorruptedNativeText', 'uncertain', 'suspiciousFlagCount',
+          'uncertainReason', 'completenessWarning', 'textCoverageRatio',
+          'verificationStatus', 'reviewedBy', 'reviewedAt',
+          'originalOcrText', 'editedText', 'visualVerificationState',
+          'reviewNotes', 'isMandatoryReview', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.documentId)
+        && data.pageNumber is number
+        && data.pageNumber >= 1
+        && data.pageNumber <= 2000
+        && data.text is string
+        && data.text.size() <= 50000
+        && data.extractionMethod in ['Native PDF Text', 'OCR', 'Manual Correction']
+        && (!('ocrConfidence' in data) || (data.ocrConfidence is number && data.ocrConfidence >= 0 && data.ocrConfidence <= 100))
+        && (!('rawOcrConfidence' in data) || (data.rawOcrConfidence is number && data.rawOcrConfidence >= 0 && data.rawOcrConfidence <= 100))
+        && (!('ocrMode' in data) || data.ocrMode in ['ben_first', 'ben_eng', 'table_aware'])
+        && (!('dpi' in data) || (data.dpi is number && data.dpi >= 72 && data.dpi <= 600))
+        && (!('hadCorruptedNativeText' in data) || data.hadCorruptedNativeText is bool)
+        && (!('uncertain' in data) || data.uncertain is bool)
+        && (!('suspiciousFlagCount' in data) || (data.suspiciousFlagCount is number && data.suspiciousFlagCount >= 0 && data.suspiciousFlagCount <= 50))
+        && (!('uncertainReason' in data) || isStringBounded(data.uncertainReason, 0, 300))
+        && (!('completenessWarning' in data) || isStringBounded(data.completenessWarning, 0, 500))
+        && (!('textCoverageRatio' in data) || data.textCoverageRatio is number)
+        && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published']
+        && (!('reviewedBy' in data) || isStringBounded(data.reviewedBy, 0, 128))
+        && (!('reviewedAt' in data) || isStringBounded(data.reviewedAt, 0, 60))
+        && (!('originalOcrText' in data) || (data.originalOcrText is string && data.originalOcrText.size() <= 50000))
+        && (!('editedText' in data) || (data.editedText is string && data.editedText.size() <= 50000))
+        && (!('visualVerificationState' in data) || data.visualVerificationState in ['directly_compared', 'persisted_metadata_only', 'not_visually_reviewed'])
+        && (!('reviewNotes' in data) || isStringBounded(data.reviewNotes, 0, 2000))
+        && (!('isMandatoryReview' in data) || data.isMandatoryReview is bool)
+        && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -206,15 +252,17 @@ service cloud.firestore {
     }
 
     function isValidLegalChunk(data) {
-      return data.keys().hasAll(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'verificationStatus', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'verificationStatus', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.sectionId)
         && isStringBounded(data.chapterNumber, 1, 64)
         && isStringBounded(data.sectionNumber, 1, 64)
         && data.language in ['en', 'bn']
         && isStringBounded(data.content, 5, 4000)
+        && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published', 'Rejected']
         && data.embeddingStatus in ['pending_vector_index', 'indexed']
         && data.isDemo is bool
+        && (data.verificationStatus != 'Published' || data.isDemo == false)
         && isStringBounded(data.createdBy, 1, 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -312,6 +360,33 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isSignedIn() && isValidId(documentId) && isAdmin();
+
+      // 3b. Page-level extracted text & verification subcollection (solves 400k char & 1 MiB document limits)
+      match /pages/{pageId} {
+        allow get: if isSignedIn() && isValidId(documentId) && isValidId(pageId) && isAdmin();
+        allow list: if isSignedIn() && isValidId(documentId) && isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(pageId)
+          && isValidLegalDocumentPage(incoming())
+          && incoming().documentId == documentId
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow update: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(pageId)
+          && isValidLegalDocumentPage(incoming())
+          && incoming().documentId == existing().documentId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && exists(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow delete: if isSignedIn() && isValidId(documentId) && isValidId(pageId) && isAdmin();
+      }
     }
 
     // 4. labour_sections collection (Public read ONLY when Published or legacy verified/demonstration, Admin write)
@@ -329,6 +404,7 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(sectionId)
         && isValidLabourSection(incoming())
+        && (!('verificationStatus' in incoming()) || incoming().verificationStatus != 'Published' || incoming().isDemo == false)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -336,6 +412,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(sectionId)
         && isValidLabourSection(incoming())
+        && (!('verificationStatus' in incoming()) || incoming().verificationStatus != 'Published' || incoming().isDemo == false)
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -343,13 +420,31 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(sectionId) && isAdmin();
     }
 
-    // 5. legal_chunks collection (All authenticated users read for RAG, Admin write)
+    // 5. legal_chunks collection (Authenticated users read ONLY Published non-demo chunks verified against parent section; Admin full review/write)
     match /legal_chunks/{chunkId} {
-      allow get: if isSignedIn() && isValidId(chunkId);
-      allow list: if isSignedIn();
+      allow get: if isSignedIn() && isValidId(chunkId) && (
+        (
+          existing().verificationStatus == 'Published' &&
+          existing().isDemo == false &&
+          get(/databases/$(database)/documents/labour_sections/$(existing().sectionId)).data.verificationStatus == 'Published' &&
+          get(/databases/$(database)/documents/labour_sections/$(existing().sectionId)).data.isDemo == false
+        ) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().verificationStatus == 'Published' ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(chunkId)
         && isValidLegalChunk(incoming())
+        && existsAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId))
+        && (
+          incoming().verificationStatus != 'Published' || (
+            incoming().isDemo == false &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.verificationStatus == 'Published' &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.isDemo == false
+          )
+        )
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -357,6 +452,14 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(chunkId)
         && isValidLegalChunk(incoming())
+        && existsAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId))
+        && (
+          incoming().verificationStatus != 'Published' || (
+            incoming().isDemo == false &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.verificationStatus == 'Published' &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.isDemo == false
+          )
+        )
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time

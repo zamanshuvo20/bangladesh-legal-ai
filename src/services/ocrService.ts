@@ -901,7 +901,8 @@ export async function runFreeTesseractOcrOnPdfPages(
         preprocessed.binaryGray,
         preprocessed.width,
         preprocessed.height,
-        recognizedText
+        recognizedText,
+        { dpi: effectiveDpi }
       );
 
       if (initialCoverage.hasCoverageGap) {
@@ -916,17 +917,42 @@ export async function runFreeTesseractOcrOnPdfPages(
           blocks: true,
         });
         const fullBlockExtracted = extractParagraphTextAndWords(fullBlockRec?.data);
-        if (fullBlockExtracted.text.trim().length > recognizedText.length) {
+        if (fullBlockExtracted.text.trim().length > recognizedText.trim().length * 1.05) {
           recognizedText = fullBlockExtracted.text;
-          wordSamples.push(...fullBlockExtracted.words);
+          wordSamples = fullBlockExtracted.words;
+          const blockConf = Number.isFinite(fullBlockRec?.data?.confidence)
+            ? Math.max(0, Math.min(100, Math.round(fullBlockRec.data.confidence)))
+            : rawConfidence;
+          if (blockConf > rawConfidence) {
+            rawConfidence = blockConf;
+          }
         }
 
-        // 3x3 grid zone pass targeting bottom/right edge ink drop-offs
-        const cellW = Math.round(preprocessed.width / 3);
-        const cellH = Math.round(preprocessed.height / 3);
-        const retrySnippets: string[] = [];
-        for (let r = 0; r < 3; r++) {
-          for (let c = 0; c < 3; c++) {
+        const postBlockCoverage = analyzePageTextCoverage(
+          preprocessed.binaryGray,
+          preprocessed.width,
+          preprocessed.height,
+          recognizedText,
+          { dpi: effectiveDpi }
+        );
+
+        // Run targeted 3x3 SPARSE_TEXT recovery ONLY on remaining genuinely deficient zones
+        if (postBlockCoverage.hasCoverageGap) {
+          const cellW = Math.round(preprocessed.width / 3);
+          const cellH = Math.round(preprocessed.height / 3);
+          const targetZoneIndices =
+            postBlockCoverage.missingZoneIndices.length > 0
+              ? postBlockCoverage.missingZoneIndices
+              : [6, 7, 8, 2, 5];
+          const normalizedFullLower = recognizedText
+            .normalize('NFC')
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+          const retrySnippets: string[] = [];
+
+          for (const zIdx of targetZoneIndices) {
+            const r = Math.floor(zIdx / 3);
+            const c = zIdx % 3;
             const x0 = c * cellW;
             const y0 = r * cellH;
             const x1 = Math.min(preprocessed.width - 1, (c + 1) * cellW);
@@ -942,7 +968,7 @@ export async function runFreeTesseractOcrOnPdfPages(
               16,
               false
             );
-            if (zoneCrop.inkPixelCount >= 80) {
+            if (zoneCrop.inkPixelCount >= Math.round(80 * (effectiveDpi / 150) * (effectiveDpi / 150))) {
               await benWorker.setParameters({
                 tessedit_pageseg_mode: PSM.SPARSE_TEXT,
                 preserve_interword_spaces: '1',
@@ -952,17 +978,24 @@ export async function runFreeTesseractOcrOnPdfPages(
                 text: true,
               });
               const zText = (zRec?.data?.text ?? '').normalize('NFC').trim();
-              if (zText && !recognizedText.includes(zText.slice(0, 12))) {
+              const zWords = zText.replace(/\s+/g, ' ').toLowerCase().split(' ').filter((w) => w.length >= 3);
+              const overlapCount = zWords.filter((w) => normalizedFullLower.includes(w)).length;
+              const overlapRatio = zWords.length > 0 ? overlapCount / zWords.length : 1;
+              if (
+                zText.length >= 12 &&
+                overlapRatio < 0.6 &&
+                !normalizedFullLower.includes(zText.replace(/\s+/g, ' ').slice(0, 24).toLowerCase())
+              ) {
                 retrySnippets.push(zText);
               }
             }
             zoneCrop.canvas.width = 0;
             zoneCrop.canvas.height = 0;
           }
-        }
 
-        if (retrySnippets.length > 0) {
-          recognizedText = [recognizedText, ...retrySnippets].join('\n\n');
+          if (retrySnippets.length > 0) {
+            recognizedText = [recognizedText, ...retrySnippets].join('\n\n');
+          }
         }
       }
 
@@ -970,7 +1003,8 @@ export async function runFreeTesseractOcrOnPdfPages(
         preprocessed.binaryGray,
         preprocessed.width,
         preprocessed.height,
-        recognizedText
+        recognizedText,
+        { dpi: effectiveDpi }
       );
 
       params.onProgress?.({

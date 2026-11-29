@@ -23,7 +23,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { extractLegalPdfOnServer } from '../services/apiClient';
+import {
+  extractLegalPdfOnServer,
+  PdfExtractionTransportError,
+} from '../services/apiClient';
+import {
+  extractLegalPdfInBrowserFallback,
+  extractSpecificPagesFromLocalPdf,
+} from '../services/clientPdfExtractor';
 import {
   DEFAULT_OCR_TARGET_DPI,
   renderPdfPageVisualComparison,
@@ -47,19 +54,28 @@ import {
   analyzePageEncodingQuality,
   buildFullTextFromPages,
   buildPageExtractionSummaries,
+  buildSamplePagesDiagnosticReport,
+  detectExtractedTextTruncation,
   detectTextLanguage,
   hasCorruptedBanglaEncoding,
   hasUncertainOcrResults,
   isUncertainOcrPage,
   mergeOcrResultsIntoPages,
+  mergePersistedSubcollectionPages,
   parseExtractedLegalPages,
   splitTextIntoPages,
   UNCERTAIN_OCR_CONFIDENCE_THRESHOLD,
   validateLegalSectionSaveInput,
   validatePdfUploadMeta,
   type LegalSectionSaveInput,
+  type SamplePagesDiagnosticReport,
+  type TextTruncationReport,
 } from '../utils/legalDocumentParser';
-import { detectSuspiciousOcrIssues } from '../utils/ocrCalibration';
+import {
+  detectSuspiciousOcrIssues,
+  recalibratePagesNonDestructive,
+  type NonDestructiveRecalibrationResult,
+} from '../utils/ocrCalibration';
 
 interface LegalDocumentManagerProps {
   isFirebaseAuthenticated: boolean;
@@ -78,6 +94,7 @@ interface LegalDocumentManagerProps {
     sourceLanguage: 'en' | 'bn' | 'bilingual';
     detectedSectionCount: number;
     pageExtractions?: PageExtractionSummary[];
+    pages?: ExtractedPdfPage[];
     verificationStatus: LegalVerificationStatus;
   }) => Promise<string>;
   onUpdateDocumentRecord: (
@@ -89,10 +106,23 @@ interface LegalDocumentManagerProps {
       sourceLanguage?: 'en' | 'bn' | 'bilingual';
       detectedSectionCount?: number;
       pageExtractions?: PageExtractionSummary[];
+      pages?: ExtractedPdfPage[];
       verificationStatus?: LegalVerificationStatus;
     }
   ) => Promise<void>;
   onDeleteDocumentRecord: (documentId: string) => Promise<void>;
+  onFetchDocumentPages?: (
+    documentId: string
+  ) => Promise<{ pages: ExtractedPdfPage[]; chunkCount: number }>;
+  onBackfillMissingPages?: (
+    documentId: string,
+    missingPages: ExtractedPdfPage[]
+  ) => Promise<{
+    createdCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    totalPersistedPages: number;
+  }>;
   onSaveExtractedSections: (
     sections: LegalSectionSaveInput[]
   ) => Promise<string[]>;
@@ -175,6 +205,8 @@ export function LegalDocumentManager({
   onCreateDocumentRecord,
   onUpdateDocumentRecord,
   onDeleteDocumentRecord,
+  onFetchDocumentPages,
+  onBackfillMissingPages,
   onSaveExtractedSections,
   onUpdateLabourSection,
   onSetSectionVerificationStatus,
@@ -191,6 +223,9 @@ export function LegalDocumentManager({
   const [docError, setDocError] = useState<string | null>(null);
   const [docSuccess, setDocSuccess] = useState<string | null>(null);
   const [ocrWarning, setOcrWarning] = useState<string | null>(null);
+  const [extractionFallbackNotice, setExtractionFallbackNotice] = useState<
+    string | null
+  >(null);
 
   // In-memory session PDF & rendered visual previews (Spark plan: never stored in Firebase Storage)
   const [sessionPdfFiles, setSessionPdfFiles] = useState<Record<string, File>>({});
@@ -212,7 +247,21 @@ export function LegalDocumentManager({
   const [previewLayer, setPreviewLayer] = useState<'original' | 'preprocessed'>('original');
   const [previewZoom, setPreviewZoom] = useState<number>(100);
   const [isSavingText, setIsSavingText] = useState(false);
+  const [isSavingMetadataOnly, setIsSavingMetadataOnly] = useState(false);
+  const [isLoadingSubcollectionPages, setIsLoadingSubcollectionPages] =
+    useState(false);
+  const [isBackfillingMissingPages, setIsBackfillingMissingPages] =
+    useState(false);
   const [detectedDrafts, setDetectedDrafts] = useState<DetectedLegalSection[]>([]);
+  const [readOnlyPreviewSections, setReadOnlyPreviewSections] = useState<
+    DetectedLegalSection[] | null
+  >(null);
+  const [recalibrationSummary, setRecalibrationSummary] =
+    useState<NonDestructiveRecalibrationResult | null>(null);
+  const [sampleDiagnosticReport, setSampleDiagnosticReport] =
+    useState<SamplePagesDiagnosticReport | null>(null);
+  const [truncationReport, setTruncationReport] =
+    useState<TextTruncationReport | null>(null);
   const [isSavingSections, setIsSavingSections] = useState(false);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
 
@@ -283,6 +332,39 @@ export function LegalDocumentManager({
       null
     );
   }, [editorPages, filteredEditorPages, selectedPageNumber]);
+
+  const PAGE_WINDOW_SIZE = 50;
+  const pageWindowRanges = useMemo(() => {
+    const ranges: Array<{ startIdx: number; endIdx: number; label: string }> =
+      [];
+    for (let i = 0; i < filteredEditorPages.length; i += PAGE_WINDOW_SIZE) {
+      const slice = filteredEditorPages.slice(i, i + PAGE_WINDOW_SIZE);
+      const firstNum = slice[0]?.pageNumber ?? i + 1;
+      const lastNum =
+        slice[slice.length - 1]?.pageNumber ?? i + slice.length;
+      ranges.push({
+        startIdx: i,
+        endIdx: Math.min(filteredEditorPages.length, i + PAGE_WINDOW_SIZE),
+        label:
+          firstNum === lastNum ? `p.${firstNum}` : `${firstNum}–${lastNum}`,
+      });
+    }
+    return ranges;
+  }, [filteredEditorPages]);
+
+  const activeWindowIndex = useMemo(() => {
+    if (!activeEditorPage || filteredEditorPages.length === 0) return 0;
+    const idx = filteredEditorPages.findIndex(
+      (p) => p.pageNumber === activeEditorPage.pageNumber
+    );
+    return idx >= 0 ? Math.floor(idx / PAGE_WINDOW_SIZE) : 0;
+  }, [activeEditorPage, filteredEditorPages]);
+
+  const windowedEditorPages = useMemo(() => {
+    const activeRange = pageWindowRanges[activeWindowIndex];
+    if (!activeRange) return filteredEditorPages;
+    return filteredEditorPages.slice(activeRange.startIdx, activeRange.endIdx);
+  }, [filteredEditorPages, pageWindowRanges, activeWindowIndex]);
 
   const editorUncertainCount = useMemo(
     () => editorPages.filter((p) => isUncertainOcrPage(p)).length,
@@ -365,10 +447,18 @@ export function LegalDocumentManager({
     ocrTargetDpi,
   ]);
 
-  const handleOpenDocumentEditor = (docRecord: LegalDocumentRecord) => {
+  const handleOpenDocumentEditor = async (docRecord: LegalDocumentRecord) => {
     const rawText = docRecord.extractedText || '';
     const pages = splitTextIntoPages(rawText, docRecord.pageExtractions);
     const parsed = parseExtractedLegalPages(pages, docRecord.actName);
+    const trunc = detectExtractedTextTruncation({
+      fullText: rawText,
+      expectedPageCount: docRecord.pageCount,
+      pageExtractions: docRecord.pageExtractions,
+      pages,
+      pageStorageMode: docRecord.pageStorageMode,
+      persistedPageCount: docRecord.persistedPageCount,
+    });
     const uncertain = hasUncertainOcrResults(pages);
     const unapprovedOcrCount = pages.filter(
       (p) => p.extractionMethod === 'OCR'
@@ -383,6 +473,10 @@ export function LegalDocumentManager({
     setEditorViewMode('pages');
     setDocError(null);
     setDocSuccess(null);
+    setRecalibrationSummary(null);
+    setReadOnlyPreviewSections(null);
+    setSampleDiagnosticReport(null);
+    setTruncationReport(trunc);
 
     if (!rawText.trim()) {
       setOcrWarning(
@@ -400,6 +494,59 @@ export function LegalDocumentManager({
     } else {
       setOcrWarning(null);
       setDetectedDrafts(Array.isArray(parsed.sections) ? parsed.sections : []);
+    }
+
+    if (isFirebaseAuthenticated && onFetchDocumentPages) {
+      setIsLoadingSubcollectionPages(true);
+      try {
+        const subRes = await onFetchDocumentPages(docRecord.id);
+        if (subRes.pages.length > 0) {
+          const mergedPages = mergePersistedSubcollectionPages(
+            pages,
+            subRes.pages
+          );
+          const mergedFullText = buildFullTextFromPages(mergedPages);
+          const mergedParsed = parseExtractedLegalPages(
+            mergedPages,
+            docRecord.actName
+          );
+          const mergedTrunc = detectExtractedTextTruncation({
+            fullText: mergedFullText,
+            expectedPageCount: docRecord.pageCount,
+            pageExtractions: docRecord.pageExtractions,
+            pages: mergedPages,
+            pageStorageMode: 'subcollection_pages',
+            persistedPageCount: subRes.pages.length,
+          });
+          const mergedUncertain = hasUncertainOcrResults(mergedPages);
+          const mergedUnapprovedOcr = mergedPages.filter(
+            (p) => p.extractionMethod === 'OCR'
+          ).length;
+
+          setEditorPages(mergedPages);
+          setEditorText(mergedFullText);
+          setTruncationReport(mergedTrunc);
+
+          if (mergedParsed.encodingReport.hasCorruptedBangla) {
+            setOcrWarning(mergedParsed.encodingReport.warningMessage ?? null);
+            setDetectedDrafts([]);
+          } else if (mergedUncertain || mergedUnapprovedOcr > 0) {
+            setOcrWarning(
+              `${mergedUnapprovedOcr} OCR page(s) remain Pending Verification (${mergedPages.filter((p) => isUncertainOcrPage(p)).length} flagged/uncertain). Legal sections are held back until every OCR page is visually compared and manually approved.`
+            );
+            setDetectedDrafts([]);
+          } else {
+            setOcrWarning(null);
+            setDetectedDrafts(
+              Array.isArray(mergedParsed.sections) ? mergedParsed.sections : []
+            );
+          }
+        }
+      } catch (err) {
+        console.warn('Subcollection page load notice:', err);
+      } finally {
+        setIsLoadingSubcollectionPages(false);
+      }
     }
   };
 
@@ -607,6 +754,7 @@ export function LegalDocumentManager({
     setDocError(null);
     setDocSuccess(null);
     setOcrWarning(null);
+    setExtractionFallbackNotice(null);
     setOcrProgress(null);
 
     if (!isFirebaseAuthenticated) {
@@ -640,7 +788,31 @@ export function LegalDocumentManager({
 
     try {
       setUploadStepMessage('Extracting native PDF text & checking Bangla encoding...');
-      const extracted = await extractLegalPdfOnServer(selectedFile, trimmedActName);
+      let extracted;
+      let usedBrowserFallback = false;
+      try {
+        extracted = await extractLegalPdfOnServer(selectedFile, trimmedActName);
+      } catch (serverErr) {
+        if (
+          serverErr instanceof PdfExtractionTransportError &&
+          serverErr.isConnectivityOrProxyError
+        ) {
+          usedBrowserFallback = true;
+          setUploadStepMessage(
+            'Preview proxy interrupted /api/admin/documents/extract-pdf; switching to authenticated browser PDF.js extraction...'
+          );
+          extracted = await extractLegalPdfInBrowserFallback(
+            selectedFile,
+            trimmedActName
+          );
+          setExtractionFallbackNotice(
+            `Server upload route (/api/admin/documents/extract-pdf) encountered a preview proxy or gateway response (${serverErr.message}). Authenticated browser PDF.js extraction completed safely and all pages are persisted under Firebase Admin verification.`
+          );
+        } else {
+          throw serverErr;
+        }
+      }
+
       const nativePages: ExtractedPdfPage[] = Array.isArray(extracted.pages)
         ? extracted.pages.map((p, idx) => {
             const pageNumber = p.pageNumber || idx + 1;
@@ -739,7 +911,9 @@ export function LegalDocumentManager({
           ? parsedAfterOcr.sections
           : [];
 
-      setUploadStepMessage('Saving extracted text & calibrated page metadata to Cloud Firestore...');
+      setUploadStepMessage(
+        `Saving ${finalPages.length} pages to page-level Cloud Firestore subcollection & calibrated metadata...`
+      );
       await onCreateDocumentRecord({
         documentId: docId,
         actName: safeActName,
@@ -751,7 +925,17 @@ export function LegalDocumentManager({
         sourceLanguage: parsedAfterOcr.sourceLanguage || extracted.sourceLanguage || 'en',
         detectedSectionCount: initialDrafts.length,
         pageExtractions: pageSummaries,
+        pages: finalPages,
         verificationStatus: 'Pending Verification',
+      });
+
+      const truncReport = detectExtractedTextTruncation({
+        fullText: finalFullText,
+        expectedPageCount: safePageCount,
+        pageExtractions: pageSummaries,
+        pages: finalPages,
+        pageStorageMode: 'subcollection_pages',
+        persistedPageCount: finalPages.length,
       });
 
       setActiveDocId(docId);
@@ -763,25 +947,30 @@ export function LegalDocumentManager({
       setEditorViewMode('pages');
       setShowVisualComparison(true);
       setDetectedDrafts(initialDrafts);
+      setRecalibrationSummary(null);
+      setReadOnlyPreviewSections(null);
+      setSampleDiagnosticReport(null);
+      setTruncationReport(truncReport);
 
       if (ocrRanCount > 0) {
         const flaggedPagesCount = finalPages.filter(
           (p) => isUncertainOcrPage(p) || (p.suspiciousFlags?.length ?? 0) > 0
         ).length;
+        const truncSuffix = truncReport.isTruncated && truncReport.warningMessage
+          ? ` ${truncReport.warningMessage}`
+          : '';
         setOcrWarning(
-          `High-DPI Bengali-first OCR (${ocrTargetDpi} DPI) processed ${ocrRanCount} page(s). ${unapprovedOcrCount} page(s) remain Pending Verification (${flaggedPagesCount} flagged for suspicious legal numbers, Bengali glyphs, or table structure). Compare each page visually against the original before approving or generating sections.`
+          `High-DPI Bengali-first OCR (${ocrTargetDpi} DPI) processed ${ocrRanCount} page(s). ${unapprovedOcrCount} page(s) remain Pending Verification (${flaggedPagesCount} flagged for suspicious legal numbers, Bengali glyphs, or table structure). Compare each page visually against the original before approving or generating sections.${truncSuffix}`
         );
       } else if (parsedAfterOcr.encodingReport.hasCorruptedBangla) {
         setOcrWarning(parsedAfterOcr.encodingReport.warningMessage ?? null);
-      } else if (finalFullText.length > 400000) {
-        setOcrWarning(
-          'Extracted raw text exceeded Firestore’s 400,000-character preview cap and was truncated in legal_documents. Review page-by-page corrections before saving sections.'
-        );
+      } else if (truncReport.isTruncated || truncReport.isNearLimit) {
+        setOcrWarning(truncReport.warningMessage ?? null);
       }
 
       setSelectedFile(null);
       setDocSuccess(
-        `Processed "${extracted.fileName || selectedFile.name}" (${safePageCount} pages · ${ocrRanCount} OCR page(s) at ${ocrTargetDpi} DPI · status: Pending Verification). Side-by-side visual comparison is active below.`
+        `Processed "${extracted.fileName || selectedFile.name}" (${safePageCount} pages · ${ocrRanCount} OCR page(s) at ${ocrTargetDpi} DPI · ${usedBrowserFallback ? 'browser fallback' : 'server'} extraction · status: Pending Verification). All pages saved individually in Firestore subcollection.`
       );
     } catch (err) {
       setDocError(
@@ -792,6 +981,90 @@ export function LegalDocumentManager({
     } finally {
       setIsProcessingPdf(false);
       setUploadStepMessage(null);
+      setOcrProgress(null);
+    }
+  };
+
+  const handleBackfillMissingPages = async () => {
+    if (
+      !activeDocId ||
+      !activeDocument ||
+      !activeSessionPdfFile ||
+      !truncationReport ||
+      truncationReport.missingPageNumbers.length === 0 ||
+      !onBackfillMissingPages
+    ) {
+      return;
+    }
+
+    const missingNums = [...truncationReport.missingPageNumbers];
+    setDocError(null);
+    setDocSuccess(null);
+    setIsBackfillingMissingPages(true);
+
+    try {
+      const nativeMissing = await extractSpecificPagesFromLocalPdf({
+        file: activeSessionPdfFile,
+        pageNumbers: missingNums,
+      });
+      const ocrNeededNums = nativeMissing
+        .filter((p) => p.needsOcrFallback)
+        .map((p) => p.pageNumber);
+
+      let processedMissing = nativeMissing;
+      if (ocrNeededNums.length > 0) {
+        const nativeTextsMap: Record<number, string> = {};
+        for (const np of nativeMissing) {
+          nativeTextsMap[np.pageNumber] = np.text;
+        }
+        const ocrResults = await runFreeTesseractOcrOnPdfPages({
+          file: activeSessionPdfFile,
+          pageNumbers: ocrNeededNums,
+          targetDpi: ocrTargetDpi,
+          forceMode: 'auto',
+          nativePageTexts: nativeTextsMap,
+          onProgress: (prog) => setOcrProgress(prog),
+        });
+        processedMissing = mergeOcrResultsIntoPages(nativeMissing, ocrResults);
+      }
+
+      const taggedMissing = processedMissing.map((p) => ({
+        ...p,
+        verificationStatus: 'Pending Verification' as LegalVerificationStatus,
+      }));
+
+      const result = await onBackfillMissingPages(activeDocId, taggedMissing);
+      const mergedPages = mergePersistedSubcollectionPages(
+        editorPages,
+        taggedMissing
+      );
+      const mergedFullText = buildFullTextFromPages(mergedPages);
+      const nextTrunc = detectExtractedTextTruncation({
+        fullText: mergedFullText,
+        expectedPageCount: Math.max(
+          activeDocument.pageCount,
+          mergedPages.length
+        ),
+        pageExtractions: activeDocument.pageExtractions,
+        pages: mergedPages,
+        pageStorageMode: 'subcollection_pages',
+        persistedPageCount: result.totalPersistedPages,
+      });
+
+      setEditorPages(mergedPages);
+      setEditorText(mergedFullText);
+      setTruncationReport(nextTrunc);
+      setDocSuccess(
+        `Safely backfilled ${result.createdCount} missing page(s) to /legal_documents/${activeDocId}/pages (preserved ${result.skippedCount} existing page(s) untouched; status remains Pending Verification).`
+      );
+    } catch (err) {
+      setDocError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to backfill missing PDF pages.'
+      );
+    } finally {
+      setIsBackfillingMissingPages(false);
       setOcrProgress(null);
     }
   };
@@ -818,23 +1091,35 @@ export function LegalDocumentManager({
         sourceLanguage: detectTextLanguage(syncedFullText),
         detectedSectionCount: holdSections ? 0 : parsed.sections.length,
         pageExtractions: pageSummaries,
+        pages,
         verificationStatus: 'Pending Verification',
       });
 
+      const trunc = detectExtractedTextTruncation({
+        fullText: syncedFullText,
+        expectedPageCount: Math.max(pages.length, activeDocument?.pageCount ?? 0),
+        pageExtractions: pageSummaries,
+        pages,
+        pageStorageMode: 'subcollection_pages',
+        persistedPageCount: pages.length,
+      });
+      setTruncationReport(trunc);
       setEditorText(syncedFullText);
       if (holdSections) {
         setDetectedDrafts([]);
         setOcrWarning(
-          `Saved text edits (Pending Verification). ${pages.filter((p) => p.extractionMethod === 'OCR' || isUncertainOcrPage(p)).length} OCR/flagged page(s) still require visual comparison and manual approval before detecting sections.`
+          `Saved text edits (Pending Verification). ${pages.filter((p) => p.extractionMethod === 'OCR' || isUncertainOcrPage(p)).length} OCR/flagged page(s) still require visual comparison and manual approval before detecting sections.${
+            trunc.isTruncated && trunc.warningMessage ? ` ${trunc.warningMessage}` : ''
+          }`
         );
       } else {
         setDetectedDrafts(parsed.sections);
-        setOcrWarning(null);
+        setOcrWarning(trunc.isTruncated ? trunc.warningMessage ?? null : null);
       }
 
       setDocSuccess(
         holdSections
-          ? 'Saved text corrections (status remains Pending Verification). Approve remaining OCR pages after visual comparison before detecting sections.'
+          ? 'Saved text corrections to page subcollection (status remains Pending Verification). Approve remaining OCR pages after visual comparison before detecting sections.'
           : `Saved text corrections and detected ${parsed.sections.length} candidate sections (Pending Verification).`
       );
     } catch (err) {
@@ -844,6 +1129,70 @@ export function LegalDocumentManager({
     } finally {
       setIsSavingText(false);
     }
+  };
+
+  const handleRunNonDestructiveRecalibration = () => {
+    if (editorPages.length === 0) return;
+    setDocError(null);
+    const result = recalibratePagesNonDestructive(editorPages, {
+      confidenceThreshold: UNCERTAIN_OCR_CONFIDENCE_THRESHOLD,
+    });
+    setEditorPages(result.pages);
+    setRecalibrationSummary(result);
+    if (sampleDiagnosticReport) {
+      setSampleDiagnosticReport(
+        buildSamplePagesDiagnosticReport(result.pages, editorActName)
+      );
+    }
+    setDocSuccess(
+      `Non-destructive recalibration complete (${result.totalOcrPages} OCR pages; original text & Pending Verification status untouched): avg confidence ${result.avgBeforeConfidence}% -> ${result.avgAfterConfidence}%, uncertain pages ${result.beforeUncertainCount} -> ${result.afterUncertainCount}.`
+    );
+  };
+
+  const handlePersistRecalibratedMetadata = async () => {
+    if (!activeDocId || editorPages.length === 0) return;
+    setDocError(null);
+    setDocSuccess(null);
+    setIsSavingMetadataOnly(true);
+    try {
+      const pageSummaries = buildPageExtractionSummaries(editorPages);
+      // Persists ONLY recalibrated pageExtractions metadata; never overwrites extractedText or verificationStatus
+      await onUpdateDocumentRecord(activeDocId, {
+        pageExtractions: pageSummaries,
+        verificationStatus: 'Pending Verification',
+      });
+      setDocSuccess(
+        'Saved recalibrated confidence & flag metadata to Firestore (original extractedText and Pending Verification status kept untouched).'
+      );
+    } catch (err) {
+      setDocError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save recalibrated page metadata.'
+      );
+    } finally {
+      setIsSavingMetadataOnly(false);
+    }
+  };
+
+  const handlePreviewCandidateSectionsReadOnly = () => {
+    const pages =
+      editorPages.length > 0 ? editorPages : splitTextIntoPages(editorText);
+    const parsed = parseExtractedLegalPages(pages, editorActName);
+    setReadOnlyPreviewSections(parsed.sections);
+    setDocError(null);
+    setDocSuccess(
+      `Read-only preview detected ${parsed.sections.length} candidate section(s) across extracted text (Not saved or published — all OCR pages remain Pending Verification).`
+    );
+  };
+
+  const handleRunSamplePageDiagnostic = () => {
+    const pages =
+      editorPages.length > 0 ? editorPages : splitTextIntoPages(editorText);
+    const report = buildSamplePagesDiagnosticReport(pages, editorActName);
+    setSampleDiagnosticReport(report);
+    setTruncationReport(report.truncationReport);
+    setDocError(null);
   };
 
   const handleReParseSections = () => {
@@ -857,13 +1206,15 @@ export function LegalDocumentManager({
 
     if (uncertain || pendingOcrCount > 0) {
       setDetectedDrafts([]);
+      setReadOnlyPreviewSections(parsed.sections);
       setOcrWarning(
-        `Cannot auto-detect sections while ${pendingOcrCount} OCR page(s) remain unapproved or ${pages.filter((p) => isUncertainOcrPage(p)).length} page(s) are flagged. Visually verify and approve each page first or add sections manually.`
+        `Cannot stage sections for saving while ${pendingOcrCount} OCR page(s) remain Pending Verification or ${pages.filter((p) => isUncertainOcrPage(p)).length} page(s) are flagged. Use the Read-Only Candidate Preview below to inspect parser output without modifying records.`
       );
       return;
     }
 
     setDetectedDrafts(parsed.sections);
+    setReadOnlyPreviewSections(null);
     setOcrWarning(null);
     setDocError(null);
     setDocSuccess(
@@ -1041,6 +1392,13 @@ export function LegalDocumentManager({
         <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <span>{ocrWarning}</span>
+        </div>
+      )}
+
+      {extractionFallbackNotice && (
+        <div className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900">
+          <ScanText className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
+          <span>{extractionFallbackNotice}</span>
         </div>
       )}
 
@@ -1288,7 +1646,7 @@ export function LegalDocumentManager({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleOpenDocumentEditor(docRecord)}
+                        onClick={() => void handleOpenDocumentEditor(docRecord)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                       >
                         <FileText className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1403,6 +1761,88 @@ export function LegalDocumentManager({
               Close Editor
             </button>
           </div>
+
+          {isLoadingSubcollectionPages && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-900">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" />
+              Loading persisted page-level records from Firestore subcollection...
+            </div>
+          )}
+
+          {truncationReport &&
+            truncationReport.hasSubcollectionPages &&
+            !truncationReport.isTruncated &&
+            truncationReport.warningMessage && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold">
+                    Page-Level Subcollection Persistence Active ({truncationReport.parsedPageCount} / {truncationReport.expectedPageCount} Pages Preserved)
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">
+                    {truncationReport.warningMessage}
+                  </p>
+                </div>
+              </div>
+            )}
+
+          {truncationReport &&
+            (truncationReport.isTruncated || truncationReport.isNearLimit) && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
+                <div className="flex-1 space-y-2">
+                  <p className="font-semibold">
+                    {truncationReport.isTruncated
+                      ? 'Firestore 400,000-Character Parent Preview Limit Reached'
+                      : 'Approaching Firestore 400,000-Character Parent Preview Limit'}
+                  </p>
+                  <p className="leading-relaxed">
+                    {truncationReport.warningMessage}
+                  </p>
+                  {truncationReport.missingPageNumbers.length > 0 &&
+                    isFirebaseAuthenticated &&
+                    onBackfillMissingPages && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {activeSessionPdfFile ? (
+                          <button
+                            type="button"
+                            disabled={isBackfillingMissingPages}
+                            onClick={() => void handleBackfillMissingPages()}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                          >
+                            {isBackfillingMissingPages ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Backfilling Pages {truncationReport.missingPageNumbers[0]}–{truncationReport.missingPageNumbers[truncationReport.missingPageNumbers.length - 1]}...
+                              </>
+                            ) : (
+                              <>
+                                <FileUp className="h-3.5 w-3.5" />
+                                Backfill {truncationReport.missingPageNumbers.length} Missing Pages Only (Keep Existing Intact)
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100">
+                            <FileUp className="h-3.5 w-3.5 text-red-700" />
+                            Attach Matching Local PDF to Backfill Pages {truncationReport.missingPageNumbers[0]}–{truncationReport.missingPageNumbers[truncationReport.missingPageNumbers.length - 1]}
+                            <input
+                              type="file"
+                              accept=".pdf,application/pdf"
+                              className="sr-only"
+                              onChange={(e) =>
+                                void handleAttachLocalPdfForComparison(
+                                  e.target.files?.[0] ?? null
+                                )
+                              }
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+                </div>
+              </div>
+            )}
 
           <div className="mt-5 grid gap-6 lg:grid-cols-12">
             {/* Raw Extracted Text & Side-by-Side Visual Comparison Editor */}
@@ -1546,7 +1986,7 @@ export function LegalDocumentManager({
                   <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
                     {/* Page Selector Navigation & Calibrated Quality Badges */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           disabled={
@@ -1578,7 +2018,7 @@ export function LegalDocumentManager({
                           }
                           className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-navy-900"
                         >
-                          {filteredEditorPages.map((p) => (
+                          {windowedEditorPages.map((p) => (
                             <option key={p.pageNumber} value={p.pageNumber}>
                               Page {p.pageNumber} — {p.extractionMethod ?? 'Native PDF Text'}
                               {typeof p.ocrConfidence === 'number'
@@ -1611,6 +2051,34 @@ export function LegalDocumentManager({
                         >
                           <ChevronRight className="h-3.5 w-3.5" />
                         </button>
+
+                        {pageWindowRanges.length > 1 && (
+                          <div
+                            className="flex flex-wrap items-center gap-1 pl-1"
+                            role="group"
+                            aria-label="50-page window selector"
+                          >
+                            {pageWindowRanges.map((range, rIdx) => (
+                              <button
+                                key={range.label}
+                                type="button"
+                                onClick={() => {
+                                  const target = filteredEditorPages[range.startIdx];
+                                  if (target) {
+                                    setSelectedPageNumber(target.pageNumber);
+                                  }
+                                }}
+                                className={`rounded px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                                  rIdx === activeWindowIndex
+                                    ? 'bg-navy-900 text-white'
+                                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                {range.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -1962,7 +2430,119 @@ export function LegalDocumentManager({
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   Re-Detect Sections
                 </button>
+
+                <button
+                  type="button"
+                  onClick={handleRunNonDestructiveRecalibration}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-900 hover:bg-indigo-100"
+                >
+                  <ScanText className="h-3.5 w-3.5" aria-hidden="true" />
+                  Re-Calibrate Scores (Non-Destructive)
+                </button>
+
+                {recalibrationSummary && isFirebaseAuthenticated && (
+                  <button
+                    type="button"
+                    disabled={isSavingMetadataOnly}
+                    onClick={() => void handlePersistRecalibratedMetadata()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isSavingMetadataOnly
+                      ? 'Saving Metadata...'
+                      : 'Save Recalibrated Metadata Only'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handlePreviewCandidateSectionsReadOnly}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  Preview Sections (Read-Only)
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleRunSamplePageDiagnostic}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  Begin / Mid / End Diagnostic
+                </button>
               </div>
+
+              {recalibrationSummary && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950">
+                  <p className="font-semibold">
+                    Non-Destructive Calibration Preview ({recalibrationSummary.totalOcrPages} OCR pages · Original text &amp; Pending Verification preserved)
+                  </p>
+                  <p className="mt-1 tabular-nums text-indigo-900">
+                    Average confidence: <span className="font-semibold">{recalibrationSummary.avgBeforeConfidence}%</span> →{' '}
+                    <span className="font-semibold">{recalibrationSummary.avgAfterConfidence}%</span> · Flagged uncertain:{' '}
+                    <span className="font-semibold">{recalibrationSummary.beforeUncertainCount}</span> →{' '}
+                    <span className="font-semibold">{recalibrationSummary.afterUncertainCount}</span> ({recalibrationSummary.changedPagesCount} pages updated).
+                  </p>
+                </div>
+              )}
+
+              {sampleDiagnosticReport && (
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-navy-900">
+                      Representative Page Diagnostic ({sampleDiagnosticReport.totalPages} total pages · Read-Only)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSampleDiagnosticReport(null)}
+                      className="text-[11px] font-medium text-slate-500 hover:text-navy-900"
+                    >
+                      Close Diagnostic
+                    </button>
+                  </div>
+                  <div className="grid gap-2.5 md:grid-cols-2">
+                    {sampleDiagnosticReport.samples.map((sample) => (
+                      <div
+                        key={`${sample.position}-${sample.pageNumber}`}
+                        className="rounded-lg border border-slate-200 bg-white p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-navy-900">
+                            {sample.position.replace('_', ' ').toUpperCase()} — Page {sample.pageNumber}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditorViewMode('pages');
+                              setPageFilterMode('all');
+                              setSelectedPageNumber(sample.pageNumber);
+                            }}
+                            className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
+                          >
+                            Inspect Page
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-600 tabular-nums">
+                          {sample.extractionMethod} · Raw: {sample.rawConfidence ?? 'N/A'}% · Stored: {sample.storedCalibratedConfidence ?? 'N/A'}% → Recalibrated: {sample.recalibratedConfidence ?? 'N/A'}%
+                        </p>
+                        <p className="text-[11px] text-slate-600 tabular-nums">
+                          Chars: {sample.charCount} (Bangla: {sample.banglaCharCount}) · High flags: {sample.highFlagCount} · Medium flags: {sample.mediumFlagCount} · Sections: {sample.detectedSectionsCount} ({sample.detectedSubsectionsCount} subsections)
+                        </p>
+                        {sample.isTruncatedOrEmpty ? (
+                          <p className="text-[11px] font-medium text-red-700">
+                            No persisted text for this page (blank or truncated past 400,000-character limit).
+                          </p>
+                        ) : (
+                          <p className="line-clamp-2 rounded bg-slate-50 p-1.5 font-mono text-[10px] text-slate-700">
+                            {sample.textPreview}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Structured Section Cards */}
@@ -1987,11 +2567,76 @@ export function LegalDocumentManager({
                 </button>
               </div>
 
+              {readOnlyPreviewSections !== null && detectedDrafts.length === 0 && (
+                <div className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/40 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-amber-950">
+                      Read-Only Candidate Section Preview ({readOnlyPreviewSections.length} detected · Not Saved or Published)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setReadOnlyPreviewSections(null)}
+                      className="text-[11px] font-medium text-slate-600 hover:text-navy-900"
+                    >
+                      Hide Preview
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-amber-900">
+                    Diagnostic preview only. Saving or publishing remains locked until source OCR pages are visually verified and approved.
+                  </p>
+                  {readOnlyPreviewSections.length === 0 ? (
+                    <p className="rounded bg-white p-3 text-xs text-slate-600">
+                      No chapter/section headings matched in the currently loaded text. Run Beginning/Middle/End Diagnostic to inspect extracted text or truncation.
+                    </p>
+                  ) : (
+                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                      {readOnlyPreviewSections.slice(0, 60).map((sec) => (
+                        <div
+                          key={`ro-${sec.id}`}
+                          className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-blue-700">
+                              Page {sec.sourcePage} · {sec.chapterNumber} · {sec.sectionNumber}
+                              {sec.subsections && sec.subsections.length > 0
+                                ? ` (${sec.subsections.length} subsections)`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditorViewMode('pages');
+                                setPageFilterMode('all');
+                                setSelectedPageNumber(sec.sourcePage);
+                              }}
+                              className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              Jump to Page {sec.sourcePage}
+                            </button>
+                          </div>
+                          <p className="font-semibold text-navy-900">
+                            {sec.sectionTitle}
+                          </p>
+                          <p className="line-clamp-2 text-[11px] text-slate-600">
+                            {sec.contentBangla || sec.contentEnglish}
+                          </p>
+                        </div>
+                      ))}
+                      {readOnlyPreviewSections.length > 60 && (
+                        <p className="text-[11px] text-slate-600">
+                          Showing first 60 of {readOnlyPreviewSections.length} detected candidate sections.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="max-h-[380px] space-y-3 overflow-y-auto pr-1">
                 {detectedDrafts.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-xs text-slate-600">
-                    {editorUncertainCount > 0
-                      ? `Sections are withheld because ${editorUncertainCount} page(s) have uncertain OCR confidence or encoding issues. Review and manually correct those pages first, then click "Re-Detect Sections" or "Add Section Manually".`
+                    {editorUncertainCount > 0 || editorPendingOcrApprovalCount > 0
+                      ? `Sections cannot be staged for saving while ${editorPendingOcrApprovalCount} OCR page(s) remain Pending Verification (${editorUncertainCount} flagged). Use "Preview Sections (Read-Only)" above to inspect parser results safely, or approve pages visually.`
                       : 'No sections detected automatically. Ensure headings use standard Chapter/Section or অধ্যায়/ধারা lines and click "Re-Detect Sections", or click "Add Section Manually".'}
                   </div>
                 ) : (

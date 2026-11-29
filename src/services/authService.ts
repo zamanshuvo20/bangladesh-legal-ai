@@ -10,6 +10,11 @@ import {
 import { auth, googleProvider } from './firebase';
 import { ensureUserProfile } from './firestoreService';
 import type { UserProfile } from '../types/legal';
+import {
+  beginRegistrationBarrier,
+  clearPendingRegistration,
+  setPendingRegistration,
+} from '../utils/userProfileSync';
 
 function mapAuthError(error: unknown): string {
   const code =
@@ -57,17 +62,32 @@ export async function registerWithEmail(
   displayName?: string,
   occupation?: string
 ): Promise<{ user: User; profile: UserProfile; verificationSent: boolean }> {
+  const cleanDisplayName = displayName?.trim() || undefined;
+  const cleanOccupation = occupation?.trim() || undefined;
+  setPendingRegistration(email, {
+    displayName: cleanDisplayName,
+    occupation: cleanOccupation,
+  });
+  const releaseBarrier = beginRegistrationBarrier(email);
+
   try {
     const credential = await createUserWithEmailAndPassword(
       auth,
       email,
       password
     );
-    if (displayName?.trim()) {
+    if (cleanDisplayName) {
       await updateProfile(credential.user, {
-        displayName: displayName.trim().slice(0, 120),
+        displayName: cleanDisplayName.slice(0, 120),
       });
     }
+    const profile = await ensureUserProfile(credential.user, {
+      displayName: cleanDisplayName,
+      occupation: cleanOccupation,
+    });
+    releaseBarrier();
+    clearPendingRegistration(email);
+
     let verificationSent = false;
     try {
       await sendEmailVerification(credential.user);
@@ -75,11 +95,10 @@ export async function registerWithEmail(
     } catch {
       verificationSent = false;
     }
-    const profile = await ensureUserProfile(credential.user, {
-      occupation: occupation?.trim() || undefined,
-    });
     return { user: credential.user, profile, verificationSent };
   } catch (error) {
+    releaseBarrier();
+    clearPendingRegistration(email);
     throw new Error(mapAuthError(error));
   }
 }
