@@ -6,13 +6,20 @@ import {
   Check,
   Loader2,
   MessageSquarePlus,
+  RotateCcw,
   Send,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LEGAL_DISCLAIMER_BN, LEGAL_DISCLAIMER_EN } from '../data/demoData';
 import { queryLegalAssistant } from '../services/apiClient';
+import {
+  AssistantApiError,
+  createInFlightSubmissionGuard,
+  FRIENDLY_GENERIC_AI_ERROR_MESSAGE,
+  type GeminiReliabilityErrorCode,
+} from '../utils/geminiReliability';
 import type {
   ChatMessage,
   ChatSessionSummary,
@@ -20,6 +27,19 @@ import type {
   ThreeStageAiResponse,
 } from '../types/legal';
 import { LegalDisclaimer } from './LegalDisclaimer';
+
+interface FailedAssistantRequest {
+  sessionId: string;
+  question: string;
+  userMessage: ChatMessage;
+  priorMessages: ChatMessage[];
+  previousMessageCount: number;
+  sessionTitle: string;
+  language: Language;
+  errorCode: GeminiReliabilityErrorCode;
+  message: string;
+  retryable: boolean;
+}
 
 interface AiAssistantPageProps {
   sessions: ChatSessionSummary[];
@@ -404,11 +424,18 @@ export function AiAssistantPage({
 }: AiAssistantPageProps) {
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [failedRequest, setFailedRequest] =
+    useState<FailedAssistantRequest | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const submissionGuardRef = useRef(createInFlightSubmissionGuard(800));
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+
+  const activeFailedRequest =
+    failedRequest && failedRequest.sessionId === activeSession?.id
+      ? failedRequest
+      : null;
 
   useEffect(() => {
     if (prefilledPrompt && prefilledPrompt.trim()) {
@@ -420,12 +447,124 @@ export function AiAssistantPage({
   const handleNewSession = () => {
     const newId = onCreateNewSession();
     onSelectSession(newId);
-    setErrorMessage(null);
+    setFailedRequest(null);
+  };
+
+  const executeAssistantRequest = async (params: {
+    sessionId: string;
+    question: string;
+    userMessage: ChatMessage;
+    priorMessages: ChatMessage[];
+    previousMessageCount: number;
+    sessionTitle: string;
+    requestLanguage: Language;
+  }) => {
+    const {
+      sessionId,
+      question,
+      userMessage,
+      priorMessages,
+      previousMessageCount,
+      sessionTitle,
+      requestLanguage,
+    } = params;
+
+    setFailedRequest(null);
+    setIsLoading(true);
+
+    try {
+      const historyPayload = priorMessages.map((m) => ({
+        role: m.role,
+        text: m.text,
+      }));
+
+      const reply = await queryLegalAssistant({
+        question,
+        language: requestLanguage,
+        occupation,
+        history: historyPayload,
+      });
+
+      const assistantMessage: ChatMessage = {
+        id: `msg-${Date.now() + 1}-a`,
+        conversationId: sessionId,
+        role: 'assistant',
+        language: requestLanguage,
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        text: reply.answer,
+        structured: reply,
+        disclaimer:
+          reply.disclaimer ||
+          (requestLanguage === 'bn'
+            ? LEGAL_DISCLAIMER_BN
+            : LEGAL_DISCLAIMER_EN),
+      };
+
+      onUpdateSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId
+            ? {
+                ...session,
+                title: sessionTitle,
+                updatedAt: 'Just now',
+                messageCount: priorMessages.length + 2,
+                messages: [...priorMessages, userMessage, assistantMessage],
+              }
+            : session
+        )
+      );
+
+      if (isFirebaseAuthenticated && onSaveTurn) {
+        await onSaveTurn({
+          conversationId: sessionId,
+          title: sessionTitle,
+          language: requestLanguage,
+          previousMessageCount,
+          userMessage,
+          assistantMessage,
+        });
+      }
+
+      onRecordActivity(
+        'Asked AI Legal Assistant',
+        question.slice(0, 48) + (question.length > 48 ? '...' : '')
+      );
+    } catch (err) {
+      const errorCode: GeminiReliabilityErrorCode =
+        err instanceof AssistantApiError
+          ? err.errorCode
+          : 'GEMINI_INTERNAL_ERROR';
+      const retryable =
+        err instanceof AssistantApiError ? err.retryable : false;
+      const message =
+        err instanceof AssistantApiError
+          ? err.message
+          : FRIENDLY_GENERIC_AI_ERROR_MESSAGE;
+
+      setFailedRequest({
+        sessionId,
+        question,
+        userMessage,
+        priorMessages,
+        previousMessageCount,
+        sessionTitle,
+        language: requestLanguage,
+        errorCode,
+        message,
+        retryable,
+      });
+    } finally {
+      submissionGuardRef.current.release();
+      setIsLoading(false);
+    }
   };
 
   const handleSend = async (promptOverride?: string) => {
     const question = (promptOverride ?? inputText).trim();
-    if (!question || isLoading) {
+    if (!question || isLoading || !submissionGuardRef.current.tryAcquire(question)) {
       return;
     }
 
@@ -443,112 +582,87 @@ export function AiAssistantPage({
     }
 
     const sessionId = targetSession.id;
-    const previousMessages = targetSession.messages;
-    const previousMessageCount = targetSession.messageCount;
-    const nextTitle =
-      previousMessages.length === 0
-        ? question.slice(0, 64)
-        : targetSession.title;
+    const isResendingSameFailedQuestion =
+      failedRequest &&
+      failedRequest.sessionId === sessionId &&
+      failedRequest.question === question;
 
-    setErrorMessage(null);
-    const userMessage: ChatMessage = {
-      id: `msg-${Date.now()}-u`,
-      conversationId: sessionId,
-      role: 'user',
-      language,
-      timestamp: new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-      text: question,
-    };
+    const priorMessages = isResendingSameFailedQuestion
+      ? failedRequest.priorMessages
+      : targetSession.messages;
+    const previousMessageCount = isResendingSameFailedQuestion
+      ? failedRequest.previousMessageCount
+      : targetSession.messageCount;
+    const sessionTitle = isResendingSameFailedQuestion
+      ? failedRequest.sessionTitle
+      : priorMessages.length === 0
+      ? question.slice(0, 64)
+      : targetSession.title;
 
-    onUpdateSessions((prev) =>
-      prev.map((session) =>
-        session.id === sessionId
-          ? {
-              ...session,
-              title: nextTitle,
-              updatedAt: 'Just now',
-              messageCount: previousMessages.length + 1,
-              messages: [...previousMessages, userMessage],
-            }
-          : session
-      )
-    );
+    const userMessage: ChatMessage = isResendingSameFailedQuestion
+      ? failedRequest.userMessage
+      : {
+          id: `msg-${Date.now()}-u`,
+          conversationId: sessionId,
+          role: 'user',
+          language,
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          text: question,
+        };
 
-    if (!promptOverride) {
-      setInputText('');
-    }
-    setIsLoading(true);
-
-    try {
-      const historyPayload = previousMessages.map((m) => ({
-        role: m.role,
-        text: m.text,
-      }));
-
-      const reply = await queryLegalAssistant({
-        question,
-        language,
-        occupation,
-        history: historyPayload,
-      });
-
-      const assistantMessage: ChatMessage = {
-        id: `msg-${Date.now() + 1}-a`,
-        conversationId: sessionId,
-        role: 'assistant',
-        language,
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-        text: reply.answer,
-        structured: reply,
-        disclaimer:
-          reply.disclaimer ||
-          (language === 'bn' ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN),
-      };
-
+    if (!isResendingSameFailedQuestion) {
       onUpdateSessions((prev) =>
         prev.map((session) =>
           session.id === sessionId
             ? {
                 ...session,
-                title: nextTitle,
+                title: sessionTitle,
                 updatedAt: 'Just now',
-                messageCount: previousMessages.length + 2,
-                messages: [...previousMessages, userMessage, assistantMessage],
+                messageCount: priorMessages.length + 1,
+                messages: [...priorMessages, userMessage],
               }
             : session
         )
       );
-
-      if (isFirebaseAuthenticated && onSaveTurn) {
-        await onSaveTurn({
-          conversationId: sessionId,
-          title: nextTitle,
-          language,
-          previousMessageCount,
-          userMessage,
-          assistantMessage,
-        });
-      }
-
-      onRecordActivity(
-        'Asked AI Legal Assistant',
-        question.slice(0, 48) + (question.length > 48 ? '...' : '')
-      );
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach AI Legal Assistant service.';
-      setErrorMessage(message);
-    } finally {
-      setIsLoading(false);
     }
+
+    if (!promptOverride) {
+      setInputText('');
+    }
+
+    await executeAssistantRequest({
+      sessionId,
+      question,
+      userMessage,
+      priorMessages,
+      previousMessageCount,
+      sessionTitle,
+      requestLanguage: language,
+    });
+  };
+
+  const handleRetryFailedRequest = async () => {
+    if (
+      !activeFailedRequest ||
+      !activeFailedRequest.retryable ||
+      isLoading ||
+      !submissionGuardRef.current.tryAcquire(activeFailedRequest.question)
+    ) {
+      return;
+    }
+
+    await executeAssistantRequest({
+      sessionId: activeFailedRequest.sessionId,
+      question: activeFailedRequest.question,
+      userMessage: activeFailedRequest.userMessage,
+      priorMessages: activeFailedRequest.priorMessages,
+      previousMessageCount: activeFailedRequest.previousMessageCount,
+      sessionTitle: activeFailedRequest.sessionTitle,
+      requestLanguage: activeFailedRequest.language,
+    });
   };
 
   return (
@@ -809,20 +923,68 @@ export function AiAssistantPage({
               </div>
             )}
 
-            {errorMessage && (
+            {activeFailedRequest && (
               <div
                 role="alert"
-                className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"
+                className={`flex flex-col gap-3 rounded-xl border p-4 text-sm sm:flex-row sm:items-start sm:justify-between ${
+                  activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                    ? 'border-amber-200 bg-amber-50 text-amber-950'
+                    : 'border-red-200 bg-red-50 text-red-900'
+                }`}
               >
-                <AlertTriangle
-                  className="mt-0.5 h-4 w-4 shrink-0 text-red-700"
-                  aria-hidden="true"
-                />
-                <div>
-                  <p className="font-semibold">Unable to Complete Request</p>
-                  <p className="mt-1 text-xs leading-relaxed text-red-800">
-                    {errorMessage}
-                  </p>
+                <div className="flex items-start gap-3">
+                  <AlertTriangle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                        ? 'text-amber-700'
+                        : 'text-red-700'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="font-semibold">
+                      {activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                        ? language === 'bn'
+                          ? 'দৈনিক ফ্রি AI সীমা পূর্ণ হয়েছে'
+                          : 'Daily Free AI Usage Limit Reached'
+                        : activeFailedRequest.errorCode === 'MODEL_UNAVAILABLE'
+                        ? language === 'bn'
+                          ? 'AI সেবা সাময়িকভাবে ব্যস্ত'
+                          : 'AI Service Temporarily Busy'
+                        : 'Unable to Complete Request'}
+                    </p>
+                    <p
+                      className={`mt-1 text-xs leading-relaxed ${
+                        activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                          ? 'text-amber-900'
+                          : 'text-red-800'
+                      }`}
+                    >
+                      {activeFailedRequest.message}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {activeFailedRequest.retryable && (
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => void handleRetryFailedRequest()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      {language === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => setInputText(activeFailedRequest.question)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {language === 'bn' ? 'প্রশ্ন এডিট করুন' : 'Edit Question'}
+                  </button>
                 </div>
               </div>
             )}

@@ -13,46 +13,36 @@ import {
   DEMO_CHAPTERS,
   LEGAL_DISCLAIMER_BN,
   LEGAL_DISCLAIMER_EN,
-} from './src/data/demoData.js';
+} from './src/data/demoData.ts';
 import {
   analyzePageEncodingQuality,
   MAX_LEGAL_PDF_BYTES,
   parseExtractedLegalPages,
   sanitizeStorageFileName,
   validatePdfUploadMeta,
-} from './src/utils/legalDocumentParser.js';
+} from './src/utils/legalDocumentParser.ts';
 import {
   retrieveVerifiedLegalContextFromFirestore,
   type LegalRetrievalResult,
-} from './src/utils/firestoreRagRetrieval.js';
-import type { ExtractedPdfPage } from './src/types/legal.js';
-ai.models.generateContent
-async function generateWithRetry(
-  ai: GoogleGenAI,
-  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
-) {
-  const models = [params.model, 'gemini-3.8-flash'];
-  let lastErr: unknown;
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await ai.models.generateContent({ ...params, model });
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const retryable = /"code":\s*(503|429)|UNAVAILABLE|high demand/i.test(msg);
-        if (!retryable) throw err;
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-      }
-    }
-  }
-  throw lastErr;
-}
+} from './src/utils/firestoreRagRetrieval.ts';
+import type { ExtractedPdfPage } from './src/types/legal.ts';
+import {
+  classifyGeminiError,
+  executeGeminiWithRetry,
+  FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+  GeminiExecutionError,
+} from './src/utils/geminiReliability.ts';
+
+const activeAssistantQueries = new Map<string, number>();
+const ASSISTANT_IN_FLIGHT_TTL_MS = 120_000;
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const projectRoot = fs.existsSync(path.resolve(__dirname, 'package.json'))
+  ? __dirname
+  : path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -277,7 +267,7 @@ export const app = express();
   app.get('/ocr-assets/tessdata/ben.traineddata.gz', (_req, res) => {
     res.sendFile(
       path.resolve(
-        __dirname,
+        projectRoot,
         'node_modules/@tesseract.js-data/ben/4.0.0_best_int/ben.traineddata.gz'
       )
     );
@@ -285,33 +275,33 @@ export const app = express();
   app.get('/ocr-assets/tessdata/eng.traineddata.gz', (_req, res) => {
     res.sendFile(
       path.resolve(
-        __dirname,
+        projectRoot,
         'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'
       )
     );
   });
   app.get('/ocr-assets/worker.min.js', (_req, res) => {
     res.sendFile(
-      path.resolve(__dirname, 'node_modules/tesseract.js/dist/worker.min.js')
+      path.resolve(projectRoot, 'node_modules/tesseract.js/dist/worker.min.js')
     );
   });
   app.use(
     '/ocr-assets/core',
-    express.static(path.resolve(__dirname, 'node_modules/tesseract.js-core'))
+    express.static(path.resolve(projectRoot, 'node_modules/tesseract.js-core'))
   );
   app.get('/pdf-assets/pdf.worker.min.mjs', (_req, res) => {
     res.sendFile(
-      path.resolve(__dirname, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs')
+      path.resolve(projectRoot, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs')
     );
   });
   app.use(
     '/pdf-assets/cmaps',
-    express.static(path.resolve(__dirname, 'node_modules/pdfjs-dist/cmaps'))
+    express.static(path.resolve(projectRoot, 'node_modules/pdfjs-dist/cmaps'))
   );
   app.use(
     '/pdf-assets/standard_fonts',
     express.static(
-      path.resolve(__dirname, 'node_modules/pdfjs-dist/standard_fonts')
+      path.resolve(projectRoot, 'node_modules/pdfjs-dist/standard_fonts')
     )
   );
 
@@ -375,9 +365,9 @@ export const app = express();
           ? req.body.actName.trim().slice(0, 200)
           : undefined;
 
-      const cMapDir = path.resolve(__dirname, 'node_modules/pdfjs-dist/cmaps');
+      const cMapDir = path.resolve(projectRoot, 'node_modules/pdfjs-dist/cmaps');
       const standardFontsDir = path.resolve(
-        __dirname,
+        projectRoot,
         'node_modules/pdfjs-dist/standard_fonts'
       );
       const cMapUrl = fs.existsSync(cMapDir)
@@ -583,10 +573,28 @@ export const app = express();
     if (!apiKey) {
       res.status(503).json({
         error:
-          'GEMINI_API_KEY is not configured in the server environment. Set GEMINI_API_KEY in Settings > Secrets to run live AI legal guidance.',
+          'AI Legal Assistant service is temporarily unconfigured on the server. Please try again later.',
+        errorCode: 'GEMINI_INTERNAL_ERROR',
+        retryable: false,
       });
       return;
     }
+
+    const nowMs = Date.now();
+    const existingStartedAt = activeAssistantQueries.get(decodedToken.uid);
+    if (
+      typeof existingStartedAt === 'number' &&
+      nowMs - existingStartedAt < ASSISTANT_IN_FLIGHT_TTL_MS
+    ) {
+      res.status(429).json({
+        error: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+        errorCode: 'CONCURRENT_REQUEST',
+        retryable: false,
+      });
+      return;
+    }
+
+    activeAssistantQueries.set(decodedToken.uid, nowMs);
 
     try {
       const ai = new GoogleGenAI({
@@ -663,10 +671,12 @@ ${contextText}`;
         ? `Previous conversation:\n${recentHistory}\n\nCurrent question: ${safeQuestion}`
         : safeQuestion;
 
-            const response = await generateWithRetry(ai, {
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
+      const { value: response } = await executeGeminiWithRetry(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -773,7 +783,9 @@ ${contextText}`;
             ],
           },
         },
-      });
+          }),
+        { maxRetries: 2, baseDelayMs: 1000, jitterMaxMs: 500 }
+      );
 
       const rawText = (response.text ?? '{}').trim();
       const parsed = JSON.parse(rawText) as {
@@ -878,12 +890,21 @@ ${contextText}`;
         verifiedUserRole: verifiedRole,
       });
     } catch (error) {
-      console.error('Gemini API error:', error);
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Unexpected server error while querying Gemini API.';
-      res.status(500).json({ error: message });
+      const classified =
+        error instanceof GeminiExecutionError
+          ? error.classified
+          : classifyGeminiError(error);
+      const attempts = error instanceof GeminiExecutionError ? error.attempts : 1;
+      console.error(
+        `[Assistant Gemini Error] code=${classified.code} status=${classified.httpStatus} attempts=${attempts}`
+      );
+      res.status(classified.httpStatus).json({
+        error: classified.userMessage,
+        errorCode: classified.code,
+        retryable: classified.retryable,
+      });
+    } finally {
+      activeAssistantQueries.delete(decodedToken.uid);
     }
   });
 
@@ -936,7 +957,7 @@ ${contextText}`;
       });
       app.use(vite.middlewares);
     } else {
-      const distPath = path.resolve(__dirname, 'dist');
+      const distPath = path.resolve(projectRoot, 'dist');
       app.use(express.static(distPath));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distPath, 'index.html'));

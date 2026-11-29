@@ -4,7 +4,13 @@ import type {
   Language,
   ThreeStageAiResponse,
 } from '../types/legal';
+import {
+  AssistantApiError,
+  buildAssistantApiErrorFromResponse,
+} from '../utils/geminiReliability';
 import { auth } from './firebase';
+
+export { AssistantApiError };
 
 export interface AssistantQueryRequest {
   question: string;
@@ -224,9 +230,13 @@ export async function queryLegalAssistant(
 ): Promise<AssistantQueryResponse> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
-    throw new Error(
-      'Please sign in or create a free account to ask the AI Legal Assistant.'
-    );
+    throw new AssistantApiError({
+      status: 401,
+      errorCode: 'AUTH_REQUIRED',
+      retryable: false,
+      message:
+        'Please sign in or create a free account to ask the AI Legal Assistant.',
+    });
   }
 
   const idToken = await currentUser.getIdToken();
@@ -244,11 +254,7 @@ export async function queryLegalAssistant(
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    const message =
-      typeof data?.error === 'string'
-        ? data.error
-        : 'Unable to reach AI Legal Assistant service.';
-    throw new Error(message);
+    throw buildAssistantApiErrorFromResponse(response.status, data);
   }
 
   return data as AssistantQueryResponse;
