@@ -13,25 +13,24 @@ import {
   DEMO_CHAPTERS,
   LEGAL_DISCLAIMER_BN,
   LEGAL_DISCLAIMER_EN,
-} from './src/data/demoData';
+} from './src/data/demoData.js';
 import {
   analyzePageEncodingQuality,
   MAX_LEGAL_PDF_BYTES,
   parseExtractedLegalPages,
   sanitizeStorageFileName,
   validatePdfUploadMeta,
-} from './src/utils/legalDocumentParser';
+} from './src/utils/legalDocumentParser.js';
 import {
   retrieveVerifiedLegalContextFromFirestore,
   type LegalRetrievalResult,
-} from './src/utils/firestoreRagRetrieval';
-import type { ExtractedPdfPage } from './src/types/legal';
+} from './src/utils/firestoreRagRetrieval.js';
+import type { ExtractedPdfPage } from './src/types/legal.js';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
