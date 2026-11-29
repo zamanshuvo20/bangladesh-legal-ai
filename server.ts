@@ -26,6 +26,28 @@ import {
   type LegalRetrievalResult,
 } from './src/utils/firestoreRagRetrieval.js';
 import type { ExtractedPdfPage } from './src/types/legal.js';
+ai.models.generateContent
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  const models = [params.model, 'gemini-3.8-flash'];
+  let lastErr: unknown;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await ai.models.generateContent({ ...params, model });
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const retryable = /"code":\s*(503|429)|UNAVAILABLE|high demand/i.test(msg);
+        if (!retryable) throw err;
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
 
 dotenv.config();
 
@@ -641,7 +663,7 @@ ${contextText}`;
         ? `Previous conversation:\n${recentHistory}\n\nCurrent question: ${safeQuestion}`
         : safeQuestion;
 
-      const response = await ai.models.generateContent({
+            const response = await generateWithRetry(ai, {
         model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
