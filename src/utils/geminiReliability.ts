@@ -1,5 +1,5 @@
-export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-export const FALLBACK_GEMINI_MODEL = 'gemini-3.8-flash';
+export const PRIMARY_GEMINI_MODEL = 'gemini-3.7-flash';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export type GeminiReliabilityErrorCode =
   | 'DAILY_QUOTA_EXHAUSTED'
