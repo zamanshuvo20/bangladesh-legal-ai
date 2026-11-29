@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   DEMO_CHAPTERS,
@@ -22,9 +22,25 @@ import {
   validatePdfUploadMeta,
 } from './src/utils/legalDocumentParser.ts';
 import {
+  buildPublishedOnlyRunQueryPayload,
+  isRecordEligibleForWorkerRag,
   retrieveVerifiedLegalContextFromFirestore,
+  type FirestoreRestDocument,
+  type FirestoreRunQueryRow,
   type LegalRetrievalResult,
 } from './src/utils/firestoreRagRetrieval.ts';
+import {
+  rankLegalContextItems,
+  type RagCandidateItem,
+} from './src/utils/legalRag.ts';
+import {
+  buildComplaintGenerationPrompt,
+  buildComplaintRagQuery,
+  formatLetterDate,
+  getComplaintDisclaimer,
+  parseComplaintGeminiOutput,
+  validateComplaintServerPayload,
+} from './src/utils/complaintGenerator.ts';
 import type { ExtractedPdfPage } from './src/types/legal.ts';
 import {
   classifyGeminiError,
@@ -38,6 +54,9 @@ import {
 
 const activeAssistantQueries = new Map<string, number>();
 const ASSISTANT_IN_FLIGHT_TTL_MS = 120_000;
+const activeComplaintQueries = new Map<string, number>();
+const COMPLAINT_IN_FLIGHT_TTL_MS = 35_000;
+const COMPLAINT_SERVER_TIMEOUT_MS = 27_500;
 
 dotenv.config();
 
@@ -953,6 +972,474 @@ ${contextText}`;
       });
     } finally {
       activeAssistantQueries.delete(decodedToken.uid);
+    }
+  });
+
+  async function fetchPublishedStatutesForComplaint(params: {
+    ragQuery: string;
+    idToken?: string;
+  }): Promise<{ contextText: string; hasVerifiedStatutes: boolean }> {
+    const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (params.idToken) {
+        headers.Authorization = `Bearer ${params.idToken}`;
+      }
+
+      const resp = await fetch(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(
+          buildPublishedOnlyRunQueryPayload({
+            collectionId: 'labour_sections',
+            limit: 150,
+            useOrderBy: false,
+          })
+        ),
+        signal: controller.signal,
+      });
+
+      if (!resp.ok) {
+        return { contextText: '', hasVerifiedStatutes: false };
+      }
+
+      const rows = (await resp.json()) as FirestoreRunQueryRow[];
+      const candidates: RagCandidateItem[] = [];
+
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const docItem: FirestoreRestDocument | undefined = row?.document;
+        const f = docItem?.fields;
+        if (!docItem || !isRecordEligibleForWorkerRag(f) || !f) continue;
+
+        const nameParts = (docItem.name ?? '').split('/').filter(Boolean);
+        const docId = nameParts[nameParts.length - 1] ?? '';
+        if (!docId) continue;
+
+        const keywords =
+          f.keywords?.arrayValue?.values
+            ?.map((v) => v.stringValue ?? '')
+            .filter(Boolean) ?? [];
+
+        candidates.push({
+          id: docId,
+          sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
+          chapterLabel: `${f.chapterNumber?.stringValue ?? ''} ${
+            f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ''
+          }`.trim(),
+          title:
+            f.sectionTitle?.stringValue ??
+            f.titleEn?.stringValue ??
+            f.titleBn?.stringValue ??
+            '',
+          textEn: f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? '',
+          textBn: f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? '',
+          keywords,
+          sourceType: 'verified_statute',
+          sourcePage: f.sourcePage?.integerValue
+            ? Number(f.sourcePage.integerValue)
+            : undefined,
+        });
+      }
+
+      if (candidates.length === 0) {
+        return { contextText: '', hasVerifiedStatutes: false };
+      }
+
+      const { ranked, hasVerifiedStatutes } = rankLegalContextItems(
+        params.ragQuery,
+        candidates,
+        6
+      );
+
+      if (!hasVerifiedStatutes || ranked.length === 0) {
+        return { contextText: '', hasVerifiedStatutes: false };
+      }
+
+      const contextText = ranked
+        .map((item) =>
+          [
+            `${item.chapterLabel} · ${item.sectionNumber}`,
+            item.title ? `Title: ${item.title}` : '',
+            item.textEn ? `English Text: ${item.textEn}` : '',
+            item.textBn ? `Bangla Text: ${item.textBn}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        )
+        .join('\n\n---\n\n');
+
+      return { contextText, hasVerifiedStatutes: true };
+    } catch {
+      return { contextText: '', hasVerifiedStatutes: false };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  app.post(['/api/complaint/generate', '/complaint/generate'], async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    let callerKeyToClear: string | undefined;
+
+    try {
+      const validation = validateComplaintServerPayload(req.body);
+      if (!validation.valid) {
+        res.status(400).json({
+          error: validation.error,
+          code: 'INVALID_INPUT',
+          errorCode: 'INVALID_INPUT',
+          retryable: false,
+        });
+        return;
+      }
+      const payload = validation.data;
+
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        res.status(503).json({
+          error:
+            'Complaint Letter Generator AI service is temporarily unconfigured on the server. Please try again later.',
+          code: 'GEMINI_INTERNAL_ERROR',
+          errorCode: 'GEMINI_INTERNAL_ERROR',
+          retryable: false,
+        });
+        return;
+      }
+
+      // Optional token check (never required; used only to read public/authenticated statutes if present)
+      let optionalIdToken: string | undefined;
+      const callerKey = `ip:${
+        (typeof req.headers['x-forwarded-for'] === 'string'
+          ? req.headers['x-forwarded-for'].split(',')[0].trim()
+          : req.ip) || 'anonymous'
+      }`;
+
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        const candidateToken = authHeader.slice('Bearer '.length).trim();
+        if (candidateToken) {
+          try {
+            const decoded = await adminAuth.verifyIdToken(candidateToken);
+            optionalIdToken = candidateToken;
+            callerKeyToClear = `uid:${decoded.uid}`;
+          } catch {
+            callerKeyToClear = callerKey;
+          }
+        } else {
+          callerKeyToClear = callerKey;
+        }
+      } else {
+        callerKeyToClear = callerKey;
+      }
+
+      const activeKey = callerKeyToClear;
+      const nowMs = Date.now();
+      const existingStart = activeComplaintQueries.get(activeKey);
+      if (
+        typeof existingStart === 'number' &&
+        nowMs - existingStart < COMPLAINT_IN_FLIGHT_TTL_MS
+      ) {
+        res.status(429).json({
+          error: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+          code: 'CONCURRENT_REQUEST',
+          errorCode: 'CONCURRENT_REQUEST',
+          retryable: false,
+        });
+        return;
+      }
+
+      const requestId = crypto.randomUUID();
+      const requestStartedAt = Date.now();
+      activeComplaintQueries.set(activeKey, nowMs);
+
+      interface ComplaintAttemptTrace {
+        model: string;
+        attempt: number;
+        status: number | string;
+        durationMs: number;
+      }
+
+      const attemptLog: ComplaintAttemptTrace[] = [];
+      const activeAttemptRef: {
+        current: { model: string; attempt: number; startedAt: number } | null;
+      } = { current: null };
+      let currentStage: 'rag' | 'gemini' | 'parse' = 'rag';
+      let ragDurationMs = 0;
+      const geminiAbortController = new AbortController();
+
+      let latestDiagnostics: GeminiFallbackDiagnostics = {
+        primaryModel: PRIMARY_GEMINI_MODEL,
+        primaryStatus: 'unknown',
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null,
+      };
+
+      try {
+        const ragStartedAt = Date.now();
+        const ragQuery = buildComplaintRagQuery(payload);
+        const { contextText, hasVerifiedStatutes } =
+          await fetchPublishedStatutesForComplaint({
+            ragQuery,
+            idToken: optionalIdToken,
+          });
+        ragDurationMs = Date.now() - ragStartedAt;
+
+        const todayFormatted = formatLetterDate(new Date(), payload.outputLanguage);
+        const { systemInstruction, userPrompt } = buildComplaintGenerationPrompt({
+          payload,
+          verifiedStatuteContext: contextText,
+          hasVerifiedStatutes,
+          todayFormatted,
+        });
+
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+
+        currentStage = 'gemini';
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(() => {
+            geminiAbortController.abort();
+            const err = new Error(
+              'Complaint letter generation timed out before completing.'
+            ) as Error & { status?: number; isComplaintTimeout?: boolean };
+            err.status = 504;
+            err.isComplaintTimeout = true;
+            reject(err);
+          }, COMPLAINT_SERVER_TIMEOUT_MS);
+        });
+
+        let attemptCounter = 0;
+        const generationPromise = executeGeminiWithQuotaFallback(
+          async (model) => {
+            attemptCounter += 1;
+            const attemptNo = attemptCounter;
+            const attemptStartedAt = Date.now();
+            activeAttemptRef.current = {
+              model,
+              attempt: attemptNo,
+              startedAt: attemptStartedAt,
+            };
+            try {
+              const resObj = await ai.models.generateContent({
+                model,
+                contents: userPrompt,
+                config: {
+                  abortSignal: geminiAbortController.signal,
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              });
+              activeAttemptRef.current = null;
+              attemptLog.push({
+                model,
+                attempt: attemptNo,
+                status: 200,
+                durationMs: Date.now() - attemptStartedAt,
+              });
+              return resObj;
+            } catch (attemptErr) {
+              activeAttemptRef.current = null;
+              const rawStatus =
+                (attemptErr as { status?: number; statusCode?: number })?.status ??
+                (attemptErr as { statusCode?: number })?.statusCode ??
+                (attemptErr instanceof Error && attemptErr.name === 'AbortError'
+                  ? 'aborted'
+                  : 'error');
+              attemptLog.push({
+                model,
+                attempt: attemptNo,
+                status: rawStatus,
+                durationMs: Date.now() - attemptStartedAt,
+              });
+              throw attemptErr;
+            }
+          },
+          {
+            primaryModel: PRIMARY_GEMINI_MODEL,
+            fallbackModel: FALLBACK_GEMINI_MODEL,
+            maxRetries: 1,
+            baseDelayMs: 600,
+            jitterMaxMs: 300,
+          }
+        );
+
+        const { value: response, diagnostics } = await Promise.race([
+          generationPromise,
+          timeoutPromise,
+        ]).finally(() => {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+        });
+
+        latestDiagnostics = diagnostics;
+        currentStage = 'parse';
+
+        const firstCandidate = response.candidates?.[0];
+        const fallbackPartsText = Array.isArray(firstCandidate?.content?.parts)
+          ? firstCandidate.content.parts
+              .filter(
+                (p: { text?: unknown; thought?: boolean }) =>
+                  typeof p.text === 'string' && !p.thought
+              )
+              .map((p: { text?: string }) => p.text ?? '')
+              .join('')
+          : '';
+
+        const rawText = (response.text ?? fallbackPartsText ?? '').trim();
+        const parsedResult = parseComplaintGeminiOutput({
+          rawText,
+          hasVerifiedStatutes,
+        });
+
+        if (!parsedResult.ok) {
+          res.status(502).json({
+            error:
+              'The AI service returned an incomplete letter draft. Your form details are preserved — please click Retry.',
+            code: 'GEMINI_INTERNAL_ERROR',
+            errorCode: 'GEMINI_INTERNAL_ERROR',
+            retryable: true,
+          });
+          return;
+        }
+
+        console.info(
+          JSON.stringify({
+            event: 'complaint_gemini_success',
+            requestId,
+            complaintType: payload.complaintType,
+            outputLanguage: payload.outputLanguage,
+            primaryModel: diagnostics.primaryModel,
+            primaryStatus: diagnostics.primaryStatus,
+            fallbackAttempted: diagnostics.fallbackAttempted,
+            fallbackModel: diagnostics.fallbackModel,
+            fallbackStatus: diagnostics.fallbackStatus,
+            ragDurationMs,
+            totalDurationMs: Date.now() - requestStartedAt,
+            attemptLog,
+            finalCode: 'OK',
+            httpStatus: 200,
+          })
+        );
+
+        res.json({
+          letter: parsedResult.letterText,
+          letterText: parsedResult.letterText,
+          outputLanguage: payload.outputLanguage,
+          disclaimer: getComplaintDisclaimer(payload.outputLanguage),
+          hasVerifiedStatutes,
+          usedVerifiedSections: parsedResult.usedVerifiedSections,
+        });
+      } catch (innerError) {
+        const isTimeout = Boolean(
+          innerError &&
+            typeof innerError === 'object' &&
+            'isComplaintTimeout' in innerError &&
+            (innerError as { isComplaintTimeout?: boolean }).isComplaintTimeout
+        );
+        const totalDurationMs = Date.now() - requestStartedAt;
+
+        if (isTimeout) {
+          const currentAttempt = activeAttemptRef.current;
+          const inFlightSnapshot = currentAttempt
+            ? {
+                model: currentAttempt.model,
+                attempt: currentAttempt.attempt,
+                elapsedMs: Date.now() - currentAttempt.startedAt,
+              }
+            : null;
+          console.error(
+            JSON.stringify({
+              event: 'complaint_gemini_timeout',
+              requestId,
+              complaintType: payload.complaintType,
+              outputLanguage: payload.outputLanguage,
+              timedOutAtStage: currentStage,
+              ragDurationMs,
+              totalDurationMs,
+              attemptLog,
+              inFlightAttempt: inFlightSnapshot,
+              finalCode: 'MODEL_UNAVAILABLE',
+              httpStatus: 504,
+            })
+          );
+          res.status(504).json({
+            error:
+              'The letter generation request took longer than 30 seconds and was stopped. Your details have been preserved — please click Retry.',
+            code: 'MODEL_UNAVAILABLE',
+            errorCode: 'MODEL_UNAVAILABLE',
+            retryable: true,
+          });
+          return;
+        }
+
+        const classified =
+          innerError instanceof GeminiExecutionError
+            ? innerError.classified
+            : classifyGeminiError(innerError);
+        const attempts = innerError instanceof GeminiExecutionError ? innerError.attempts : 1;
+        const diagnostics =
+          innerError instanceof GeminiExecutionError && innerError.diagnostics
+            ? innerError.diagnostics
+            : latestDiagnostics;
+
+        console.error(
+          JSON.stringify({
+            event: 'complaint_gemini_error',
+            requestId,
+            complaintType: payload.complaintType,
+            outputLanguage: payload.outputLanguage,
+            stage: currentStage,
+            primaryModel: diagnostics.primaryModel,
+            primaryStatus: diagnostics.primaryStatus,
+            fallbackAttempted: diagnostics.fallbackAttempted,
+            fallbackModel: diagnostics.fallbackModel,
+            fallbackStatus: diagnostics.fallbackStatus,
+            finalCode: classified.code,
+            httpStatus: classified.httpStatus,
+            attempts,
+            ragDurationMs,
+            totalDurationMs,
+            attemptLog,
+          })
+        );
+
+        res.status(classified.httpStatus).json({
+          error: classified.userMessage,
+          code: classified.code,
+          errorCode: classified.code,
+          retryable: classified.retryable,
+        });
+      }
+    } catch (outerErr) {
+      console.error(
+        'Unhandled outer error in /api/complaint/generate:',
+        outerErr instanceof Error ? outerErr.message : outerErr
+      );
+      res.status(500).json({
+        error:
+          'An unexpected server error occurred while processing the complaint letter. Your form details are preserved — please click Retry.',
+        code: 'INTERNAL_ERROR',
+        errorCode: 'INTERNAL_ERROR',
+        retryable: true,
+      });
+    } finally {
+      if (callerKeyToClear) {
+        activeComplaintQueries.delete(callerKeyToClear);
+      }
     }
   });
 

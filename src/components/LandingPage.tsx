@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   BookOpen,
+  FileText,
   MessageSquare,
   Scale,
   ShieldCheck,
@@ -86,6 +87,48 @@ export function LandingPage({
 
   return (
     <div>
+      {/* Top Promotional Banner Card for Complaint Letter Generator */}
+      <section
+        aria-label="Complaint Letter Generator promotion"
+        className="border-b border-blue-200 bg-navy-50/70"
+      >
+        <div className="mx-auto max-w-[1200px] px-4 py-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col gap-4 rounded-xl border border-blue-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-navy-900 text-white">
+                <FileText className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-blue-700 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                    NEW
+                  </span>
+                  <h2 className="text-base font-bold text-navy-900">
+                    {language === 'bn'
+                      ? 'কর্মক্ষেত্রের অভিযোগপত্র জেনারেটর (বাংলা ও ইংরেজি)'
+                      : 'Complaint Letter Generator (বাংলা & English)'}
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 sm:text-sm">
+                  {language === 'bn'
+                    ? 'বকেয়া বেতন, ওভারটাইম, হঠাৎ চাকরিচ্যুতি বা ছুটি না পাওয়ার বিষয়ে HR-এর জন্য আনুষ্ঠানিক অভিযোগপত্র তৈরি করুন—PDF ও DOCX হিসেবে ডাউনলোডযোগ্য।'
+                    : 'Draft a respectful, editable workplace complaint letter for unpaid salary, overtime, termination, or leave—ready to copy, print, or download as PDF & DOCX.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('complaint-letter')}
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 self-start rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-navy-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:self-center"
+            >
+              {language === 'bn' ? 'অভিযোগপত্র তৈরি করুন' : 'Create Complaint Letter'}
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Hero Section */}
       <section className="border-b border-slate-200 bg-white">
         <div className="mx-auto max-w-[1200px] px-4 py-12 sm:px-6 lg:px-8 lg:py-16">

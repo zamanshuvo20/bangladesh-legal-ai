@@ -8,7 +8,7 @@ import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 
 // src/data/demoData.ts
@@ -1247,6 +1247,306 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
   };
 }
 
+// src/utils/complaintGenerator.ts
+var COMPLAINT_TYPES = [
+  {
+    value: "unpaid_salary",
+    labelEn: "Unpaid Salary",
+    labelBn: "\u09AC\u0995\u09C7\u09DF\u09BE \u09AC\u09C7\u09A4\u09A8 \u0993 \u09AE\u099C\u09C1\u09B0\u09BF",
+    searchKeywords: "unpaid salary wages payment seventh working day 123 \u09AE\u099C\u09C1\u09B0\u09BF \u09AA\u09B0\u09BF\u09B6\u09CB\u09A7"
+  },
+  {
+    value: "unpaid_overtime",
+    labelEn: "Unpaid Overtime",
+    labelBn: "\u09AC\u0995\u09C7\u09DF\u09BE \u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE \u09AD\u09BE\u09A4\u09BE",
+    searchKeywords: "overtime extra hours twice basic wage 100 108 \u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE \u0995\u09B0\u09CD\u09AE\u0998\u09A3\u09CD\u099F\u09BE"
+  },
+  {
+    value: "sudden_termination",
+    labelEn: "Sudden Termination",
+    labelBn: "\u09B9\u09A0\u09BE\u09CE \u099A\u09BE\u0995\u09B0\u09BF\u099A\u09CD\u09AF\u09C1\u09A4\u09BF",
+    searchKeywords: "termination dismissal retrenchment notice compensation 20 22 26 \u099A\u09BE\u0995\u09B0\u09BF \u0985\u09AC\u09B8\u09BE\u09A8"
+  },
+  {
+    value: "denied_leave",
+    labelEn: "Denied Leave",
+    labelBn: "\u099B\u09C1\u099F\u09BF \u09A8\u09BE\u09AE\u099E\u09CD\u099C\u09C1\u09B0",
+    searchKeywords: "leave casual sick annual earned holiday 115 116 117 \u099B\u09C1\u099F\u09BF \u09A8\u09C8\u09AE\u09BF\u09A4\u09CD\u09A4\u09BF\u0995"
+  },
+  {
+    value: "workplace_harassment",
+    labelEn: "Workplace Harassment",
+    labelBn: "\u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7 \u09B9\u09DF\u09B0\u09BE\u09A8\u09BF",
+    searchKeywords: "harassment dignity misconduct grievance discipline \u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7 \u09B9\u09DF\u09B0\u09BE\u09A8\u09BF \u0985\u09AD\u09BF\u09AF\u09CB\u0997"
+  },
+  {
+    value: "unsafe_workplace",
+    labelEn: "Unsafe Workplace",
+    labelBn: "\u0985\u09A8\u09BF\u09B0\u09BE\u09AA\u09A6 \u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0",
+    searchKeywords: "unsafe workplace safety health hazard ventilation fire exit 51 88 \u09A8\u09BF\u09B0\u09BE\u09AA\u09A4\u09CD\u09A4\u09BE \u09B8\u09CD\u09AC\u09BE\u09B8\u09CD\u09A5\u09CD\u09AF"
+  },
+  {
+    value: "other",
+    labelEn: "Other",
+    labelBn: "\u0985\u09A8\u09CD\u09AF\u09BE\u09A8\u09CD\u09AF \u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0 \u09B8\u0982\u0995\u09CD\u09B0\u09BE\u09A8\u09CD\u09A4 \u0985\u09AD\u09BF\u09AF\u09CB\u0997",
+    searchKeywords: "workplace complaint grievance appointment employment \u0985\u09A7\u09BF\u0995\u09BE\u09B0 \u0985\u09AD\u09BF\u09AF\u09CB\u0997"
+  }
+];
+var COMPLAINT_DISCLAIMER_EN = "This is an AI-generated draft for informational purposes only. It is not a substitute for professional legal advice. Please review the letter before submitting it.";
+var COMPLAINT_DISCLAIMER_BN = "\u098F\u099F\u09BF \u0995\u09C7\u09AC\u09B2 \u09A4\u09A5\u09CD\u09AF\u0997\u09A4 \u09B8\u09B9\u09BE\u09DF\u09A4\u09BE\u09B0 \u099C\u09A8\u09CD\u09AF \u098F\u0986\u0987-\u09A4\u09C8\u09B0\u09BF\u0995\u09C3\u09A4 \u098F\u0995\u099F\u09BF \u0996\u09B8\u09DC\u09BE\u0964 \u098F\u099F\u09BF \u0995\u09CB\u09A8\u09CB \u09AA\u09C7\u09B6\u09BE\u09A6\u09BE\u09B0 \u0986\u0987\u09A8\u09BF \u09AA\u09B0\u09BE\u09AE\u09B0\u09CD\u09B6\u09C7\u09B0 \u09AC\u09BF\u0995\u09B2\u09CD\u09AA \u09A8\u09DF\u0964 \u099C\u09AE\u09BE \u09A6\u09C7\u0993\u09DF\u09BE\u09B0 \u0986\u0997\u09C7 \u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u099A\u09BF\u09A0\u09BF\u099F\u09BF \u09AD\u09BE\u09B2\u09CB\u09AD\u09BE\u09AC\u09C7 \u09AA\u09B0\u09CD\u09AF\u09BE\u09B2\u09CB\u099A\u09A8\u09BE \u0995\u09B0\u09C1\u09A8\u0964";
+var COMPLAINT_FIELD_LIMITS = {
+  workplaceNameMin: 2,
+  workplaceNameMax: 160,
+  employeeNameMin: 2,
+  employeeNameMax: 120,
+  designationMin: 2,
+  designationMax: 120,
+  incidentDescriptionMin: 20,
+  incidentDescriptionMax: 4e3
+};
+function isValidComplaintType(value) {
+  return typeof value === "string" && COMPLAINT_TYPES.some((option) => option.value === value);
+}
+function getComplaintTypeLabel(type, language) {
+  const match = COMPLAINT_TYPES.find((item) => item.value === type);
+  if (!match) return type;
+  return language === "bn" ? match.labelBn : match.labelEn;
+}
+function getComplaintDisclaimer(language) {
+  return language === "bn" ? COMPLAINT_DISCLAIMER_BN : COMPLAINT_DISCLAIMER_EN;
+}
+function normalizeWhitespace(value) {
+  return value.replace(/\r\n/g, "\n").trim();
+}
+function validateComplaintForm(input, uiLanguage) {
+  const isBn = uiLanguage === "bn";
+  const errors = {};
+  const workplaceName = normalizeWhitespace(input.workplaceName ?? "");
+  const employeeName = normalizeWhitespace(input.employeeName ?? "");
+  const designation = normalizeWhitespace(input.designation ?? "");
+  const incidentDescription = normalizeWhitespace(input.incidentDescription ?? "");
+  if (!workplaceName) {
+    errors.workplaceName = isBn ? "\u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u0995\u09B0\u09CD\u09AE\u09B8\u09CD\u09A5\u09B2 \u09AC\u09BE \u09AA\u09CD\u09B0\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8\u09C7\u09B0 \u09A8\u09BE\u09AE \u09B2\u09BF\u0996\u09C1\u09A8\u0964" : "Please enter the workplace or organization name.";
+  } else if (workplaceName.length < COMPLAINT_FIELD_LIMITS.workplaceNameMin) {
+    errors.workplaceName = isBn ? "\u0995\u09B0\u09CD\u09AE\u09B8\u09CD\u09A5\u09B2\u09C7\u09B0 \u09A8\u09BE\u09AE \u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E8 \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "Workplace name must be at least 2 characters.";
+  } else if (workplaceName.length > COMPLAINT_FIELD_LIMITS.workplaceNameMax) {
+    errors.workplaceName = isBn ? `\u0995\u09B0\u09CD\u09AE\u09B8\u09CD\u09A5\u09B2\u09C7\u09B0 \u09A8\u09BE\u09AE \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A ${COMPLAINT_FIELD_LIMITS.workplaceNameMax} \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964` : `Workplace name must be ${COMPLAINT_FIELD_LIMITS.workplaceNameMax} characters or fewer.`;
+  }
+  if (!employeeName) {
+    errors.employeeName = isBn ? "\u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u0995\u09B0\u09CD\u09AE\u099A\u09BE\u09B0\u09C0\u09B0 \u09AA\u09C2\u09B0\u09CD\u09A3 \u09A8\u09BE\u09AE \u09B2\u09BF\u0996\u09C1\u09A8\u0964" : "Please enter the employee name.";
+  } else if (employeeName.length < COMPLAINT_FIELD_LIMITS.employeeNameMin) {
+    errors.employeeName = isBn ? "\u0995\u09B0\u09CD\u09AE\u099A\u09BE\u09B0\u09C0\u09B0 \u09A8\u09BE\u09AE \u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E8 \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "Employee name must be at least 2 characters.";
+  } else if (employeeName.length > COMPLAINT_FIELD_LIMITS.employeeNameMax) {
+    errors.employeeName = isBn ? `\u0995\u09B0\u09CD\u09AE\u099A\u09BE\u09B0\u09C0\u09B0 \u09A8\u09BE\u09AE \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A ${COMPLAINT_FIELD_LIMITS.employeeNameMax} \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964` : `Employee name must be ${COMPLAINT_FIELD_LIMITS.employeeNameMax} characters or fewer.`;
+  }
+  if (!designation) {
+    errors.designation = isBn ? "\u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09A6\u09AC\u09BF \u09AC\u09BE \u0995\u09BE\u099C\u09C7\u09B0 \u09A7\u09B0\u09A8 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" : "Please enter the employee designation or job role.";
+  } else if (designation.length < COMPLAINT_FIELD_LIMITS.designationMin) {
+    errors.designation = isBn ? "\u09AA\u09A6\u09AC\u09BF \u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E8 \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "Designation must be at least 2 characters.";
+  } else if (designation.length > COMPLAINT_FIELD_LIMITS.designationMax) {
+    errors.designation = isBn ? `\u09AA\u09A6\u09AC\u09BF \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A ${COMPLAINT_FIELD_LIMITS.designationMax} \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964` : `Designation must be ${COMPLAINT_FIELD_LIMITS.designationMax} characters or fewer.`;
+  }
+  if (!isValidComplaintType(input.complaintType)) {
+    errors.complaintType = isBn ? "\u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u0985\u09AD\u09BF\u09AF\u09CB\u0997\u09C7\u09B0 \u098F\u0995\u099F\u09BF \u09A7\u09B0\u09A8 \u09A8\u09BF\u09B0\u09CD\u09AC\u09BE\u099A\u09A8 \u0995\u09B0\u09C1\u09A8\u0964" : "Please select a complaint type.";
+  }
+  if (!incidentDescription) {
+    errors.incidentDescription = isBn ? "\u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u0998\u099F\u09A8\u09BE\u09B0 \u09AC\u09BF\u09B8\u09CD\u09A4\u09BE\u09B0\u09BF\u09A4 \u09AC\u09BF\u09AC\u09B0\u09A3 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" : "Please describe the workplace incident and relevant facts.";
+  } else if (incidentDescription.length < COMPLAINT_FIELD_LIMITS.incidentDescriptionMin) {
+    errors.incidentDescription = isBn ? "\u0998\u099F\u09A8\u09BE\u09B0 \u09AC\u09BF\u09AC\u09B0\u09A3 \u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E8\u09E6 \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7 \u09AF\u09BE\u09A4\u09C7 \u09B8\u09A0\u09BF\u0995 \u099A\u09BF\u09A0\u09BF \u09A4\u09C8\u09B0\u09BF \u0995\u09B0\u09BE \u09AF\u09BE\u09DF\u0964" : "Please provide at least 20 characters describing what happened.";
+  } else if (incidentDescription.length > COMPLAINT_FIELD_LIMITS.incidentDescriptionMax) {
+    errors.incidentDescription = isBn ? `\u0998\u099F\u09A8\u09BE\u09B0 \u09AC\u09BF\u09AC\u09B0\u09A3 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A ${COMPLAINT_FIELD_LIMITS.incidentDescriptionMax} \u0985\u0995\u09CD\u09B7\u09B0\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964` : `Incident description must be ${COMPLAINT_FIELD_LIMITS.incidentDescriptionMax} characters or fewer.`;
+  }
+  if (input.outputLanguage !== "en" && input.outputLanguage !== "bn") {
+    errors.outputLanguage = isBn ? "\u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u099A\u09BF\u09A0\u09BF\u09B0 \u09AD\u09BE\u09B7\u09BE \u09A8\u09BF\u09B0\u09CD\u09AC\u09BE\u099A\u09A8 \u0995\u09B0\u09C1\u09A8\u0964" : "Please choose an output language.";
+  }
+  if (Object.keys(errors).length > 0 || !isValidComplaintType(input.complaintType)) {
+    return { valid: false, errors };
+  }
+  return {
+    valid: true,
+    errors: {},
+    sanitized: {
+      workplaceName,
+      employeeName,
+      designation,
+      complaintType: input.complaintType,
+      incidentDescription,
+      outputLanguage: input.outputLanguage
+    }
+  };
+}
+function stripControlChars(value) {
+  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+}
+function validateComplaintServerPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { valid: false, error: "Invalid complaint request payload." };
+  }
+  const raw = body;
+  const outputLanguage = raw.outputLanguage === "bn" ? "bn" : raw.outputLanguage === "en" ? "en" : "en";
+  if (raw.outputLanguage !== "en" && raw.outputLanguage !== "bn") {
+    return {
+      valid: false,
+      error: 'Output language must be either "en" or "bn".'
+    };
+  }
+  const candidate = {
+    workplaceName: typeof raw.workplaceName === "string" ? stripControlChars(raw.workplaceName) : "",
+    employeeName: typeof raw.employeeName === "string" ? stripControlChars(raw.employeeName) : "",
+    designation: typeof raw.designation === "string" ? stripControlChars(raw.designation) : "",
+    complaintType: isValidComplaintType(raw.complaintType) ? raw.complaintType : "",
+    incidentDescription: typeof raw.incidentDescription === "string" ? stripControlChars(raw.incidentDescription) : "",
+    outputLanguage
+  };
+  const result = validateComplaintForm(candidate, outputLanguage);
+  if (!result.valid || !result.sanitized) {
+    const firstError = Object.values(result.errors).find(Boolean) || "Please provide all required complaint letter details.";
+    return { valid: false, error: firstError };
+  }
+  return { valid: true, data: result.sanitized };
+}
+function buildComplaintRagQuery(payload) {
+  const option = COMPLAINT_TYPES.find((item) => item.value === payload.complaintType);
+  const typeKeywords = option?.searchKeywords ?? payload.complaintType;
+  return `${typeKeywords} ${payload.incidentDescription.slice(0, 600)}`.trim();
+}
+function formatLetterDate(date, language) {
+  try {
+    return new Intl.DateTimeFormat(language === "bn" ? "bn-BD" : "en-GB", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "Asia/Dhaka"
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+function buildComplaintGenerationPrompt(params) {
+  const { payload, verifiedStatuteContext, hasVerifiedStatutes, todayFormatted } = params;
+  const complaintLabel = getComplaintTypeLabel(
+    payload.complaintType,
+    payload.outputLanguage
+  );
+  const targetLanguageLabel = payload.outputLanguage === "bn" ? "Bangla (\u09AC\u09BE\u0982\u09B2\u09BE Unicode)" : "English";
+  const legalGroundingRules = hasVerifiedStatutes ? `VERIFIED LEGAL GROUNDING RULES:
+- Verified and published excerpts from the Bangladesh Labour Act, 2006 retrieved from the knowledge base are provided below.
+- You may reference ONLY the exact section numbers and statutory rights explicitly supported by those verified excerpts, if relevant to the worker's complaint.
+- NEVER invent, guess, or cite any section number that does not appear in the verified excerpts below.
+- Clearly distinguish verified statutory provisions from general workplace recommendations or requested remedies.
+- Do NOT declare as a legal certainty that a violation occurred; frame the complaint respectfully around the employee's stated facts and request review/redress.` : `VERIFIED LEGAL GROUNDING RULES:
+- NO verified published Bangladesh Labour Act section excerpts were retrieved for this request.
+- CRITICAL ANTI-HALLUCINATION RULE: Do NOT fabricate, guess, or cite ANY section numbers (for example, do not insert "Section 123", "Section 108", "Section 20", etc.) or quote unverified statutory text.
+- Omit specific section numbers entirely rather than guessing. You may refer respectfully and generally to fair workplace standards and applicable provisions of the Bangladesh Labour Act, 2006 without inventing section numbers.
+- Clearly distinguish general workplace expectations or recommendations from verified statutory claims, and do not assume every complaint automatically constitutes a legal violation.`;
+  const systemInstruction = `You are a careful, worker-friendly legal drafting assistant for Bangladesh workplace complaints.
+Your task is to draft a formal, respectful, non-aggressive complaint letter in ${targetLanguageLabel} based STRICTLY on the user's submitted details.
+
+MANDATORY ACCURACY & FACT-PRESERVATION RULES:
+1. NEVER invent incident dates, salary amounts, overtime hours, supervisor names, witness names, contract terms, or events that the user did not provide.
+2. Preserve the user's original facts and meaning accurately. If a specific detail (such as recipient title or exact office address) was not provided, use a clean generic placeholder such as "Human Resources Department / Management" (or \u09AC\u09BE\u0982\u09B2\u09BE equivalent) rather than fabricating fake names.
+3. Keep the tone formal, polite, calm, and constructive\u2014suitable for submission to an employer's HR department, management, or a workplace grievance committee.
+4. Write the ENTIRE letter in ${targetLanguageLabel}.
+5. ${legalGroundingRules}
+
+REQUIRED 10-PART DOCUMENT STRUCTURE (in order, clearly formatted with clean line breaks):
+1. Date (${todayFormatted})
+2. Recipient (e.g., To, The Management / Human Resources Department, ${payload.workplaceName})
+3. Subject (concise, formal subject line reflecting ${complaintLabel})
+4. Formal opening (e.g., Dear Sir/Madam, or \u09AE\u09B9\u09CB\u09A6\u09DF,)
+5. Employee and workplace details (Employee Name, Designation, Workplace Name)
+6. Clear description of the complaint and relevant facts (using only the submitted incident description)
+7. Relevant Bangladesh Labour Act, 2006 context, where applicable (strictly following the Verified Legal Grounding Rules above, and clearly distinguishing statutory rights from general requests)
+8. Requested remedy or corrective action (respectful, practical resolution requested)
+9. Formal closing
+10. Employee signature block (Signature line, Employee Name, Designation, Workplace Name, Date)
+
+VERIFIED STATUTORY EXCERPTS:
+${hasVerifiedStatutes ? verifiedStatuteContext : "None retrieved \u2014 omit specific section numbers."}`;
+  const structuredSummary = {
+    date: todayFormatted,
+    outputLanguage: targetLanguageLabel,
+    workplaceName: payload.workplaceName,
+    employeeName: payload.employeeName,
+    designation: payload.designation,
+    complaintType: complaintLabel,
+    incidentDescription: payload.incidentDescription
+  };
+  const userPrompt = `Draft the formal complaint letter using ONLY the structured record below:
+${JSON.stringify(
+    structuredSummary,
+    null,
+    2
+  )}`;
+  return { systemInstruction, userPrompt };
+}
+function parseComplaintGeminiOutput(params) {
+  const trimmed = (params.rawText ?? "").trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      letterText: "",
+      usedVerifiedSections: [],
+      reason: "empty_output"
+    };
+  }
+  let cleaned = trimmed;
+  const fenceMatch = trimmed.match(/^```(?:json|markdown)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch && fenceMatch[1]) {
+    cleaned = fenceMatch[1].trim();
+  }
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed;
+      const extracted = typeof record.letterText === "string" && record.letterText.trim() ? record.letterText.trim() : typeof record.letter === "string" && record.letter.trim() ? record.letter.trim() : "";
+      if (extracted) {
+        const usedVerifiedSections = params.hasVerifiedStatutes ? (Array.isArray(record.usedVerifiedSections) ? record.usedVerifiedSections.filter((s) => typeof s === "string" && s.trim().length > 0).map((s) => s.trim()) : []).slice(0, 8) : [];
+        return {
+          ok: true,
+          letterText: extracted,
+          usedVerifiedSections,
+          reason: "ok"
+        };
+      }
+    }
+  } catch {
+  }
+  if (cleaned.length > 0) {
+    let usedVerifiedSections = [];
+    if (params.hasVerifiedStatutes) {
+      const sectionMatches = cleaned.match(/(?:Section|ধারা)\s*(\d+[A-Za-z]?|[০-৯]+[ক-হ]?)/gi);
+      if (sectionMatches) {
+        usedVerifiedSections = Array.from(new Set(sectionMatches.map((s) => s.trim()))).slice(0, 8);
+      }
+    }
+    return {
+      ok: true,
+      letterText: cleaned,
+      usedVerifiedSections,
+      reason: "raw_text_fallback"
+    };
+  }
+  return {
+    ok: false,
+    letterText: "",
+    usedVerifiedSections: [],
+    reason: "empty_output"
+  };
+}
+var textEncoder = new TextEncoder();
+var CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) {
+      c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
 // src/utils/geminiReliability.ts
 var PRIMARY_GEMINI_MODEL = "gemini-3.7-flash";
 var FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -1606,6 +1906,9 @@ async function executeGeminiWithQuotaFallback(operation, options = {}) {
 // server.ts
 var activeAssistantQueries = /* @__PURE__ */ new Map();
 var ASSISTANT_IN_FLIGHT_TTL_MS = 12e4;
+var activeComplaintQueries = /* @__PURE__ */ new Map();
+var COMPLAINT_IN_FLIGHT_TTL_MS = 35e3;
+var COMPLAINT_SERVER_TIMEOUT_MS = 27500;
 dotenv.config();
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
@@ -2271,6 +2574,372 @@ ${stage2Analyze.plainExplanation}`,
     });
   } finally {
     activeAssistantQueries.delete(decodedToken.uid);
+  }
+});
+async function fetchPublishedStatutesForComplaint(params) {
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2e3);
+  try {
+    const headers = {
+      "Content-Type": "application/json"
+    };
+    if (params.idToken) {
+      headers.Authorization = `Bearer ${params.idToken}`;
+    }
+    const resp = await fetch(`${baseUrl}:runQuery`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(
+        buildPublishedOnlyRunQueryPayload({
+          collectionId: "labour_sections",
+          limit: 150,
+          useOrderBy: false
+        })
+      ),
+      signal: controller.signal
+    });
+    if (!resp.ok) {
+      return { contextText: "", hasVerifiedStatutes: false };
+    }
+    const rows = await resp.json();
+    const candidates = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const docItem = row?.document;
+      const f = docItem?.fields;
+      if (!docItem || !isRecordEligibleForWorkerRag(f) || !f) continue;
+      const nameParts = (docItem.name ?? "").split("/").filter(Boolean);
+      const docId = nameParts[nameParts.length - 1] ?? "";
+      if (!docId) continue;
+      const keywords = f.keywords?.arrayValue?.values?.map((v) => v.stringValue ?? "").filter(Boolean) ?? [];
+      candidates.push({
+        id: docId,
+        sectionNumber: f.sectionNumber?.stringValue ?? "Section",
+        chapterLabel: `${f.chapterNumber?.stringValue ?? ""} ${f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ""}`.trim(),
+        title: f.sectionTitle?.stringValue ?? f.titleEn?.stringValue ?? f.titleBn?.stringValue ?? "",
+        textEn: f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? "",
+        textBn: f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? "",
+        keywords,
+        sourceType: "verified_statute",
+        sourcePage: f.sourcePage?.integerValue ? Number(f.sourcePage.integerValue) : void 0
+      });
+    }
+    if (candidates.length === 0) {
+      return { contextText: "", hasVerifiedStatutes: false };
+    }
+    const { ranked, hasVerifiedStatutes } = rankLegalContextItems(
+      params.ragQuery,
+      candidates,
+      6
+    );
+    if (!hasVerifiedStatutes || ranked.length === 0) {
+      return { contextText: "", hasVerifiedStatutes: false };
+    }
+    const contextText = ranked.map(
+      (item) => [
+        `${item.chapterLabel} \xB7 ${item.sectionNumber}`,
+        item.title ? `Title: ${item.title}` : "",
+        item.textEn ? `English Text: ${item.textEn}` : "",
+        item.textBn ? `Bangla Text: ${item.textBn}` : ""
+      ].filter(Boolean).join("\n")
+    ).join("\n\n---\n\n");
+    return { contextText, hasVerifiedStatutes: true };
+  } catch {
+    return { contextText: "", hasVerifiedStatutes: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) => {
+  res.setHeader("Content-Type", "application/json");
+  let callerKeyToClear;
+  try {
+    const validation = validateComplaintServerPayload(req.body);
+    if (!validation.valid) {
+      res.status(400).json({
+        error: validation.error,
+        code: "INVALID_INPUT",
+        errorCode: "INVALID_INPUT",
+        retryable: false
+      });
+      return;
+    }
+    const payload = validation.data;
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      res.status(503).json({
+        error: "Complaint Letter Generator AI service is temporarily unconfigured on the server. Please try again later.",
+        code: "GEMINI_INTERNAL_ERROR",
+        errorCode: "GEMINI_INTERNAL_ERROR",
+        retryable: false
+      });
+      return;
+    }
+    let optionalIdToken;
+    const callerKey = `ip:${(typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",")[0].trim() : req.ip) || "anonymous"}`;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+      const candidateToken = authHeader.slice("Bearer ".length).trim();
+      if (candidateToken) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(candidateToken);
+          optionalIdToken = candidateToken;
+          callerKeyToClear = `uid:${decoded.uid}`;
+        } catch {
+          callerKeyToClear = callerKey;
+        }
+      } else {
+        callerKeyToClear = callerKey;
+      }
+    } else {
+      callerKeyToClear = callerKey;
+    }
+    const activeKey = callerKeyToClear;
+    const nowMs = Date.now();
+    const existingStart = activeComplaintQueries.get(activeKey);
+    if (typeof existingStart === "number" && nowMs - existingStart < COMPLAINT_IN_FLIGHT_TTL_MS) {
+      res.status(429).json({
+        error: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+        code: "CONCURRENT_REQUEST",
+        errorCode: "CONCURRENT_REQUEST",
+        retryable: false
+      });
+      return;
+    }
+    const requestId = crypto.randomUUID();
+    const requestStartedAt = Date.now();
+    activeComplaintQueries.set(activeKey, nowMs);
+    const attemptLog = [];
+    const activeAttemptRef = { current: null };
+    let currentStage = "rag";
+    let ragDurationMs = 0;
+    const geminiAbortController = new AbortController();
+    let latestDiagnostics = {
+      primaryModel: PRIMARY_GEMINI_MODEL,
+      primaryStatus: "unknown",
+      fallbackAttempted: false,
+      fallbackModel: null,
+      fallbackStatus: null
+    };
+    try {
+      const ragStartedAt = Date.now();
+      const ragQuery = buildComplaintRagQuery(payload);
+      const { contextText, hasVerifiedStatutes } = await fetchPublishedStatutesForComplaint({
+        ragQuery,
+        idToken: optionalIdToken
+      });
+      ragDurationMs = Date.now() - ragStartedAt;
+      const todayFormatted = formatLetterDate(/* @__PURE__ */ new Date(), payload.outputLanguage);
+      const { systemInstruction, userPrompt } = buildComplaintGenerationPrompt({
+        payload,
+        verifiedStatuteContext: contextText,
+        hasVerifiedStatutes,
+        todayFormatted
+      });
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build"
+          }
+        }
+      });
+      currentStage = "gemini";
+      let timeoutHandle;
+      const timeoutPromise = new Promise((_resolve, reject) => {
+        timeoutHandle = setTimeout(() => {
+          geminiAbortController.abort();
+          const err = new Error(
+            "Complaint letter generation timed out before completing."
+          );
+          err.status = 504;
+          err.isComplaintTimeout = true;
+          reject(err);
+        }, COMPLAINT_SERVER_TIMEOUT_MS);
+      });
+      let attemptCounter = 0;
+      const generationPromise = executeGeminiWithQuotaFallback(
+        async (model) => {
+          attemptCounter += 1;
+          const attemptNo = attemptCounter;
+          const attemptStartedAt = Date.now();
+          activeAttemptRef.current = {
+            model,
+            attempt: attemptNo,
+            startedAt: attemptStartedAt
+          };
+          try {
+            const resObj = await ai.models.generateContent({
+              model,
+              contents: userPrompt,
+              config: {
+                abortSignal: geminiAbortController.signal,
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+              }
+            });
+            activeAttemptRef.current = null;
+            attemptLog.push({
+              model,
+              attempt: attemptNo,
+              status: 200,
+              durationMs: Date.now() - attemptStartedAt
+            });
+            return resObj;
+          } catch (attemptErr) {
+            activeAttemptRef.current = null;
+            const rawStatus = attemptErr?.status ?? attemptErr?.statusCode ?? (attemptErr instanceof Error && attemptErr.name === "AbortError" ? "aborted" : "error");
+            attemptLog.push({
+              model,
+              attempt: attemptNo,
+              status: rawStatus,
+              durationMs: Date.now() - attemptStartedAt
+            });
+            throw attemptErr;
+          }
+        },
+        {
+          primaryModel: PRIMARY_GEMINI_MODEL,
+          fallbackModel: FALLBACK_GEMINI_MODEL,
+          maxRetries: 1,
+          baseDelayMs: 600,
+          jitterMaxMs: 300
+        }
+      );
+      const { value: response, diagnostics } = await Promise.race([
+        generationPromise,
+        timeoutPromise
+      ]).finally(() => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      });
+      latestDiagnostics = diagnostics;
+      currentStage = "parse";
+      const firstCandidate = response.candidates?.[0];
+      const fallbackPartsText = Array.isArray(firstCandidate?.content?.parts) ? firstCandidate.content.parts.filter(
+        (p) => typeof p.text === "string" && !p.thought
+      ).map((p) => p.text ?? "").join("") : "";
+      const rawText = (response.text ?? fallbackPartsText ?? "").trim();
+      const parsedResult = parseComplaintGeminiOutput({
+        rawText,
+        hasVerifiedStatutes
+      });
+      if (!parsedResult.ok) {
+        res.status(502).json({
+          error: "The AI service returned an incomplete letter draft. Your form details are preserved \u2014 please click Retry.",
+          code: "GEMINI_INTERNAL_ERROR",
+          errorCode: "GEMINI_INTERNAL_ERROR",
+          retryable: true
+        });
+        return;
+      }
+      console.info(
+        JSON.stringify({
+          event: "complaint_gemini_success",
+          requestId,
+          complaintType: payload.complaintType,
+          outputLanguage: payload.outputLanguage,
+          primaryModel: diagnostics.primaryModel,
+          primaryStatus: diagnostics.primaryStatus,
+          fallbackAttempted: diagnostics.fallbackAttempted,
+          fallbackModel: diagnostics.fallbackModel,
+          fallbackStatus: diagnostics.fallbackStatus,
+          ragDurationMs,
+          totalDurationMs: Date.now() - requestStartedAt,
+          attemptLog,
+          finalCode: "OK",
+          httpStatus: 200
+        })
+      );
+      res.json({
+        letter: parsedResult.letterText,
+        letterText: parsedResult.letterText,
+        outputLanguage: payload.outputLanguage,
+        disclaimer: getComplaintDisclaimer(payload.outputLanguage),
+        hasVerifiedStatutes,
+        usedVerifiedSections: parsedResult.usedVerifiedSections
+      });
+    } catch (innerError) {
+      const isTimeout = Boolean(
+        innerError && typeof innerError === "object" && "isComplaintTimeout" in innerError && innerError.isComplaintTimeout
+      );
+      const totalDurationMs = Date.now() - requestStartedAt;
+      if (isTimeout) {
+        const currentAttempt = activeAttemptRef.current;
+        const inFlightSnapshot = currentAttempt ? {
+          model: currentAttempt.model,
+          attempt: currentAttempt.attempt,
+          elapsedMs: Date.now() - currentAttempt.startedAt
+        } : null;
+        console.error(
+          JSON.stringify({
+            event: "complaint_gemini_timeout",
+            requestId,
+            complaintType: payload.complaintType,
+            outputLanguage: payload.outputLanguage,
+            timedOutAtStage: currentStage,
+            ragDurationMs,
+            totalDurationMs,
+            attemptLog,
+            inFlightAttempt: inFlightSnapshot,
+            finalCode: "MODEL_UNAVAILABLE",
+            httpStatus: 504
+          })
+        );
+        res.status(504).json({
+          error: "The letter generation request took longer than 30 seconds and was stopped. Your details have been preserved \u2014 please click Retry.",
+          code: "MODEL_UNAVAILABLE",
+          errorCode: "MODEL_UNAVAILABLE",
+          retryable: true
+        });
+        return;
+      }
+      const classified = innerError instanceof GeminiExecutionError ? innerError.classified : classifyGeminiError(innerError);
+      const attempts = innerError instanceof GeminiExecutionError ? innerError.attempts : 1;
+      const diagnostics = innerError instanceof GeminiExecutionError && innerError.diagnostics ? innerError.diagnostics : latestDiagnostics;
+      console.error(
+        JSON.stringify({
+          event: "complaint_gemini_error",
+          requestId,
+          complaintType: payload.complaintType,
+          outputLanguage: payload.outputLanguage,
+          stage: currentStage,
+          primaryModel: diagnostics.primaryModel,
+          primaryStatus: diagnostics.primaryStatus,
+          fallbackAttempted: diagnostics.fallbackAttempted,
+          fallbackModel: diagnostics.fallbackModel,
+          fallbackStatus: diagnostics.fallbackStatus,
+          finalCode: classified.code,
+          httpStatus: classified.httpStatus,
+          attempts,
+          ragDurationMs,
+          totalDurationMs,
+          attemptLog
+        })
+      );
+      res.status(classified.httpStatus).json({
+        error: classified.userMessage,
+        code: classified.code,
+        errorCode: classified.code,
+        retryable: classified.retryable
+      });
+    }
+  } catch (outerErr) {
+    console.error(
+      "Unhandled outer error in /api/complaint/generate:",
+      outerErr instanceof Error ? outerErr.message : outerErr
+    );
+    res.status(500).json({
+      error: "An unexpected server error occurred while processing the complaint letter. Your form details are preserved \u2014 please click Retry.",
+      code: "INTERNAL_ERROR",
+      errorCode: "INTERNAL_ERROR",
+      retryable: true
+    });
+  } finally {
+    if (callerKeyToClear) {
+      activeComplaintQueries.delete(callerKeyToClear);
+    }
   }
 });
 app.use("/api", (req, res) => {

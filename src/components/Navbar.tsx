@@ -11,7 +11,12 @@ interface NavbarProps {
 export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const navLinks: Array<{ id: AppPage; label: string }> = [
+  const navLinks: Array<{
+    id: AppPage;
+    label: string;
+    isFeatured?: boolean;
+  }> = [
+    { id: 'complaint-letter', label: 'Complaint Letter', isFeatured: true },
     { id: 'landing', label: 'Home' },
     { id: 'assistant', label: 'AI Assistant' },
     { id: 'faq', label: 'FAQ Library' },
@@ -37,10 +42,37 @@ export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+          className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600"
         >
           {navLinks.map((link) => {
             const isActive = activePage === link.id;
+            if (link.isFeatured) {
+              return (
+                <button
+                  key={link.id}
+                  type="button"
+                  onClick={() => handleSelect(link.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                    isActive
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-blue-200 bg-blue-50 text-navy-900 hover:border-blue-700 hover:bg-blue-100/70'
+                  }`}
+                >
+                  <span>{link.label}</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
+                      isActive
+                        ? 'bg-white text-blue-800'
+                        : 'bg-blue-700 text-white'
+                    }`}
+                  >
+                    NEW
+                  </span>
+                </button>
+              );
+            }
+
             return (
               <button
                 key={link.id}
@@ -96,13 +128,20 @@ export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
                   type="button"
                   onClick={() => handleSelect(link.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm font-medium ${
+                  className={`flex min-h-[44px] items-center justify-between rounded-lg px-3 text-left text-sm font-medium ${
                     isActive
                       ? 'bg-navy-50 font-semibold text-navy-900'
+                      : link.isFeatured
+                      ? 'bg-blue-50/70 font-semibold text-navy-900 hover:bg-blue-50'
                       : 'text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  {link.label}
+                  <span>{link.label}</span>
+                  {link.isFeatured && (
+                    <span className="rounded bg-blue-700 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                      NEW
+                    </span>
+                  )}
                 </button>
               );
             })}

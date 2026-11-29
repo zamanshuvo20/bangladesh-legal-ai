@@ -1,0 +1,289 @@
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  Download,
+  FileText,
+  Printer,
+  RefreshCw,
+} from 'lucide-react';
+import { useState } from 'react';
+import type { Language } from '../../types/legal';
+import {
+  copyComplaintLetter,
+  downloadComplaintDocx,
+  downloadComplaintPdf,
+} from '../../utils/complaintExport';
+import {
+  getComplaintDisclaimer,
+  type ComplaintLanguage,
+} from '../../utils/complaintGenerator';
+
+interface ComplaintResultProps {
+  letterText: string;
+  outputLanguage: ComplaintLanguage;
+  uiLanguage: Language;
+  employeeName: string;
+  hasVerifiedStatutes: boolean;
+  usedVerifiedSections: string[];
+  isGenerating: boolean;
+  onLetterChange: (updated: string) => void;
+  onRegenerate: () => void;
+}
+
+export function ComplaintResult({
+  letterText,
+  outputLanguage,
+  uiLanguage,
+  employeeName,
+  hasVerifiedStatutes,
+  usedVerifiedSections,
+  isGenerating,
+  onLetterChange,
+  onRegenerate,
+}: ComplaintResultProps) {
+  const [copied, setCopied] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const isBn = uiLanguage === 'bn';
+  const disclaimerText = getComplaintDisclaimer(outputLanguage);
+
+  const handleCopy = async () => {
+    setExportError(null);
+    try {
+      await copyComplaintLetter(letterText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setExportError(
+        isBn
+          ? 'ক্লিপবোর্ডে কপি করা যায়নি। টেক্সট বক্স থেকে সরাসরি কপি করুন।'
+          : 'Unable to copy automatically. Please select and copy from the letter editor.'
+      );
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    setExportError(null);
+    setExportingPdf(true);
+    try {
+      await downloadComplaintPdf({
+        letterText,
+        language: outputLanguage,
+        employeeName,
+      });
+    } catch {
+      setExportError(
+        isBn
+          ? 'PDF ডাউনলোড করতে সমস্যা হয়েছে। অনুগ্রহ করে Print বা DOCX ব্যবহার করুন।'
+          : 'Unable to generate PDF in this browser. You can use Print Letter or Download DOCX.'
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleDownloadDocx = () => {
+    setExportError(null);
+    try {
+      downloadComplaintDocx({
+        letterText,
+        language: outputLanguage,
+        employeeName,
+      });
+    } catch {
+      setExportError(
+        isBn
+          ? 'DOCX ডাউনলোড করতে সমস্যা হয়েছে।'
+          : 'Unable to generate DOCX file right now.'
+      );
+    }
+  };
+
+  const handlePrint = () => {
+    setExportError(null);
+    document.body.classList.add('printing-complaint-letter');
+    const cleanup = () => {
+      document.body.classList.remove('printing-complaint-letter');
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    setTimeout(cleanup, 1500);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="no-print rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="flex flex-col gap-4 border-b border-slate-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-navy-900">
+              {isBn
+                ? '২. তৈরি করা অভিযোগপত্র (সম্পাদনাযোগ্য)'
+                : '2. Generated Complaint Letter (Editable)'}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              {isBn
+                ? 'প্রয়োজন অনুযায়ী নিচের খসড়াটি সরাসরি সম্পাদনা করে কপি বা ডাউনলোড করুন।'
+                : 'Review and edit any line directly before copying, downloading, or printing.'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={isGenerating}
+            onClick={onRegenerate}
+            className="inline-flex min-h-[40px] items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-navy-900 whitespace-nowrap shrink-0 transition-colors hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            {isBn ? 'পুনরায় তৈরি করুন' : 'Generate Again'}
+          </button>
+        </div>
+
+        {/* Grounding metadata line (clean unboxed text, zero pills) */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <span>
+            {outputLanguage === 'bn'
+              ? isBn
+                ? 'ভাষা: বাংলা'
+                : 'Language: Bangla (বাংলা)'
+              : isBn
+              ? 'ভাষা: ইংরেজি'
+              : 'Language: English'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {hasVerifiedStatutes && usedVerifiedSections.length > 0
+              ? `${
+                  isBn ? 'যাচাইকৃত ধারা:' : 'Verified references:'
+                } ${usedVerifiedSections.join(', ')}`
+              : isBn
+              ? 'সাধারণ তথ্যগত খসড়া (অযাচাইকৃত ধারা ছাড়া)'
+              : 'General workplace draft (unverified section numbers omitted)'}
+          </span>
+        </div>
+
+        {/* Editable formal letter area */}
+        <div className="mt-4">
+          <label htmlFor="generated-complaint-editor" className="sr-only">
+            {isBn
+              ? 'তৈরি করা অভিযোগপত্র সম্পাদনা করুন'
+              : 'Edit generated complaint letter'}
+          </label>
+          <textarea
+            id="generated-complaint-editor"
+            rows={18}
+            value={letterText}
+            onChange={(e) => onLetterChange(e.target.value)}
+            lang={outputLanguage === 'bn' ? 'bn' : 'en'}
+            className="block w-full rounded-lg border border-slate-300 bg-slate-50/40 p-5 text-sm leading-7 text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/20"
+            style={{
+              fontFamily:
+                outputLanguage === 'bn'
+                  ? '"Noto Sans Bengali", "Plus Jakarta Sans", sans-serif'
+                  : '"Plus Jakarta Sans", "Noto Sans Bengali", sans-serif',
+            }}
+          />
+        </div>
+
+        {/* Export Action Toolbar */}
+        <div className="mt-5 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-navy-800"
+          >
+            {copied ? (
+              <>
+                <Check className="h-4 w-4" aria-hidden="true" />
+                {isBn ? 'কপি হয়েছে' : 'Copied'}
+              </>
+            ) : (
+              <>
+                <Copy className="h-4 w-4" aria-hidden="true" />
+                {isBn ? 'চিঠি কপি করুন' : 'Copy Letter'}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => void handleDownloadPdf()}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-navy-900 whitespace-nowrap shrink-0 transition-colors hover:bg-slate-50 disabled:opacity-60"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            {exportingPdf
+              ? isBn
+                ? 'PDF তৈরি হচ্ছে...'
+                : 'Preparing PDF...'
+              : isBn
+              ? 'PDF ডাউনলোড'
+              : 'Download PDF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadDocx}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-navy-900 whitespace-nowrap shrink-0 transition-colors hover:bg-slate-50"
+          >
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            {isBn ? 'DOCX ডাউনলোড' : 'Download DOCX'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 transition-colors hover:bg-slate-50"
+          >
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            {isBn ? 'চিঠি প্রিন্ট করুন' : 'Print Letter'}
+          </button>
+        </div>
+
+        {exportError && (
+          <p
+            role="alert"
+            className="mt-3 text-xs font-medium text-rose-700"
+          >
+            {exportError}
+          </p>
+        )}
+
+        {/* Required localized disclaimer */}
+        <aside
+          aria-label="Draft disclaimer"
+          className="mt-6 rounded-lg border border-slate-200 bg-slate-50/80 px-4 py-3 text-xs leading-relaxed text-slate-700"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0 text-navy-800"
+              aria-hidden="true"
+            />
+            <p>{disclaimerText}</p>
+          </div>
+        </aside>
+      </div>
+
+      {/* Clean A4 print-only representation synced with user's edits */}
+      <article
+        aria-hidden="true"
+        className="complaint-print-sheet hidden bg-white text-slate-900"
+        style={{
+          fontFamily:
+            outputLanguage === 'bn'
+              ? '"Noto Sans Bengali", "Plus Jakarta Sans", sans-serif'
+              : '"Plus Jakarta Sans", "Noto Sans Bengali", sans-serif',
+        }}
+      >
+        <div className="whitespace-pre-wrap text-[11pt] leading-[1.65] text-slate-900">
+          {letterText}
+        </div>
+        <div className="mt-8 border-t border-slate-300 pt-3 text-[9pt] italic text-slate-600">
+          {disclaimerText}
+        </div>
+      </article>
+    </div>
+  );
+}

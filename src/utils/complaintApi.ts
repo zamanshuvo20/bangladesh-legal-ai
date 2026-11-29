@@ -1,0 +1,170 @@
+import { auth } from '../services/firebase';
+import {
+  AssistantApiError,
+  buildAssistantApiErrorFromResponse,
+} from './geminiReliability';
+import {
+  COMPLAINT_REQUEST_TIMEOUT_MS,
+  getComplaintDisclaimer,
+  type ComplaintLanguage,
+  type SanitizedComplaintPayload,
+} from './complaintGenerator';
+
+export interface ComplaintGenerateResponse {
+  letterText: string;
+  outputLanguage: ComplaintLanguage;
+  disclaimer: string;
+  hasVerifiedStatutes: boolean;
+  usedVerifiedSections: string[];
+}
+
+export function getFriendlyComplaintTimeoutMessage(
+  language: ComplaintLanguage
+): string {
+  return language === 'bn'
+    ? 'চিঠি তৈরি করতে ৩০ সেকেন্ডের বেশি সময় লেগে যাওয়ায় অনুরোধটি থামানো হয়েছে। আপনার তথ্য সুরক্ষিত আছে — অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
+    : 'The request timed out after 30 seconds. Your form details are preserved — please click Retry to try again.';
+}
+
+export async function generateComplaintLetter(
+  payload: SanitizedComplaintPayload,
+  uiLanguage: ComplaintLanguage
+): Promise<ComplaintGenerateResponse> {
+  const controller = new AbortController();
+  let didTimeout = false;
+
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, COMPLAINT_REQUEST_TIMEOUT_MS);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+
+    const currentUser = auth.currentUser;
+    if (currentUser) {
+      try {
+        const idToken = await currentUser.getIdToken();
+        if (idToken) {
+          headers.Authorization = `Bearer ${idToken}`;
+        }
+      } catch {
+        // Proceed without token when unavailable
+      }
+    }
+
+    const response = await fetch('/api/complaint/generate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    const isJson = contentType.toLowerCase().includes('application/json');
+
+    if (!isJson) {
+      const rawBodyText = await response.text().catch(() => '');
+      const preview = rawBodyText.replace(/\s+/g, ' ').trim().slice(0, 100);
+      console.error(
+        `[Complaint Service] Non-JSON response (status ${response.status}): ${preview}`
+      );
+      throw new AssistantApiError({
+        status: response.status >= 400 ? response.status : 502,
+        errorCode: 'GEMINI_INTERNAL_ERROR',
+        retryable: true,
+        message:
+          uiLanguage === 'bn'
+            ? 'সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে। আপনার তথ্য সুরক্ষিত আছে — অনুগ্রহ করে আবার চেষ্টা করুন।'
+            : 'The complaint service returned an unexpected response. Your form details are preserved — please click Retry.',
+      });
+    }
+
+    let data: unknown = {};
+    try {
+      data = await response.json();
+    } catch {
+      data = {};
+    }
+
+    if (!response.ok) {
+      if (response.status === 504) {
+        throw new AssistantApiError({
+          status: 504,
+          errorCode: 'MODEL_UNAVAILABLE',
+          retryable: true,
+          message: getFriendlyComplaintTimeoutMessage(uiLanguage),
+        });
+      }
+      throw buildAssistantApiErrorFromResponse(response.status, data);
+    }
+
+    const record =
+      data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+    const letterText =
+      typeof record.letterText === 'string' && record.letterText.trim()
+        ? record.letterText.trim()
+        : typeof record.letter === 'string' && record.letter.trim()
+        ? record.letter.trim()
+        : '';
+
+    if (!letterText) {
+      throw new AssistantApiError({
+        status: 500,
+        errorCode: 'GEMINI_INTERNAL_ERROR',
+        retryable: true,
+        message:
+          uiLanguage === 'bn'
+            ? 'সার্ভার থেকে সম্পূর্ণ চিঠি পাওয়া যায়নি। আপনার তথ্য সুরক্ষিত আছে — অনুগ্রহ করে আবার চেষ্টা করুন।'
+            : 'The server returned an empty letter draft. Your form details are preserved — please click Retry.',
+      });
+    }
+
+    return {
+      letterText,
+      outputLanguage:
+        (record.outputLanguage as ComplaintLanguage) || payload.outputLanguage,
+      disclaimer:
+        typeof record.disclaimer === 'string'
+          ? record.disclaimer
+          : getComplaintDisclaimer(payload.outputLanguage),
+      hasVerifiedStatutes: Boolean(record.hasVerifiedStatutes),
+      usedVerifiedSections: Array.isArray(record.usedVerifiedSections)
+        ? record.usedVerifiedSections.filter(
+            (s): s is string => typeof s === 'string'
+          )
+        : [],
+    };
+  } catch (err) {
+    if (err instanceof AssistantApiError) {
+      throw err;
+    }
+
+    if (
+      didTimeout ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      throw new AssistantApiError({
+        status: 408,
+        errorCode: 'MODEL_UNAVAILABLE',
+        retryable: true,
+        message: getFriendlyComplaintTimeoutMessage(uiLanguage),
+      });
+    }
+
+    throw new AssistantApiError({
+      status: 503,
+      errorCode: 'MODEL_UNAVAILABLE',
+      retryable: true,
+      message:
+        uiLanguage === 'bn'
+          ? 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে। আপনার তথ্য সুরক্ষিত আছে — অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
+          : 'Unable to reach the complaint generator service right now. Your details are preserved — please click Retry.',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}

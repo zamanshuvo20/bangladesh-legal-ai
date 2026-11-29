@@ -9,6 +9,7 @@ import { LandingPage } from './components/LandingPage';
 import { Navbar } from './components/Navbar';
 import { RoleAccessGate } from './components/RoleAccessGate';
 import { UserProfilePage } from './components/UserProfilePage';
+import { ComplaintLetter } from './pages/ComplaintLetter';
 import {
   DEMO_ACTIVITY_LOGS,
   DEMO_CHAPTERS,
@@ -82,8 +83,17 @@ import {
 import { resolveEffectiveUserRole } from './utils/adminAuth';
 import { waitForActiveRegistration } from './utils/userProfileSync';
 
+function resolveInitialPageFromUrl(): AppPage {
+  if (typeof window === 'undefined') return 'landing';
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (pathname === '/complaint-letter') {
+    return 'complaint-letter';
+  }
+  return 'landing';
+}
+
 export default function App() {
-  const [activePage, setActivePage] = useState<AppPage>('landing');
+  const [activePage, setActivePage] = useState<AppPage>(resolveInitialPageFromUrl);
   const [language, setLanguage] = useState<Language>('en');
 
   // Real Firebase Auth state
@@ -196,6 +206,15 @@ export default function App() {
     });
 
     return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = resolveInitialPageFromUrl();
+      setActivePage(next);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   // Public Firestore FAQ subscription
@@ -446,6 +465,12 @@ export default function App() {
 
   const handleNavigate = (page: AppPage) => {
     setActivePage(page);
+    if (typeof window !== 'undefined') {
+      const targetPath = page === 'complaint-letter' ? '/complaint-letter' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ page }, '', targetPath);
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -765,6 +790,15 @@ export default function App() {
   };
 
   const renderPage = () => {
+    if (activePage === 'complaint-letter') {
+      return (
+        <ComplaintLetter
+          language={language}
+          onLanguageChange={setLanguage}
+        />
+      );
+    }
+
     if (activePage === 'landing') {
       return (
         <LandingPage

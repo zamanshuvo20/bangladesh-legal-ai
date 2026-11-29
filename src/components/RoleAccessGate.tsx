@@ -22,6 +22,7 @@ interface RoleAccessGateProps {
 
 const PAGE_LABELS: Record<AppPage, string> = {
   landing: 'Home',
+  'complaint-letter': 'Complaint Letter Generator',
   assistant: 'AI Legal Assistant',
   faq: 'FAQ Library',
   act: 'Labour Act Browser',

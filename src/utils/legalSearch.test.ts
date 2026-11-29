@@ -116,6 +116,7 @@ test('highlightTextSegments splits text safely with case-insensitive matches', (
 
 test('canAccessPage allows public routes for everyone, protected assistant/profile for signed-in users, and admin only for admins', () => {
   assert.equal(canAccessPage('user', 'landing', false), true);
+  assert.equal(canAccessPage('user', 'complaint-letter', false), true);
   assert.equal(canAccessPage('user', 'faq', false), true);
   assert.equal(canAccessPage('user', 'act', false), true);
   assert.equal(canAccessPage('user', 'assistant', false), false);

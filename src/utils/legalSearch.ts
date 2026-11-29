@@ -195,7 +195,12 @@ export function canAccessPage(
   page: AppPage,
   isAuthenticated = false
 ): boolean {
-  if (page === 'landing' || page === 'faq' || page === 'act') {
+  if (
+    page === 'landing' ||
+    page === 'complaint-letter' ||
+    page === 'faq' ||
+    page === 'act'
+  ) {
     return true;
   }
   if (page === 'assistant' || page === 'profile') {
