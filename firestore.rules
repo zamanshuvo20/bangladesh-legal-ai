@@ -273,7 +273,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['ownerId', 'title', 'language', 'messageCount', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && isStringBounded(data.title, 1, 140)
-        && data.language in ['en', 'bn']
+        && data.language in ['en', 'bn', 'banglish']
         && data.messageCount is number
         && data.messageCount >= 0
         && data.messageCount <= 5000
@@ -287,9 +287,9 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && isValidId(data.conversationId)
         && data.role in ['user', 'assistant']
-        && data.language in ['en', 'bn']
+        && data.language in ['en', 'bn', 'banglish']
         && isStringBounded(data.text, 1, 12000)
-        && (!('structuredJson' in data) || isStringBounded(data.structuredJson, 2, 24000))
+        && (!('structuredJson' in data) || isStringBounded(data.structuredJson, 2, 32000))
         && (!('disclaimer' in data) || isStringBounded(data.disclaimer, 5, 1200))
         && data.sequence is number
         && data.createdAt is timestamp;
@@ -469,7 +469,7 @@ service cloud.firestore {
 
     // 6. ai_conversations collection (Strictly owner-isolated, user can read/create/update/delete own threads)
     match /ai_conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(conversationId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isSignedIn() && isOwner(existing().ownerId);
       allow create: if isSignedIn()
         && isValidId(conversationId)
@@ -489,7 +489,7 @@ service cloud.firestore {
 
     // 7. ai_messages collection (Strictly owner-isolated, immutable turns, user can delete)
     match /ai_messages/{messageId} {
-      allow get: if isSignedIn() && isValidId(messageId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(messageId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isSignedIn() && isOwner(existing().ownerId);
       allow create: if isSignedIn()
         && isValidId(messageId)

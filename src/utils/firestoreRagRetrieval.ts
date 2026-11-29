@@ -429,44 +429,29 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
     console.error('Firestore RAG retrieval errors:', retrievalErrors.join(' | '));
   }
 
-  const demoCandidates: RagCandidateItem[] = DEMO_CHAPTERS.flatMap((chapter) =>
-    chapter.sections.map((sec) => ({
-      id: sec.id,
-      sectionNumber: sec.sectionNumber,
-      chapterLabel: `${chapter.chapterNumber}: ${chapter.titleEn}`,
-      title: `${sec.titleEn} / ${sec.titleBn}`,
-      textEn: sec.bodyEn,
-      textBn: sec.bodyBn,
-      keywords: sec.keywords,
-      sourceType: 'demonstration_excerpt' as const,
-    }))
-  );
-
-  const pool = candidates.length > 0 ? candidates : demoCandidates;
   const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
     params.question,
-    pool,
+    candidates,
     8
   );
 
-  const contextText = ranked
-    .map((item) => {
-      const tag =
-        item.sourceType === 'verified_statute'
-          ? '[SOURCE TYPE: verified_statute — Official / Admin-Verified Statutory Text]'
-          : '[SOURCE TYPE: demonstration_excerpt — Demonstration Reference Only]';
-      const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : '';
-      return [
-        `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
-        tag,
-        item.title ? `Title: ${item.title}` : '',
-        item.textEn ? `English Text: ${item.textEn}` : '',
-        item.textBn ? `Bangla Text: ${item.textBn}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    })
-    .join('\n\n---\n\n');
+  const contextText =
+    ranked.length > 0
+      ? ranked
+          .map((item) => {
+            const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : '';
+            return [
+              `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
+              '[SOURCE TYPE: verified_statute — Official Verified Statutory Text]',
+              item.title ? `Title: ${item.title}` : '',
+              item.textEn ? `English Text: ${item.textEn}` : '',
+              item.textBn ? `Bangla Text: ${item.textBn}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+          })
+          .join('\n\n---\n\n')
+      : 'NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, state clearly and honestly that official statutory text from the Bangladesh Gazette is currently pending verification in the database.\nProvide general practical workplace advice without claiming verified statutory citations.';
 
   return {
     contextText,

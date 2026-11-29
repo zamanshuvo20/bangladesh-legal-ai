@@ -41,21 +41,34 @@ interface FirebaseAppletConfig {
 }
 
 function loadFirebaseConfig(): FirebaseAppletConfig {
-  const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  const raw = fs.readFileSync(configPath, 'utf-8');
-  return JSON.parse(raw) as FirebaseAppletConfig;
+  const possiblePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+  ];
+  for (const configPath of possiblePaths) {
+    if (fs.existsSync(configPath)) {
+      try {
+        const raw = fs.readFileSync(configPath, 'utf-8');
+        return JSON.parse(raw) as FirebaseAppletConfig;
+      } catch (err) {
+        console.warn('Failed parsing firebase-applet-config.json:', err);
+      }
+    }
+  }
+  return {
+    projectId: process.env.FIREBASE_PROJECT_ID || 'bangladesh-legal-ai',
+    firestoreDatabaseId:
+      process.env.FIRESTORE_DATABASE_ID ||
+      'ai-studio-bangladeshlegala-7bd2e0ae-9997-4734-bc6b-59458e091b04',
+  };
 }
 
 const firebaseConfig = loadFirebaseConfig();
-const firestoreDatabaseId: string = (() => {
-  const dbId = firebaseConfig.firestoreDatabaseId?.trim();
-  if (!dbId) {
-    throw new Error(
-      'Missing firestoreDatabaseId in firebase-applet-config.json. Refusing to fall back to (default) Firestore database.'
-    );
-  }
-  return dbId;
-})();
+const firestoreDatabaseId: string =
+  firebaseConfig.firestoreDatabaseId?.trim() ||
+  process.env.FIRESTORE_DATABASE_ID ||
+  'ai-studio-bangladeshlegala-7bd2e0ae-9997-4734-bc6b-59458e091b04';
 
 // Initialize Firebase Admin SDK with projectId only for verifyIdToken() (no IAM required)
 const adminApp = getApps().length
@@ -136,17 +149,28 @@ function isTrustedOrigin(origin: string): boolean {
       host === '127.0.0.1' ||
       host.endsWith('.run.app') ||
       host.endsWith('.web.app') ||
-      host.endsWith('.firebaseapp.com')
+      host.endsWith('.firebaseapp.com') ||
+      host.endsWith('.vercel.app')
     );
   } catch {
     return false;
   }
 }
 
-async function createServer() {
-  const app = express();
+export const app = express();
 
-  app.use('/api', (req, res, next) => {
+  // Vercel serverless proxy path normalization:
+  // When Vercel rewrites /api/* to /api, x-matched-path preserves the original URL pathname.
+  app.use((req, _res, next) => {
+    const matchedPath = req.headers['x-matched-path'];
+    if (typeof matchedPath === 'string' && matchedPath.startsWith('/api')) {
+      const originalQuery = req.url.includes('?') ? req.url.substring(req.url.indexOf('?')) : '';
+      req.url = matchedPath + originalQuery;
+    }
+    next();
+  });
+
+  app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (typeof origin === 'string' && isTrustedOrigin(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -264,7 +288,7 @@ async function createServer() {
     )
   );
 
-  app.get('/api/health', (_req, res) => {
+  app.get(['/api/health', '/health'], (_req, res) => {
     res.json({
       status: 'ok',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
@@ -277,7 +301,7 @@ async function createServer() {
   });
 
   app.post(
-    '/api/admin/documents/extract-pdf',
+    ['/api/admin/documents/extract-pdf', '/admin/documents/extract-pdf'],
     requireAdminMiddleware,
     (req, res, next) => {
       upload.single('file')(req, res, (err) => {
@@ -478,7 +502,7 @@ async function createServer() {
     }
   );
 
-  app.post('/api/assistant/query', async (req, res) => {
+  app.post(['/api/assistant/query', '/assistant/query'], async (req, res) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       res.status(401).json({
@@ -587,15 +611,15 @@ CRITICAL PRINCIPLES:
       }.
    - If the user wrote in Bangla Unicode or Banglish, write clear, accessible Bangla (or match the selected UI language if they clearly requested English), avoiding dense legal jargon so an ordinary worker can understand every sentence.
 2. Strict Grounding & Anti-Hallucination:
-   - Base ALL legal citations strictly on the RETRIEVED LEGAL EXCERPTS below (${
-     fromFirestore ? 'verified statutory records' : 'demonstration excerpts'
-   }).
-   - NEVER fabricate section numbers, penalties, deadlines, or statutory text that are not in the retrieved excerpts.
-   - Strictly separate direct statutory text ("quotedText") from your plain-language explanation ("relevanceNote" and "plainExplanation").
-   - Explicitly note missing facts, unverified demonstration excerpts (when sourceType is demonstration_excerpt), or uncertainty in "uncertaintyAndGaps".
+${
+  fromFirestore
+    ? '   - Base ALL legal citations strictly on the RETRIEVED VERIFIED STATUTORY EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER fabricate section numbers, penalties, deadlines, or statutory text that are not in the retrieved excerpts.\n   - Strictly separate direct statutory text ("quotedText") from your plain-language explanation ("relevanceNote" and "plainExplanation").'
+    : '   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER fabricate section numbers, penalties, or cite demonstration excerpts.\n   - In uncertaintyAndGaps, state clearly that official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Explain legal principles and worker rights in everyday language without citing unverified or demo sections.'
+}
+   - Explicitly note missing facts or uncertainty in "uncertaintyAndGaps".
 3. 3-Stage Response Structure:
    - Stage 1 (Understand): Summarize the main workplace issue in plain language ("issueSummary"). Include 0 to 3 short, essential "clarifyingQuestions" ONLY if missing facts materially change the legal position (e.g., permanent vs temporary status, length of service, written notice). Leave empty [] if enough detail is already provided.
-   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items with exact sectionNumber, chapterLabel, sourceType ('verified_statute' or 'demonstration_excerpt'), verbatim or faithful excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
+   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact sectionNumber, chapterLabel, sourceType ('verified_statute'), verbatim or faithful excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
    - Stage 3 (Act): Provide STRICTLY 2 or 3 prioritized "initialActions" right now (what to do first, what proof to save, or who to contact — do NOT overwhelm with 6+ steps). Also include concise "evidenceToPreserve", "contactsAndAuthorities" (such as Employer HR, DIFE helpline 16357, National Legal Aid 16430), an optional polite "communicationDraft" the worker can send to their employer if helpful, and 2–3 clickable "furtherGuidanceTopics" the user can ask next.
 4. Immediate Physical Safety Rule:
    - ${
@@ -774,18 +798,23 @@ ${contextText}`;
       const stage2Analyze = {
         plainExplanation:
           parsed.stage2Analyze?.plainExplanation?.trim() ||
-          'Review the retrieved statutory excerpts below carefully.',
-        statutoryBasis: (parsed.stage2Analyze?.statutoryBasis ?? []).map((b) => ({
-          ...b,
-          sourceType: fromFirestore
-            ? b.sourceType
-            : ('demonstration_excerpt' as const),
-        })),
+          'Review the legal information below carefully.',
+        statutoryBasis: fromFirestore
+          ? (parsed.stage2Analyze?.statutoryBasis ?? [])
+              .filter((b) => b.sourceType === 'verified_statute')
+              .map((b) => ({
+                sectionNumber: b.sectionNumber || 'Section',
+                chapterLabel: b.chapterLabel || '',
+                sourceType: 'verified_statute' as const,
+                quotedText: b.quotedText || '',
+                relevanceNote: b.relevanceNote || '',
+              }))
+          : [],
         uncertaintyAndGaps:
           (parsed.stage2Analyze?.uncertaintyAndGaps?.trim() ||
             (fromFirestore
               ? 'Verify facts and documents against your employment contract and official records.'
-              : 'Grounded on demonstration excerpts pending publication of official Bangladesh Gazette sections.')) +
+              : 'Official statutory text from the Bangladesh Gazette is currently pending verification in the database.')) +
           retrievalErrorNote,
       };
 
@@ -817,7 +846,7 @@ ${contextText}`;
         stage1Understand,
         stage2Analyze,
         stage3Act,
-        isDemoGrounded: !fromFirestore,
+        isDemoGrounded: false,
         disclaimer,
         verifiedUserRole: verifiedRole,
       });
@@ -871,26 +900,33 @@ ${contextText}`;
     }
   );
 
-  if (!isProduction) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+  async function startServer() {
+    if (!isProduction) {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(__dirname, 'dist');
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
+
+    const httpServer = app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Bangladesh Legal AI server running on http://0.0.0.0:${PORT}`);
     });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    httpServer.requestTimeout = 300_000;
+    httpServer.headersTimeout = 65_000;
+  }
+
+  if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
+    startServer().catch((err) => {
+      console.error('Failed to start server:', err);
     });
   }
 
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Bangladesh Legal AI server running on http://0.0.0.0:${PORT}`);
-  });
-  httpServer.requestTimeout = 300_000;
-  httpServer.headersTimeout = 65_000;
-}
-
-createServer();
+  export default app;

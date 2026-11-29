@@ -278,7 +278,8 @@ test('Test C & F: Orphaned or Pending-parent chunks cannot be surfaced as verifi
   assert.equal(result.stats.rejectedChunksCount, 2);
   assert.equal(result.contextText.includes('Stale retrenchment chunk'), false);
   assert.equal(result.contextText.includes('Orphaned chunk'), false);
-  assert.ok(result.contextText.includes('[SOURCE TYPE: demonstration_excerpt'));
+  assert.equal(result.contextText.includes('[SOURCE TYPE: demonstration_excerpt'), false);
+  assert.ok(result.contextText.includes('No Verified and Published statutory provisions are currently available'));
 });
 
 test('Pagination retrieves Published sections across multiple pages and reports retrieval errors clearly', async () => {

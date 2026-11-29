@@ -871,19 +871,18 @@ export async function saveAiTurnToFirestore(params: {
   );
 
   const batch = writeBatch(db);
-  const existingConv = await getDoc(convRef);
-  if (!existingConv.exists()) {
+  if (params.previousMessageCount === 0) {
     batch.set(convRef, {
       ownerId: uid,
-      title: params.title.slice(0, 140),
+      title: params.title.trim().slice(0, 140) || 'Workplace Rights Conversation',
       language: params.language,
-      messageCount: params.previousMessageCount + 2,
+      messageCount: 2,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } else {
     batch.update(convRef, {
-      title: params.title.slice(0, 140),
+      title: params.title.trim().slice(0, 140) || 'Workplace Rights Conversation',
       language: params.language,
       messageCount: params.previousMessageCount + 2,
       updatedAt: serverTimestamp(),
@@ -901,23 +900,32 @@ export async function saveAiTurnToFirestore(params: {
     createdAt: serverTimestamp(),
   });
 
-  const structuredJson = params.assistantMessage.structured
-    ? JSON.stringify(params.assistantMessage.structured).slice(0, 24000)
+  const rawStructured = params.assistantMessage.structured
+    ? JSON.stringify(params.assistantMessage.structured)
     : '';
+  const structuredJson =
+    rawStructured && rawStructured.length >= 2
+      ? rawStructured.slice(0, 32000)
+      : undefined;
 
-  batch.set(doc(db, FIRESTORE_COLLECTIONS.aiMessages, asstMsgId), {
+  const asstPayload: Record<string, unknown> = {
     ownerId: uid,
     conversationId: convId,
     role: 'assistant',
     language: params.language,
     text: params.assistantMessage.text.slice(0, 12000),
-    ...(structuredJson ? { structuredJson } : {}),
-    ...(params.assistantMessage.disclaimer
-      ? { disclaimer: params.assistantMessage.disclaimer.slice(0, 1200) }
-      : {}),
     sequence: baseSeq + 1,
     createdAt: serverTimestamp(),
-  });
+  };
+
+  if (structuredJson) {
+    asstPayload.structuredJson = structuredJson;
+  }
+  if (params.assistantMessage.disclaimer?.trim()) {
+    asstPayload.disclaimer = params.assistantMessage.disclaimer.trim().slice(0, 1200);
+  }
+
+  batch.set(doc(db, FIRESTORE_COLLECTIONS.aiMessages, asstMsgId), asstPayload);
 
   try {
     await batch.commit();
