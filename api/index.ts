@@ -1,6 +1,23 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import app from '../server.ts';
+import app from '../server';
 
 export default function handler(req: IncomingMessage, res: ServerResponse) {
-  return (app as any)(req, res);
+  try {
+    return (app as any)(req, res);
+  } catch (err) {
+    console.error(
+      'CRITICAL: Serverless function invocation error in /api/index:',
+      err instanceof Error ? err.message : err
+    );
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          error:
+            'Internal server error during serverless function invocation in API index.',
+        })
+      );
+    }
+  }
 }

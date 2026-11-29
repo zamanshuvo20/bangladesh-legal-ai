@@ -13,19 +13,19 @@ import {
   DEMO_CHAPTERS,
   LEGAL_DISCLAIMER_BN,
   LEGAL_DISCLAIMER_EN,
-} from './src/data/demoData.ts';
+} from './src/data/demoData';
 import {
   analyzePageEncodingQuality,
   MAX_LEGAL_PDF_BYTES,
   parseExtractedLegalPages,
   sanitizeStorageFileName,
   validatePdfUploadMeta,
-} from './src/utils/legalDocumentParser.ts';
+} from './src/utils/legalDocumentParser';
 import {
   retrieveVerifiedLegalContextFromFirestore,
   type LegalRetrievalResult,
-} from './src/utils/firestoreRagRetrieval.ts';
-import type { ExtractedPdfPage } from './src/types/legal.ts';
+} from './src/utils/firestoreRagRetrieval';
+import type { ExtractedPdfPage } from './src/types/legal';
 
 dotenv.config();
 
@@ -70,10 +70,16 @@ const firestoreDatabaseId: string =
   process.env.FIRESTORE_DATABASE_ID ||
   'ai-studio-bangladeshlegala-7bd2e0ae-9997-4734-bc6b-59458e091b04';
 
-// Initialize Firebase Admin SDK with projectId only for verifyIdToken() (no IAM required)
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({ projectId: firebaseConfig.projectId });
+// Initialize Firebase Admin SDK safely
+let adminApp;
+try {
+  adminApp = getApps().length
+    ? getApp()
+    : initializeApp({ projectId: firebaseConfig.projectId || 'bangladesh-legal-ai' });
+} catch (err) {
+  console.warn('Firebase Admin initialization fallback:', err);
+  adminApp = getApps()[0] || initializeApp({ projectId: 'bangladesh-legal-ai' });
+}
 const adminAuth = getAuth(adminApp);
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'ss6170025@gmail.com';
@@ -637,7 +643,7 @@ ${contextText}`;
         : safeQuestion;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config: {
           systemInstruction,
