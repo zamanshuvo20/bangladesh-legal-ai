@@ -1256,19 +1256,33 @@ var FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE = "The AI assistant has reached its da
 var FRIENDLY_MODEL_UNAVAILABLE_MESSAGE = "The AI service is temporarily experiencing high demand. Your question has been preserved \u2014 please click Retry in a few moments.";
 var FRIENDLY_CONCURRENT_REQUEST_MESSAGE = "Your previous question is still being analyzed. Please wait a moment before sending another request.";
 var FRIENDLY_GENERIC_AI_ERROR_MESSAGE = "Unable to generate AI guidance right now. Your question has been preserved \u2014 please try again shortly.";
+function parseNumericHttpStatus(val) {
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return val;
+  }
+  if (typeof val === "string" && /^\d{3}$/.test(val.trim())) {
+    return Number(val.trim());
+  }
+  return void 0;
+}
 function extractStatusFromError(err) {
   if (!err || typeof err !== "object") return void 0;
   const record = err;
   for (const key of ["status", "statusCode", "code"]) {
-    const val = record[key];
-    if (typeof val === "number" && Number.isFinite(val)) {
-      return val;
+    const parsed = parseNumericHttpStatus(record[key]);
+    if (parsed !== void 0) {
+      return parsed;
     }
   }
   if (record.error && typeof record.error === "object") {
     const nested = record.error;
-    if (typeof nested.code === "number") return nested.code;
-    if (typeof nested.status === "number") return nested.status;
+    const nestedCode = parseNumericHttpStatus(nested.code) ?? parseNumericHttpStatus(nested.status);
+    if (nestedCode !== void 0) return nestedCode;
+  }
+  if (record.response && typeof record.response === "object") {
+    const resp = record.response;
+    const respStatus = parseNumericHttpStatus(resp.status) ?? parseNumericHttpStatus(resp.statusCode);
+    if (respStatus !== void 0) return respStatus;
   }
   return void 0;
 }
@@ -1373,6 +1387,21 @@ function isFallbackUnavailableError(err) {
   const lower = rawMessage.toLowerCase();
   return /\b403\b/.test(rawMessage) || /\b404\b/.test(rawMessage) || lower.includes("permission_denied") || lower.includes("permission denied") || lower.includes("not_found") || lower.includes("is not found for api version") || lower.includes("model not found");
 }
+function extractDiagnosticStatusFromError(err, fallbackHttpStatus) {
+  const numeric = extractStatusFromError(err);
+  if (typeof numeric === "number") {
+    return numeric;
+  }
+  const rawMessage = extractMessageFromError(err);
+  const match = rawMessage.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  if (match) {
+    return Number(match[1]);
+  }
+  if (typeof fallbackHttpStatus === "number") {
+    return fallbackHttpStatus;
+  }
+  return "unknown";
+}
 function classifyGeminiError(err) {
   const status = extractStatusFromError(err);
   const rawMessage = extractMessageFromError(err);
@@ -1385,11 +1414,27 @@ function classifyGeminiError(err) {
       userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE
     };
   }
-  const isQuotaExhausted = status === 429 || /\b429\b/.test(rawMessage) || lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("rate limit") || lower.includes("too many requests");
+  if (status === 429) {
+    return classifyQuota429(err);
+  }
+  if (typeof status === "number" && status >= 400 && status !== 429 && status !== 503) {
+    return {
+      code: "GEMINI_INTERNAL_ERROR",
+      httpStatus: 500,
+      retryable: false,
+      userMessage: FRIENDLY_GENERIC_AI_ERROR_MESSAGE
+    };
+  }
+  const isQuotaExhausted = /\b429\b/.test(rawMessage) || lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("rate limit") || lower.includes("too many requests");
   if (isQuotaExhausted) {
     return classifyQuota429(err);
   }
-  const isUnavailable = /\b503\b/.test(rawMessage) || lower.includes("unavailable") || lower.includes("high demand") || lower.includes("overloaded") || lower.includes("service unavailable");
+  const hasExplicitNon503StatusInMessage = (/(?:http|status|code|got status)[:=\s"]*\b(400|401|403|404|500|502|504)\b/i.test(
+    rawMessage
+  ) || /\b(400|401|403|404|500|502|504)\s+(?:bad[_\s]request|unauthorized|forbidden|permission[_\s]denied|not[_\s]found|internal|bad[_\s]gateway|gateway[_\s]timeout)/i.test(
+    rawMessage
+  )) && !/\b503\b/.test(rawMessage);
+  const isUnavailable = !hasExplicitNon503StatusInMessage && (/\b503\b/.test(rawMessage) || lower.includes("unavailable") || lower.includes("high demand") || lower.includes("overloaded") || lower.includes("service unavailable"));
   if (isUnavailable) {
     return {
       code: "MODEL_UNAVAILABLE",
@@ -1406,12 +1451,13 @@ function classifyGeminiError(err) {
   };
 }
 var GeminiExecutionError = class extends Error {
-  constructor(classified, attempts, delaysMs) {
+  constructor(classified, attempts, delaysMs, diagnostics) {
     super(classified.userMessage);
     this.name = "GeminiExecutionError";
     this.classified = classified;
     this.attempts = attempts;
     this.delaysMs = delaysMs;
+    this.diagnostics = diagnostics;
   }
 };
 async function executeGeminiWithRetry(operation, options = {}) {
@@ -1458,21 +1504,51 @@ async function executeGeminiWithRetry(operation, options = {}) {
 async function executeGeminiWithQuotaFallback(operation, options = {}) {
   const primaryModel = options.primaryModel ?? PRIMARY_GEMINI_MODEL;
   const fallbackModel = options.fallbackModel ?? FALLBACK_GEMINI_MODEL;
+  let lastPrimaryRawError;
   try {
-    const primaryResult = await executeGeminiWithRetry(
-      () => operation(primaryModel),
-      options
-    );
+    const primaryResult = await executeGeminiWithRetry(async () => {
+      try {
+        return await operation(primaryModel);
+      } catch (primaryErr) {
+        lastPrimaryRawError = primaryErr;
+        throw primaryErr;
+      }
+    }, options);
     return {
       value: primaryResult.value,
       modelUsed: primaryModel,
       usedFallback: false,
       attempts: primaryResult.attempts,
-      delaysMs: primaryResult.delaysMs
+      delaysMs: primaryResult.delaysMs,
+      diagnostics: {
+        primaryModel,
+        primaryStatus: 200,
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null
+      }
     };
   } catch (err) {
-    if (!(err instanceof GeminiExecutionError) || !isQuotaErrorCode(err.classified.code)) {
+    if (!(err instanceof GeminiExecutionError)) {
       throw err;
+    }
+    const primaryStatus = extractDiagnosticStatusFromError(
+      lastPrimaryRawError,
+      err.classified.httpStatus
+    );
+    if (!isQuotaErrorCode(err.classified.code)) {
+      throw new GeminiExecutionError(
+        err.classified,
+        err.attempts,
+        err.delaysMs,
+        {
+          primaryModel,
+          primaryStatus,
+          fallbackAttempted: false,
+          fallbackModel: null,
+          fallbackStatus: null
+        }
+      );
     }
     try {
       const fallbackValue = await operation(fallbackModel);
@@ -1481,10 +1557,18 @@ async function executeGeminiWithQuotaFallback(operation, options = {}) {
         modelUsed: fallbackModel,
         usedFallback: true,
         attempts: 2,
-        delaysMs: []
+        delaysMs: [],
+        diagnostics: {
+          primaryModel,
+          primaryStatus,
+          fallbackAttempted: true,
+          fallbackModel,
+          fallbackStatus: 200
+        }
       };
     } catch (fallbackErr) {
       if (isFallbackUnavailableError(fallbackErr)) {
+        const fallbackStatus2 = extractDiagnosticStatusFromError(fallbackErr, 404);
         throw new GeminiExecutionError(
           {
             code: "FALLBACK_UNAVAILABLE",
@@ -1493,11 +1577,28 @@ async function executeGeminiWithQuotaFallback(operation, options = {}) {
             userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE
           },
           2,
-          []
+          [],
+          {
+            primaryModel,
+            primaryStatus,
+            fallbackAttempted: true,
+            fallbackModel,
+            fallbackStatus: fallbackStatus2
+          }
         );
       }
       const fallbackClassified = classifyGeminiError(fallbackErr);
-      throw new GeminiExecutionError(fallbackClassified, 2, []);
+      const fallbackStatus = extractDiagnosticStatusFromError(
+        fallbackErr,
+        fallbackClassified.httpStatus
+      );
+      throw new GeminiExecutionError(fallbackClassified, 2, [], {
+        primaryModel,
+        primaryStatus,
+        fallbackAttempted: true,
+        fallbackModel,
+        fallbackStatus
+      });
     }
   }
 }
@@ -1910,7 +2011,15 @@ app.post(["/api/assistant/query", "/assistant/query"], async (req, res) => {
     });
     return;
   }
+  const requestId = crypto.randomUUID();
   activeAssistantQueries.set(decodedToken.uid, nowMs);
+  let latestDiagnostics = {
+    primaryModel: PRIMARY_GEMINI_MODEL,
+    primaryStatus: "unknown",
+    fallbackAttempted: false,
+    fallbackModel: null,
+    fallbackStatus: null
+  };
   try {
     const ai = new GoogleGenAI({
       apiKey,
@@ -1962,7 +2071,7 @@ ${contextText}`;
 ${recentHistory}
 
 Current question: ${safeQuestion}` : safeQuestion;
-    const { value: response, modelUsed, usedFallback } = await executeGeminiWithQuotaFallback(
+    const { value: response, diagnostics } = await executeGeminiWithQuotaFallback(
       (model) => ai.models.generateContent({
         model,
         contents: prompt,
@@ -2082,11 +2191,20 @@ Current question: ${safeQuestion}` : safeQuestion;
         jitterMaxMs: 500
       }
     );
-    if (usedFallback) {
-      console.info(
-        `[Assistant Gemini Fallback] Request served using fallback model=${modelUsed}`
-      );
-    }
+    latestDiagnostics = diagnostics;
+    console.info(
+      JSON.stringify({
+        event: "assistant_gemini_success",
+        requestId,
+        primaryModel: diagnostics.primaryModel,
+        primaryStatus: diagnostics.primaryStatus,
+        fallbackAttempted: diagnostics.fallbackAttempted,
+        fallbackModel: diagnostics.fallbackModel,
+        fallbackStatus: diagnostics.fallbackStatus,
+        finalCode: "OK",
+        httpStatus: 200
+      })
+    );
     const rawText = (response.text ?? "{}").trim();
     const parsed = JSON.parse(rawText);
     const stage1Understand = {
@@ -2131,8 +2249,20 @@ ${stage2Analyze.plainExplanation}`,
   } catch (error) {
     const classified = error instanceof GeminiExecutionError ? error.classified : classifyGeminiError(error);
     const attempts = error instanceof GeminiExecutionError ? error.attempts : 1;
+    const diagnostics = error instanceof GeminiExecutionError && error.diagnostics ? error.diagnostics : latestDiagnostics;
     console.error(
-      `[Assistant Gemini Error] code=${classified.code} status=${classified.httpStatus} attempts=${attempts}`
+      JSON.stringify({
+        event: "assistant_gemini_error",
+        requestId,
+        primaryModel: diagnostics.primaryModel,
+        primaryStatus: diagnostics.primaryStatus,
+        fallbackAttempted: diagnostics.fallbackAttempted,
+        fallbackModel: diagnostics.fallbackModel,
+        fallbackStatus: diagnostics.fallbackStatus,
+        finalCode: classified.code,
+        httpStatus: classified.httpStatus,
+        attempts
+      })
     );
     res.status(classified.httpStatus).json({
       error: classified.userMessage,

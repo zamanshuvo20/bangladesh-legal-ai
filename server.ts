@@ -32,6 +32,7 @@ import {
   FALLBACK_GEMINI_MODEL,
   FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
   GeminiExecutionError,
+  type GeminiFallbackDiagnostics,
   PRIMARY_GEMINI_MODEL,
 } from './src/utils/geminiReliability.ts';
 
@@ -596,7 +597,15 @@ export const app = express();
       return;
     }
 
+    const requestId = crypto.randomUUID();
     activeAssistantQueries.set(decodedToken.uid, nowMs);
+    let latestDiagnostics: GeminiFallbackDiagnostics = {
+      primaryModel: PRIMARY_GEMINI_MODEL,
+      primaryStatus: 'unknown',
+      fallbackAttempted: false,
+      fallbackModel: null,
+      fallbackStatus: null,
+    };
 
     try {
       const ai = new GoogleGenAI({
@@ -673,7 +682,7 @@ ${contextText}`;
         ? `Previous conversation:\n${recentHistory}\n\nCurrent question: ${safeQuestion}`
         : safeQuestion;
 
-      const { value: response, modelUsed, usedFallback } =
+      const { value: response, diagnostics } =
         await executeGeminiWithQuotaFallback(
           (model) =>
             ai.models.generateContent({
@@ -796,11 +805,20 @@ ${contextText}`;
           }
         );
 
-      if (usedFallback) {
-        console.info(
-          `[Assistant Gemini Fallback] Request served using fallback model=${modelUsed}`
-        );
-      }
+      latestDiagnostics = diagnostics;
+      console.info(
+        JSON.stringify({
+          event: 'assistant_gemini_success',
+          requestId,
+          primaryModel: diagnostics.primaryModel,
+          primaryStatus: diagnostics.primaryStatus,
+          fallbackAttempted: diagnostics.fallbackAttempted,
+          fallbackModel: diagnostics.fallbackModel,
+          fallbackStatus: diagnostics.fallbackStatus,
+          finalCode: 'OK',
+          httpStatus: 200,
+        })
+      );
 
       const rawText = (response.text ?? '{}').trim();
       const parsed = JSON.parse(rawText) as {
@@ -910,8 +928,23 @@ ${contextText}`;
           ? error.classified
           : classifyGeminiError(error);
       const attempts = error instanceof GeminiExecutionError ? error.attempts : 1;
+      const diagnostics =
+        error instanceof GeminiExecutionError && error.diagnostics
+          ? error.diagnostics
+          : latestDiagnostics;
       console.error(
-        `[Assistant Gemini Error] code=${classified.code} status=${classified.httpStatus} attempts=${attempts}`
+        JSON.stringify({
+          event: 'assistant_gemini_error',
+          requestId,
+          primaryModel: diagnostics.primaryModel,
+          primaryStatus: diagnostics.primaryStatus,
+          fallbackAttempted: diagnostics.fallbackAttempted,
+          fallbackModel: diagnostics.fallbackModel,
+          fallbackStatus: diagnostics.fallbackStatus,
+          finalCode: classified.code,
+          httpStatus: classified.httpStatus,
+          attempts,
+        })
       );
       res.status(classified.httpStatus).json({
         error: classified.userMessage,
