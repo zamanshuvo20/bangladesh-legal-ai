@@ -556,6 +556,7 @@ export function AiAssistantPage({
         message,
         retryable,
       });
+      setInputText((prev) => (prev.trim() ? prev : question));
     } finally {
       submissionGuardRef.current.release();
       setIsLoading(false);
@@ -927,7 +928,9 @@ export function AiAssistantPage({
               <div
                 role="alert"
                 className={`flex flex-col gap-3 rounded-xl border p-4 text-sm sm:flex-row sm:items-start sm:justify-between ${
-                  activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                  activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED' ||
+                  activeFailedRequest.errorCode === 'RATE_LIMIT_EXCEEDED' ||
+                  activeFailedRequest.errorCode === 'FALLBACK_UNAVAILABLE'
                     ? 'border-amber-200 bg-amber-50 text-amber-950'
                     : 'border-red-200 bg-red-50 text-red-900'
                 }`}
@@ -935,7 +938,9 @@ export function AiAssistantPage({
                 <div className="flex items-start gap-3">
                   <AlertTriangle
                     className={`mt-0.5 h-4 w-4 shrink-0 ${
-                      activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                      activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED' ||
+                      activeFailedRequest.errorCode === 'RATE_LIMIT_EXCEEDED' ||
+                      activeFailedRequest.errorCode === 'FALLBACK_UNAVAILABLE'
                         ? 'text-amber-700'
                         : 'text-red-700'
                     }`}
@@ -947,6 +952,14 @@ export function AiAssistantPage({
                         ? language === 'bn'
                           ? 'দৈনিক ফ্রি AI সীমা পূর্ণ হয়েছে'
                           : 'Daily Free AI Usage Limit Reached'
+                        : activeFailedRequest.errorCode === 'RATE_LIMIT_EXCEEDED'
+                        ? language === 'bn'
+                          ? 'প্রতি মিনিটের অনুরোধ সীমা পূর্ণ হয়েছে'
+                          : 'Per-Minute Request Limit Reached'
+                        : activeFailedRequest.errorCode === 'FALLBACK_UNAVAILABLE'
+                        ? language === 'bn'
+                          ? 'বিকল্প AI মডেল এখন উপলব্ধ নয়'
+                          : 'Daily Limit Reached & Fallback Unavailable'
                         : activeFailedRequest.errorCode === 'MODEL_UNAVAILABLE'
                         ? language === 'bn'
                           ? 'AI সেবা সাময়িকভাবে ব্যস্ত'
@@ -955,7 +968,9 @@ export function AiAssistantPage({
                     </p>
                     <p
                       className={`mt-1 text-xs leading-relaxed ${
-                        activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED'
+                        activeFailedRequest.errorCode === 'DAILY_QUOTA_EXHAUSTED' ||
+                        activeFailedRequest.errorCode === 'RATE_LIMIT_EXCEEDED' ||
+                        activeFailedRequest.errorCode === 'FALLBACK_UNAVAILABLE'
                           ? 'text-amber-900'
                           : 'text-red-800'
                       }`}

@@ -1248,7 +1248,11 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
 }
 
 // src/utils/geminiReliability.ts
-var FRIENDLY_QUOTA_EXHAUSTED_MESSAGE = "The AI Legal Assistant has reached today's free daily request limit. Your question and conversation have been preserved \u2014 please try again later once the daily quota resets.";
+var PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
+var FALLBACK_GEMINI_MODEL = "gemini-3.8-flash";
+var FRIENDLY_QUOTA_EXHAUSTED_MESSAGE = "The AI assistant has reached its daily limit. Your question and conversation have been preserved \u2014 please try again later.";
+var FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE = "The AI assistant is temporarily busy due to per-minute request limits. Your question has been preserved \u2014 please wait a moment and try again.";
+var FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE = "The AI assistant has reached its daily limit and the fallback model is currently unavailable. Your question has been preserved \u2014 please try again later.";
 var FRIENDLY_MODEL_UNAVAILABLE_MESSAGE = "The AI service is temporarily experiencing high demand. Your question has been preserved \u2014 please click Retry in a few moments.";
 var FRIENDLY_CONCURRENT_REQUEST_MESSAGE = "Your previous question is still being analyzed. Please wait a moment before sending another request.";
 var FRIENDLY_GENERIC_AI_ERROR_MESSAGE = "Unable to generate AI guidance right now. Your question has been preserved \u2014 please try again shortly.";
@@ -1277,20 +1281,115 @@ function extractMessageFromError(err) {
     return "";
   }
 }
+function collectMetadataText(err) {
+  const parts = [];
+  const rawMessage = extractMessageFromError(err);
+  if (rawMessage) parts.push(rawMessage);
+  const visit = (value, depth = 0) => {
+    if (depth > 5 || value === null || value === void 0) return;
+    if (typeof value === "string") {
+      parts.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    if (typeof value === "object") {
+      const obj = value;
+      for (const key of [
+        "quotaId",
+        "quotaMetric",
+        "quotaDimensions",
+        "violations",
+        "details",
+        "error",
+        "reason",
+        "status",
+        "message",
+        "metadata"
+      ]) {
+        if (key in obj) {
+          visit(obj[key], depth + 1);
+        }
+      }
+    }
+  };
+  if (err && typeof err === "object") {
+    visit(err, 0);
+  }
+  const firstBrace = rawMessage.indexOf("{");
+  const lastBrace = rawMessage.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1));
+      visit(parsed, 0);
+    } catch {
+    }
+  }
+  return parts.join(" ");
+}
+function classifyQuota429(err) {
+  const metadataText = collectMetadataText(err);
+  const lower = metadataText.toLowerCase();
+  const hasExplicitDaily = /perday|requestsperday|tokensperday|per_day|\brpd\b|requests per day|tokens per day|daily limit|daily quota|per day/i.test(
+    metadataText
+  );
+  const hasExplicitPerMinute = /perminute|requestsperminute|tokensperminute|per_minute|\brpm\b|\btpm\b|requests per minute|tokens per minute|per minute/i.test(
+    metadataText
+  );
+  if (hasExplicitPerMinute && !hasExplicitDaily) {
+    return {
+      code: "RATE_LIMIT_EXCEEDED",
+      httpStatus: 429,
+      retryable: true,
+      userMessage: FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE
+    };
+  }
+  if (!hasExplicitDaily && lower.includes("too many requests") && lower.includes("minute")) {
+    return {
+      code: "RATE_LIMIT_EXCEEDED",
+      httpStatus: 429,
+      retryable: true,
+      userMessage: FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE
+    };
+  }
+  return {
+    code: "DAILY_QUOTA_EXHAUSTED",
+    httpStatus: 429,
+    retryable: false,
+    userMessage: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE
+  };
+}
+function isQuotaErrorCode(code) {
+  return code === "DAILY_QUOTA_EXHAUSTED" || code === "RATE_LIMIT_EXCEEDED";
+}
+function isFallbackUnavailableError(err) {
+  const status = extractStatusFromError(err);
+  if (status === 403 || status === 404) {
+    return true;
+  }
+  const rawMessage = extractMessageFromError(err);
+  const lower = rawMessage.toLowerCase();
+  return /\b403\b/.test(rawMessage) || /\b404\b/.test(rawMessage) || lower.includes("permission_denied") || lower.includes("permission denied") || lower.includes("not_found") || lower.includes("is not found for api version") || lower.includes("model not found");
+}
 function classifyGeminiError(err) {
   const status = extractStatusFromError(err);
   const rawMessage = extractMessageFromError(err);
   const lower = rawMessage.toLowerCase();
-  const isQuotaExhausted = status === 429 || /\b429\b/.test(rawMessage) || lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("rate limit") || lower.includes("too many requests");
-  if (isQuotaExhausted) {
+  if (status === 503) {
     return {
-      code: "DAILY_QUOTA_EXHAUSTED",
-      httpStatus: 429,
-      retryable: false,
-      userMessage: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE
+      code: "MODEL_UNAVAILABLE",
+      httpStatus: 503,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE
     };
   }
-  const isUnavailable = status === 503 || /\b503\b/.test(rawMessage) || lower.includes("unavailable") || lower.includes("high demand") || lower.includes("overloaded") || lower.includes("service unavailable");
+  const isQuotaExhausted = status === 429 || /\b429\b/.test(rawMessage) || lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("rate limit") || lower.includes("too many requests");
+  if (isQuotaExhausted) {
+    return classifyQuota429(err);
+  }
+  const isUnavailable = /\b503\b/.test(rawMessage) || lower.includes("unavailable") || lower.includes("high demand") || lower.includes("overloaded") || lower.includes("service unavailable");
   if (isUnavailable) {
     return {
       code: "MODEL_UNAVAILABLE",
@@ -1355,6 +1454,52 @@ async function executeGeminiWithRetry(operation, options = {}) {
     maxRetries + 1,
     delaysMs
   );
+}
+async function executeGeminiWithQuotaFallback(operation, options = {}) {
+  const primaryModel = options.primaryModel ?? PRIMARY_GEMINI_MODEL;
+  const fallbackModel = options.fallbackModel ?? FALLBACK_GEMINI_MODEL;
+  try {
+    const primaryResult = await executeGeminiWithRetry(
+      () => operation(primaryModel),
+      options
+    );
+    return {
+      value: primaryResult.value,
+      modelUsed: primaryModel,
+      usedFallback: false,
+      attempts: primaryResult.attempts,
+      delaysMs: primaryResult.delaysMs
+    };
+  } catch (err) {
+    if (!(err instanceof GeminiExecutionError) || !isQuotaErrorCode(err.classified.code)) {
+      throw err;
+    }
+    try {
+      const fallbackValue = await operation(fallbackModel);
+      return {
+        value: fallbackValue,
+        modelUsed: fallbackModel,
+        usedFallback: true,
+        attempts: 2,
+        delaysMs: []
+      };
+    } catch (fallbackErr) {
+      if (isFallbackUnavailableError(fallbackErr)) {
+        throw new GeminiExecutionError(
+          {
+            code: "FALLBACK_UNAVAILABLE",
+            httpStatus: 503,
+            retryable: false,
+            userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE
+          },
+          2,
+          []
+        );
+      }
+      const fallbackClassified = classifyGeminiError(fallbackErr);
+      throw new GeminiExecutionError(fallbackClassified, 2, []);
+    }
+  }
 }
 
 // server.ts
@@ -1817,9 +1962,9 @@ ${contextText}`;
 ${recentHistory}
 
 Current question: ${safeQuestion}` : safeQuestion;
-    const { value: response } = await executeGeminiWithRetry(
-      () => ai.models.generateContent({
-        model: "gemini-4-hydrogen",
+    const { value: response, modelUsed, usedFallback } = await executeGeminiWithQuotaFallback(
+      (model) => ai.models.generateContent({
+        model,
         contents: prompt,
         config: {
           systemInstruction,
@@ -1929,8 +2074,19 @@ Current question: ${safeQuestion}` : safeQuestion;
           }
         }
       }),
-      { maxRetries: 2, baseDelayMs: 1e3, jitterMaxMs: 500 }
+      {
+        primaryModel: PRIMARY_GEMINI_MODEL,
+        fallbackModel: FALLBACK_GEMINI_MODEL,
+        maxRetries: 2,
+        baseDelayMs: 1e3,
+        jitterMaxMs: 500
+      }
     );
+    if (usedFallback) {
+      console.info(
+        `[Assistant Gemini Fallback] Request served using fallback model=${modelUsed}`
+      );
+    }
     const rawText = (response.text ?? "{}").trim();
     const parsed = JSON.parse(rawText);
     const stage1Understand = {

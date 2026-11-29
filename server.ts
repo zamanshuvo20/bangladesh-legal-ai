@@ -28,9 +28,11 @@ import {
 import type { ExtractedPdfPage } from './src/types/legal.ts';
 import {
   classifyGeminiError,
-  executeGeminiWithRetry,
+  executeGeminiWithQuotaFallback,
+  FALLBACK_GEMINI_MODEL,
   FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
   GeminiExecutionError,
+  PRIMARY_GEMINI_MODEL,
 } from './src/utils/geminiReliability.ts';
 
 const activeAssistantQueries = new Map<string, number>();
@@ -671,12 +673,13 @@ ${contextText}`;
         ? `Previous conversation:\n${recentHistory}\n\nCurrent question: ${safeQuestion}`
         : safeQuestion;
 
-      const { value: response } = await executeGeminiWithRetry(
-        () =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: prompt,
-            config: {
+      const { value: response, modelUsed, usedFallback } =
+        await executeGeminiWithQuotaFallback(
+          (model) =>
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -784,8 +787,20 @@ ${contextText}`;
           },
         },
           }),
-        { maxRetries: 2, baseDelayMs: 1000, jitterMaxMs: 500 }
-      );
+          {
+            primaryModel: PRIMARY_GEMINI_MODEL,
+            fallbackModel: FALLBACK_GEMINI_MODEL,
+            maxRetries: 2,
+            baseDelayMs: 1000,
+            jitterMaxMs: 500,
+          }
+        );
+
+      if (usedFallback) {
+        console.info(
+          `[Assistant Gemini Fallback] Request served using fallback model=${modelUsed}`
+        );
+      }
 
       const rawText = (response.text ?? '{}').trim();
       const parsed = JSON.parse(rawText) as {

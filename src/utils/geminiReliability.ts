@@ -1,5 +1,10 @@
+export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.8-flash';
+
 export type GeminiReliabilityErrorCode =
   | 'DAILY_QUOTA_EXHAUSTED'
+  | 'RATE_LIMIT_EXCEEDED'
+  | 'FALLBACK_UNAVAILABLE'
   | 'MODEL_UNAVAILABLE'
   | 'CONCURRENT_REQUEST'
   | 'AUTH_REQUIRED'
@@ -13,7 +18,13 @@ export interface ClassifiedGeminiError {
 }
 
 export const FRIENDLY_QUOTA_EXHAUSTED_MESSAGE =
-  "The AI Legal Assistant has reached today's free daily request limit. Your question and conversation have been preserved — please try again later once the daily quota resets.";
+  "The AI assistant has reached its daily limit. Your question and conversation have been preserved — please try again later.";
+
+export const FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE =
+  'The AI assistant is temporarily busy due to per-minute request limits. Your question has been preserved — please wait a moment and try again.';
+
+export const FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE =
+  'The AI assistant has reached its daily limit and the fallback model is currently unavailable. Your question has been preserved — please try again later.';
 
 export const FRIENDLY_MODEL_UNAVAILABLE_MESSAGE =
   'The AI service is temporarily experiencing high demand. Your question has been preserved — please click Retry in a few moments.';
@@ -51,14 +62,140 @@ function extractMessageFromError(err: unknown): string {
   }
 }
 
+function collectMetadataText(err: unknown): string {
+  const parts: string[] = [];
+  const rawMessage = extractMessageFromError(err);
+  if (rawMessage) parts.push(rawMessage);
+
+  const visit = (value: unknown, depth = 0): void => {
+    if (depth > 5 || value === null || value === undefined) return;
+    if (typeof value === 'string') {
+      parts.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    if (typeof value === 'object') {
+      const obj = value as Record<string, unknown>;
+      for (const key of [
+        'quotaId',
+        'quotaMetric',
+        'quotaDimensions',
+        'violations',
+        'details',
+        'error',
+        'reason',
+        'status',
+        'message',
+        'metadata',
+      ]) {
+        if (key in obj) {
+          visit(obj[key], depth + 1);
+        }
+      }
+    }
+  };
+
+  if (err && typeof err === 'object') {
+    visit(err, 0);
+  }
+
+  // Google GenAI ApiError often embeds a JSON payload inside Error.message
+  const firstBrace = rawMessage.indexOf('{');
+  const lastBrace = rawMessage.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1));
+      visit(parsed, 0);
+    } catch {
+      // Ignore malformed JSON substrings
+    }
+  }
+
+  return parts.join(' ');
+}
+
+function classifyQuota429(err: unknown): ClassifiedGeminiError {
+  const metadataText = collectMetadataText(err);
+  const lower = metadataText.toLowerCase();
+
+  const hasExplicitDaily =
+    /perday|requestsperday|tokensperday|per_day|\brpd\b|requests per day|tokens per day|daily limit|daily quota|per day/i.test(
+      metadataText
+    );
+  const hasExplicitPerMinute =
+    /perminute|requestsperminute|tokensperminute|per_minute|\brpm\b|\btpm\b|requests per minute|tokens per minute|per minute/i.test(
+      metadataText
+    );
+
+  // Explicit daily quota metadata takes precedence; if only per-minute metadata is present, classify as RATE_LIMIT_EXCEEDED.
+  if (hasExplicitPerMinute && !hasExplicitDaily) {
+    return {
+      code: 'RATE_LIMIT_EXCEEDED',
+      httpStatus: 429,
+      retryable: true,
+      userMessage: FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE,
+    };
+  }
+
+  if (!hasExplicitDaily && lower.includes('too many requests') && lower.includes('minute')) {
+    return {
+      code: 'RATE_LIMIT_EXCEEDED',
+      httpStatus: 429,
+      retryable: true,
+      userMessage: FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE,
+    };
+  }
+
+  return {
+    code: 'DAILY_QUOTA_EXHAUSTED',
+    httpStatus: 429,
+    retryable: false,
+    userMessage: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE,
+  };
+}
+
+export function isQuotaErrorCode(code: GeminiReliabilityErrorCode): boolean {
+  return code === 'DAILY_QUOTA_EXHAUSTED' || code === 'RATE_LIMIT_EXCEEDED';
+}
+
+export function isFallbackUnavailableError(err: unknown): boolean {
+  const status = extractStatusFromError(err);
+  if (status === 403 || status === 404) {
+    return true;
+  }
+  const rawMessage = extractMessageFromError(err);
+  const lower = rawMessage.toLowerCase();
+  return (
+    /\b403\b/.test(rawMessage) ||
+    /\b404\b/.test(rawMessage) ||
+    lower.includes('permission_denied') ||
+    lower.includes('permission denied') ||
+    lower.includes('not_found') ||
+    lower.includes('is not found for api version') ||
+    lower.includes('model not found')
+  );
+}
+
 /**
  * Classifies Gemini SDK / HTTP errors into safe, user-friendly categories.
- * Never exposes raw API keys, credentials, or upstream payloads.
+ * Never exposes raw API keys, credentials, or upstream Google error payloads.
  */
 export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
   const status = extractStatusFromError(err);
   const rawMessage = extractMessageFromError(err);
   const lower = rawMessage.toLowerCase();
+
+  if (status === 503) {
+    return {
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: 503,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    };
+  }
 
   const isQuotaExhausted =
     status === 429 ||
@@ -69,16 +206,10 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     lower.includes('too many requests');
 
   if (isQuotaExhausted) {
-    return {
-      code: 'DAILY_QUOTA_EXHAUSTED',
-      httpStatus: 429,
-      retryable: false,
-      userMessage: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE,
-    };
+    return classifyQuota429(err);
   }
 
   const isUnavailable =
-    status === 503 ||
     /\b503\b/.test(rawMessage) ||
     lower.includes('unavailable') ||
     lower.includes('high demand') ||
@@ -116,6 +247,19 @@ export interface RetryExecutionResult<T> {
   delaysMs: number[];
 }
 
+export interface QuotaFallbackOptions extends RetryOptions {
+  primaryModel?: string;
+  fallbackModel?: string;
+}
+
+export interface QuotaFallbackExecutionResult<T> {
+  value: T;
+  modelUsed: string;
+  usedFallback: boolean;
+  attempts: number;
+  delaysMs: number[];
+}
+
 export class GeminiExecutionError extends Error {
   readonly classified: ClassifiedGeminiError;
   readonly attempts: number;
@@ -135,8 +279,8 @@ export class GeminiExecutionError extends Error {
 }
 
 /**
- * Executes a Gemini generation function on the configured model with:
- * - Zero retries on HTTP 429 RESOURCE_EXHAUSTED (daily quota exhaustion)
+ * Executes a Gemini generation function on a single model with:
+ * - Zero retries on HTTP 429 (daily quota exhaustion or per-minute rate limit)
  * - Up to 2 retries (3 total attempts) with exponential backoff + jitter on HTTP 503 UNAVAILABLE
  * - Never automatically switches models
  */
@@ -164,7 +308,7 @@ export async function executeGeminiWithRetry<T>(
     } catch (err) {
       const classified = classifyGeminiError(err);
 
-      // Never retry HTTP 429 daily quota exhaustion or non-retryable errors
+      // Never retry HTTP 429 quota/rate-limit errors or non-retryable errors
       if (classified.code !== 'MODEL_UNAVAILABLE' || !classified.retryable) {
         throw new GeminiExecutionError(classified, attempt + 1, delaysMs);
       }
@@ -193,6 +337,67 @@ export async function executeGeminiWithRetry<T>(
   );
 }
 
+/**
+ * Layered quota fallback on top of executeGeminiWithRetry:
+ * 1. Always attempts primaryModel (gemini-4-hydrogen) first via executeGeminiWithRetry.
+ * 2. If primary returns 503, retries boundedly on primary ONLY (never switches models).
+ * 3. ONLY if primary returns a genuine 429 (daily or per-minute), tries fallbackModel
+ *    (gemini-3.8-flash) at most once with zero 429 retries on either model.
+ * 4. If fallback returns 403/404, throws a sanitized FALLBACK_UNAVAILABLE error.
+ */
+export async function executeGeminiWithQuotaFallback<T>(
+  operation: (model: string) => Promise<T>,
+  options: QuotaFallbackOptions = {}
+): Promise<QuotaFallbackExecutionResult<T>> {
+  const primaryModel = options.primaryModel ?? PRIMARY_GEMINI_MODEL;
+  const fallbackModel = options.fallbackModel ?? FALLBACK_GEMINI_MODEL;
+
+  try {
+    const primaryResult = await executeGeminiWithRetry(
+      () => operation(primaryModel),
+      options
+    );
+    return {
+      value: primaryResult.value,
+      modelUsed: primaryModel,
+      usedFallback: false,
+      attempts: primaryResult.attempts,
+      delaysMs: primaryResult.delaysMs,
+    };
+  } catch (err) {
+    if (!(err instanceof GeminiExecutionError) || !isQuotaErrorCode(err.classified.code)) {
+      throw err;
+    }
+
+    try {
+      const fallbackValue = await operation(fallbackModel);
+      return {
+        value: fallbackValue,
+        modelUsed: fallbackModel,
+        usedFallback: true,
+        attempts: 2,
+        delaysMs: [],
+      };
+    } catch (fallbackErr) {
+      if (isFallbackUnavailableError(fallbackErr)) {
+        throw new GeminiExecutionError(
+          {
+            code: 'FALLBACK_UNAVAILABLE',
+            httpStatus: 503,
+            retryable: false,
+            userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
+          },
+          2,
+          []
+        );
+      }
+
+      const fallbackClassified = classifyGeminiError(fallbackErr);
+      throw new GeminiExecutionError(fallbackClassified, 2, []);
+    }
+  }
+}
+
 export class AssistantApiError extends Error {
   readonly status: number;
   readonly errorCode: GeminiReliabilityErrorCode;
@@ -212,6 +417,22 @@ export class AssistantApiError extends Error {
   }
 }
 
+function sanitizeClientErrorMessage(rawMessage: string | undefined): string {
+  if (!rawMessage) return FRIENDLY_GENERIC_AI_ERROR_MESSAGE;
+  const trimmed = rawMessage.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('{') ||
+    trimmed.includes('"error"') ||
+    trimmed.includes('RESOURCE_EXHAUSTED') ||
+    trimmed.includes('AIza') ||
+    trimmed.includes('quotaMetric')
+  ) {
+    return FRIENDLY_GENERIC_AI_ERROR_MESSAGE;
+  }
+  return trimmed;
+}
+
 export function buildAssistantApiErrorFromResponse(
   status: number,
   body: unknown
@@ -225,13 +446,30 @@ export function buildAssistantApiErrorFromResponse(
       ? record.error.trim()
       : undefined;
 
-  if (status === 429 || rawCode === 'DAILY_QUOTA_EXHAUSTED') {
+  if (rawCode === 'FALLBACK_UNAVAILABLE') {
+    return new AssistantApiError({
+      status: 503,
+      errorCode: 'FALLBACK_UNAVAILABLE',
+      retryable: false,
+      message: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
+    });
+  }
+
+  if (status === 429 || rawCode === 'DAILY_QUOTA_EXHAUSTED' || rawCode === 'RATE_LIMIT_EXCEEDED') {
     if (rawCode === 'CONCURRENT_REQUEST') {
       return new AssistantApiError({
         status: 429,
         errorCode: 'CONCURRENT_REQUEST',
         retryable: false,
-        message: rawMessage || FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+        message: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+      });
+    }
+    if (rawCode === 'RATE_LIMIT_EXCEEDED') {
+      return new AssistantApiError({
+        status: 429,
+        errorCode: 'RATE_LIMIT_EXCEEDED',
+        retryable: true,
+        message: FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE,
       });
     }
     return new AssistantApiError({
@@ -257,8 +495,9 @@ export function buildAssistantApiErrorFromResponse(
       errorCode: 'AUTH_REQUIRED',
       retryable: false,
       message:
-        rawMessage ||
-        'Authentication required. Please sign in to use the AI Legal Assistant.',
+        sanitizeClientErrorMessage(rawMessage) === FRIENDLY_GENERIC_AI_ERROR_MESSAGE
+          ? 'Authentication required. Please sign in to use the AI Legal Assistant.'
+          : sanitizeClientErrorMessage(rawMessage),
     });
   }
 
@@ -266,7 +505,7 @@ export function buildAssistantApiErrorFromResponse(
     status,
     errorCode: 'GEMINI_INTERNAL_ERROR',
     retryable: false,
-    message: rawMessage || FRIENDLY_GENERIC_AI_ERROR_MESSAGE,
+    message: sanitizeClientErrorMessage(rawMessage),
   });
 }
 
