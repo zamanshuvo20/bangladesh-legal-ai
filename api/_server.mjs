@@ -1248,8 +1248,8 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
 }
 
 // src/utils/geminiReliability.ts
-var PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
-var FALLBACK_GEMINI_MODEL = "gemini-3.8-flash";
+var PRIMARY_GEMINI_MODEL = "gemini-3.7-flash";
+var FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
 var FRIENDLY_QUOTA_EXHAUSTED_MESSAGE = "The AI assistant has reached its daily limit. Your question and conversation have been preserved \u2014 please try again later.";
 var FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE = "The AI assistant is temporarily busy due to per-minute request limits. Your question has been preserved \u2014 please wait a moment and try again.";
 var FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE = "The AI assistant has reached its daily limit and the fallback model is currently unavailable. Your question has been preserved \u2014 please try again later.";
