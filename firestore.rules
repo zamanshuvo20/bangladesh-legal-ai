@@ -95,7 +95,7 @@ service cloud.firestore {
           'verificationStatus', 'uploadedBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'actName', 'fileName', 'fileSizeBytes', 'mimeType',
+          'actName', 'documentType', 'fileName', 'fileSizeBytes', 'mimeType',
           'storageMode', 'fileSha256', 'storagePath', 'downloadUrl',
           'pageCount', 'extractedText', 'sourceLanguage',
           'detectedSectionCount', 'pageExtractions', 'verificationStatus',
@@ -103,6 +103,7 @@ service cloud.firestore {
           'auditTrail', 'pageStorageMode', 'persistedPageCount'
         ])
         && isStringBounded(data.actName, 2, 200)
+        && (!('documentType' in data) || data.documentType in ['Act', 'Rules', 'Amendment'])
         && isStringBounded(data.fileName, 1, 240)
         && data.fileSizeBytes is number
         && data.fileSizeBytes > 0
@@ -202,6 +203,82 @@ service cloud.firestore {
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidRuleCandidate(data) {
+      return data.keys().hasAll([
+          'id', 'documentId', 'type', 'ruleNumberRaw', 'ruleNumberNormalized',
+          'ordinal', 'heading', 'text', 'chapterNumber', 'chapterTitle',
+          'pageStart', 'pageEnd', 'sourcePageNumbers', 'warnings',
+          'numberConfidence', 'status', 'documentType', 'documentTitle',
+          'contentHash', 'sourcePageHashes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'documentId', 'type', 'ruleNumberRaw', 'ruleNumberNormalized',
+          'ordinal', 'heading', 'text', 'targetRule', 'chapterNumber', 'chapterTitle',
+          'pageStart', 'pageEnd', 'sourcePageNumbers', 'warnings',
+          'numberConfidence', 'status', 'documentType', 'documentTitle',
+          'contentHash', 'sourcePageHashes', 'createdBy', 'createdAt', 'updatedAt',
+          'verifiedBy', 'verifiedAt', 'verificationAttestations',
+          'revertedAt', 'revertReason'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.documentId)
+        && data.type in ['rule', 'amendment_instruction']
+        && isStringBounded(data.ruleNumberRaw, 1, 64)
+        && isStringBounded(data.ruleNumberNormalized, 1, 64)
+        && data.ordinal is number
+        && data.ordinal >= 1
+        && data.ordinal <= 500
+        && isStringBounded(data.heading, 1, 300)
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 400000
+        && (!('targetRule' in data) || isStringBounded(data.targetRule, 1, 120))
+        && isStringBounded(data.chapterNumber, 1, 120)
+        && isStringBounded(data.chapterTitle, 1, 200)
+        && data.pageStart is number
+        && data.pageStart >= 1
+        && data.pageStart <= 2000
+        && data.pageEnd is number
+        && data.pageEnd >= data.pageStart
+        && data.pageEnd <= 2000
+        && data.sourcePageNumbers is list
+        && data.sourcePageNumbers.size() >= 1
+        && data.sourcePageNumbers.size() <= 100
+        && data.sourcePageNumbers[0] is number
+        && data.warnings is list
+        && data.warnings.size() <= 20
+        && (data.warnings.size() == 0 || isStringBounded(data.warnings[0], 0, 300))
+        && data.numberConfidence in ['high', 'medium', 'low']
+        && data.status in ['Pending Verification', 'Verified']
+        && data.documentType in ['Rules', 'Amendment']
+        && isStringBounded(data.documentTitle, 2, 200)
+        && data.contentHash is string
+        && data.contentHash.size() == 64
+        && data.sourcePageHashes is map
+        && data.sourcePageHashes.size() >= 1
+        && data.sourcePageHashes.size() <= 100
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('verifiedBy' in data) || isValidId(data.verifiedBy))
+        && (!('verifiedAt' in data) || isStringBounded(data.verifiedAt, 1, 60))
+        && (!('verificationAttestations' in data) || (
+          data.verificationAttestations is list
+          && data.verificationAttestations.size() <= 10
+          && (data.verificationAttestations.size() == 0 || isStringBounded(data.verificationAttestations[0], 1, 200))
+        ))
+        && (!('revertedAt' in data) || isStringBounded(data.revertedAt, 1, 60))
+        && (!('revertReason' in data) || isStringBounded(data.revertReason, 1, 500))
+        && (
+          data.status != 'Verified' || (
+            'verifiedBy' in data
+            && 'verifiedAt' in data
+            && 'verificationAttestations' in data
+            && data.verificationAttestations.size() >= 4
+          )
+        );
     }
 
     function isValidLabourSection(data) {
@@ -386,6 +463,47 @@ service cloud.firestore {
           && isAdmin()
           && exists(/databases/$(database)/documents/legal_documents/$(documentId));
         allow delete: if isSignedIn() && isValidId(documentId) && isValidId(pageId) && isAdmin();
+      }
+
+      // 3c. Admin-only staged Rules & Amendment verification candidates (isolated from public & AI Assistant)
+      match /rule_candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidId(documentId) && isValidId(candidateId) && isAdmin();
+        allow list: if isSignedIn() && isValidId(documentId) && isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(candidateId)
+          && isValidRuleCandidate(incoming())
+          && incoming().id == candidateId
+          && incoming().documentId == documentId
+          && incoming().status == 'Pending Verification'
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow update: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(candidateId)
+          && isValidRuleCandidate(incoming())
+          && incoming().id == existing().id
+          && incoming().documentId == existing().documentId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().status != 'Verified' ||
+            incoming().verifiedBy == request.auth.uid
+          )
+          && isAdmin()
+          && exists(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow delete: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(candidateId)
+          && isAdmin()
+          && (
+            existing().status == 'Pending Verification' ||
+            !exists(/databases/$(database)/documents/legal_documents/$(documentId))
+          );
       }
     }
 

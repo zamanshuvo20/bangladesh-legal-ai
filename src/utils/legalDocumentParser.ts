@@ -2,6 +2,7 @@ import type {
   BanglaEncodingReport,
   DetectedLegalSection,
   ExtractedPdfPage,
+  LegalDocumentType,
   LegalVerificationStatus,
   OcrProcessingMode,
   OcrSuspiciousFlag,
@@ -158,6 +159,145 @@ export function validatePdfUploadMeta(params: {
     };
   }
   return { valid: true };
+}
+
+export const LEGAL_DOCUMENT_TYPES: readonly LegalDocumentType[] = [
+  'Act',
+  'Rules',
+  'Amendment',
+];
+
+export function isValidLegalDocumentType(
+  value: unknown
+): value is LegalDocumentType {
+  return value === 'Act' || value === 'Rules' || value === 'Amendment';
+}
+
+export function suggestUnconfirmedTitleFromFileName(fileName: string): string {
+  const base = (fileName || '')
+    .trim()
+    .split(/[/\\]/)
+    .pop() || '';
+  const withoutExt = base.replace(/\.pdf$/i, '');
+  return withoutExt.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function validateLegalDocumentUploadMeta(input: {
+  title: string;
+  documentType: unknown;
+}):
+  | {
+      valid: true;
+      data: { actName: string; documentType: LegalDocumentType };
+    }
+  | { valid: false; error: string } {
+  if (!isValidLegalDocumentType(input.documentType)) {
+    return {
+      valid: false,
+      error: 'Please select a document type (Act, Rules, or Amendment).',
+    };
+  }
+  const actName = (input.title ?? '').trim();
+  if (actName.length < 2 || actName.length > 200) {
+    return {
+      valid: false,
+      error: 'Document title is required (2–200 characters).',
+    };
+  }
+  return {
+    valid: true,
+    data: {
+      actName,
+      documentType: input.documentType,
+    },
+  };
+}
+
+export function buildMetadataOnlyDocumentUpdate(input: {
+  actName: string;
+  documentType?: unknown;
+}):
+  | {
+      valid: true;
+      data: { actName: string; documentType?: LegalDocumentType };
+    }
+  | { valid: false; error: string } {
+  const actName = (input.actName ?? '').trim();
+  if (actName.length < 2 || actName.length > 200) {
+    return {
+      valid: false,
+      error: 'Document title must be 2–200 characters.',
+    };
+  }
+  const rawType = input.documentType;
+  if (rawType !== undefined && rawType !== null && rawType !== '') {
+    if (!isValidLegalDocumentType(rawType)) {
+      return {
+        valid: false,
+        error: 'Document type must be Act, Rules, or Amendment.',
+      };
+    }
+    return {
+      valid: true,
+      data: {
+        actName,
+        documentType: rawType,
+      },
+    };
+  }
+  return {
+    valid: true,
+    data: {
+      actName,
+    },
+  };
+}
+
+export function isFirestorePermissionDeniedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return (
+      typeof error === 'string' &&
+      /permission[-_ ]denied|missing or insufficient permissions/i.test(error)
+    );
+  }
+  const errObj = error as { code?: unknown; message?: unknown };
+  if (
+    typeof errObj.code === 'string' &&
+    errObj.code.toLowerCase().includes('permission-denied')
+  ) {
+    return true;
+  }
+  if (
+    typeof errObj.message === 'string' &&
+    /permission[-_ ]denied|missing or insufficient permissions/i.test(
+      errObj.message
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function executeWithDocumentTypeRulesTolerance<T>(params: {
+  payload: Record<string, unknown>;
+  writeFn: (effectivePayload: Record<string, unknown>) => Promise<T>;
+}): Promise<{ result: T; documentTypeFallbackUsed: boolean }> {
+  try {
+    const result = await params.writeFn(params.payload);
+    return { result, documentTypeFallbackUsed: false };
+  } catch (err) {
+    if (
+      'documentType' in params.payload &&
+      params.payload.documentType !== undefined &&
+      isFirestorePermissionDeniedError(err)
+    ) {
+      const fallbackPayload = { ...params.payload };
+      delete fallbackPayload.documentType;
+      const result = await params.writeFn(fallbackPayload);
+      return { result, documentTypeFallbackUsed: true };
+    }
+    throw err;
+  }
 }
 
 export function detectTextLanguage(text: string): 'en' | 'bn' | 'bilingual' {
@@ -878,35 +1018,139 @@ export function mergeOcrResultsIntoPages(
   });
 }
 
+export interface DetectActNameOptions {
+  fallbackTitle?: string;
+  documentType?: LegalDocumentType;
+}
+
+const PREAMBLE_CITATION_WINDOW_REGEX =
+  /ক্ষমতাবলে|প্রদত্ত\s+ক্ষমতা|এর\s+ধারা|এর\s+উপ-?ধারা|অধীন|সংশোধনকল্পে|সংশোধনের\s+উদ্দেশ্যে|অধিকতর\s+সংশোধন|in\s+exercise\s+of|under\s+section|pursuant\s+to|to\s+amend|\bamending\b|hereinafter\s+referred/i;
+
+function isActMatchInPreambleCitationContext(
+  sample: string,
+  matchIndex: number,
+  matchLength: number
+): boolean {
+  const start = Math.max(0, matchIndex - 80);
+  const end = Math.min(sample.length, matchIndex + matchLength + 140);
+  const windowText = sample.slice(start, end);
+  if (PREAMBLE_CITATION_WINDOW_REGEX.test(windowText)) {
+    return true;
+  }
+  const lineStart = sample.lastIndexOf('\n', matchIndex);
+  const lineEnd = sample.indexOf('\n', matchIndex);
+  const currentLine = sample.slice(
+    lineStart === -1 ? 0 : lineStart + 1,
+    lineEnd === -1 ? sample.length : lineEnd
+  );
+  if (/^\s*যেহেতু/.test(currentLine)) {
+    return true;
+  }
+  return false;
+}
+
+function cleanDetectedTitle(raw: string): string {
+  return raw.replace(/\s+/g, ' ').replace(/[।.]+$/g, '').trim();
+}
+
 export function detectActNameFromPages(
   pages: ExtractedPdfPage[],
-  fallbackActName?: string
+  fallbackOrOptions?: string | DetectActNameOptions
 ): string {
-  const sample = pages
+  const fallbackTitle =
+    typeof fallbackOrOptions === 'string'
+      ? fallbackOrOptions
+      : fallbackOrOptions?.fallbackTitle;
+  const documentType =
+    typeof fallbackOrOptions === 'object' && fallbackOrOptions !== null
+      ? fallbackOrOptions.documentType
+      : undefined;
+
+  const sample = (Array.isArray(pages) ? pages : [])
     .slice(0, 2)
-    .map((p) => p.text.normalize('NFC'))
+    .map((p) => (typeof p?.text === 'string' ? p.text : '').normalize('NFC'))
     .join('\n');
 
-  const bnMatch = sample.match(/বাংলাদেশ\s+শ্রম\s+আইন[,।\s]*[০-৯0-9]{4}/);
-  if (bnMatch) {
-    return bnMatch[0].trim();
+  if (documentType !== 'Act') {
+    const bnRulesMatch = sample.match(
+      /বাংলাদেশ\s+শ্রম\s+বিধিমালা[,।\s]*[০-৯0-9]{4}/
+    );
+    if (bnRulesMatch) {
+      return cleanDetectedTitle(bnRulesMatch[0]);
+    }
+
+    const bnGenericRulesMatch = sample.match(
+      /^(?!.*(?:এই\s+বিধিমালা|প্রণীত\s+বিধিমালা))([\u0980-\u09FF০-৯\s,()—–-]{4,140}বিধিমালা[,।\s]*[০-৯0-9]{4})/m
+    );
+    if (bnGenericRulesMatch) {
+      return cleanDetectedTitle(bnGenericRulesMatch[1]);
+    }
+
+    const enRulesMatch = sample.match(
+      /(?:The\s+)?Bangladesh\s+Labour\s+Rules,?\s*\d{4}/i
+    );
+    if (enRulesMatch) {
+      return cleanDetectedTitle(enRulesMatch[0]);
+    }
+
+    const enGenericRulesMatch = sample.match(
+      /^([A-Z][A-Za-z0-9,()\s-]{3,100}Rules,?\s*\d{4})/m
+    );
+    if (enGenericRulesMatch) {
+      return cleanDetectedTitle(enGenericRulesMatch[1]);
+    }
+
+    const bnAmendmentMatch = sample.match(
+      /(?:বাংলাদেশ\s+শ্রম[^\n]{0,60}|^[^\n]{4,120})\([^)]*সংশোধন[^)]*\)\s*(?:আইন|অধ্যাদেশ|বিধিমালা)[,।\s]*[০-৯0-9]{4}/m
+    );
+    if (bnAmendmentMatch) {
+      return cleanDetectedTitle(bnAmendmentMatch[0]);
+    }
+
+    const enAmendmentMatch = sample.match(
+      /(?:The\s+)?[A-Z][A-Za-z0-9,\s-]{2,100}\([^)]*Amendment[^)]*\)\s*(?:Act|Rules|Ordinance),?\s*\d{4}/i
+    );
+    if (enAmendmentMatch) {
+      return cleanDetectedTitle(enAmendmentMatch[0]);
+    }
   }
 
-  const enMatch = sample.match(
-    /(?:The\s+)?Bangladesh\s+Labour\s+Act,?\s*2006/i
+  // Rules and Amendment uploads must never auto-extract a parent Act title
+  if (documentType === 'Rules' || documentType === 'Amendment') {
+    return fallbackTitle?.trim() || '';
+  }
+
+  const bnActMatches = sample.matchAll(
+    /বাংলাদেশ\s+শ্রম\s+আইন[,।\s]*[০-৯0-9]{4}/g
   );
-  if (enMatch) {
-    return enMatch[0].replace(/\s+/g, ' ').trim();
+  for (const m of bnActMatches) {
+    const idx = m.index ?? 0;
+    if (!isActMatchInPreambleCitationContext(sample, idx, m[0].length)) {
+      return cleanDetectedTitle(m[0]);
+    }
   }
 
-  const genericActMatch = sample.match(
-    /^[A-Z][A-Za-z0-9,\s]{4,100}Act,?\s*\d{4}/m
+  const enActMatches = sample.matchAll(
+    /(?:The\s+)?Bangladesh\s+Labour\s+Act,?\s*2006/gi
   );
-  if (genericActMatch) {
-    return genericActMatch[0].trim();
+  for (const m of enActMatches) {
+    const idx = m.index ?? 0;
+    if (!isActMatchInPreambleCitationContext(sample, idx, m[0].length)) {
+      return cleanDetectedTitle(m[0]);
+    }
   }
 
-  return fallbackActName?.trim() || 'Bangladesh Labour Act, 2006';
+  const genericActMatches = sample.matchAll(
+    /^[A-Z][A-Za-z0-9,\s]{4,100}Act,?\s*\d{4}/gm
+  );
+  for (const m of genericActMatches) {
+    const idx = m.index ?? 0;
+    if (!isActMatchInPreambleCitationContext(sample, idx, m[0].length)) {
+      return cleanDetectedTitle(m[0]);
+    }
+  }
+
+  return fallbackTitle?.trim() || '';
 }
 
 function splitLineLanguages(lines: string[]): {
@@ -1031,7 +1275,7 @@ export function extractSubsectionsFromSectionText(
 
 export function parseExtractedLegalPages(
   pages: ExtractedPdfPage[],
-  actNameOverride?: string
+  actNameOverride?: string | DetectActNameOptions
 ): {
   actName: string;
   sourceLanguage: 'en' | 'bn' | 'bilingual';
@@ -1058,7 +1302,7 @@ export function parseExtractedLegalPages(
   const encodingReport = analyzeBanglaEncodingQuality(normalizedPages);
 
   let currentChapterNumber = 'Chapter I';
-  let currentChapterTitle = actName;
+  let currentChapterTitle = actName || 'Document';
   let expectingChapterTitle = false;
 
   interface WorkingSection {
@@ -1321,7 +1565,7 @@ export function selectRepresentativeDiagnosticPages(
  */
 export function buildSamplePagesDiagnosticReport(
   pages: ExtractedPdfPage[],
-  actNameOverride?: string
+  actNameOverride?: string | DetectActNameOptions
 ): SamplePagesDiagnosticReport {
   const safePages = Array.isArray(pages) ? pages : [];
   const fullText = buildFullTextFromPages(safePages);

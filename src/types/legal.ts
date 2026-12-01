@@ -207,9 +207,12 @@ export interface LegalDocumentPageRecord {
   updatedAt?: string;
 }
 
+export type LegalDocumentType = 'Act' | 'Rules' | 'Amendment';
+
 export interface LegalDocumentRecord {
   id: string;
   actName: string;
+  documentType?: LegalDocumentType;
   fileName: string;
   fileSizeBytes: number;
   mimeType: 'application/pdf';
@@ -289,6 +292,12 @@ export interface AiCitation {
 export interface AiStatutoryBasis {
   sectionNumber: string;
   chapterLabel: string;
+  actName?: string;
+  documentId?: string;
+  sectionId?: string;
+  chunkId?: string;
+  sourcePage?: number;
+  subsection?: string;
   sourceType: 'verified_statute' | 'demonstration_excerpt';
   quotedText: string;
   relevanceNote: string;
@@ -358,3 +367,46 @@ export interface SystemActivityItem {
   category: 'faq' | 'document' | 'user' | 'assistant';
   isDemo: boolean;
 }
+
+export type RuleCandidateStatus = 'Pending Verification' | 'Verified';
+
+export interface RuleCandidateRecord {
+  id: string;
+  documentId: string;
+  type: 'rule' | 'amendment_instruction';
+  ruleNumberRaw: string;
+  ruleNumberNormalized: string;
+  ordinal: number;
+  heading: string;
+  text: string;
+  targetRule?: string;
+  chapterNumber: string;
+  chapterTitle: string;
+  pageStart: number;
+  pageEnd: number;
+  sourcePageNumbers: number[];
+  warnings: string[];
+  numberConfidence: 'high' | 'medium' | 'low';
+  status: RuleCandidateStatus;
+  documentType: 'Rules' | 'Amendment';
+  documentTitle: string;
+  contentHash: string;
+  sourcePageHashes: Record<string, string>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  verificationAttestations?: string[];
+  revertedAt?: string;
+  revertReason?: string;
+}
+
+export interface RuleCandidateConflict {
+  id: string;
+  ruleNumberNormalized: string;
+  existingCandidate: RuleCandidateRecord;
+  incomingCandidate: Omit<RuleCandidateRecord, 'createdBy' | 'createdAt' | 'updatedAt'>;
+  reason: string;
+}
+

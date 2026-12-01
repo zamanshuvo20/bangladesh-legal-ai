@@ -21,6 +21,7 @@ import { signOutFirebase } from './services/authService';
 import { auth } from './services/firebase';
 import {
   clearAllUserConversationsInFirestore,
+  commitRuleCandidateStagingPlan,
   createFaqInFirestore,
   createLabourSectionInFirestore,
   createLegalDocumentRecord,
@@ -31,6 +32,8 @@ import {
   ensureUserProfile,
   fetchAllLegalDocumentPagesInChunks,
   fetchConversationMessages,
+  fetchRuleCandidatesForDocument,
+  revertVerifiedRuleCandidatesInFirestore,
   saveAiTurnToFirestore,
   saveLegalDocumentPagesToFirestore,
   saveLegalSectionsFromDocument,
@@ -50,6 +53,7 @@ import {
   updateLegalSectionInFirestore,
   updateOwnUserProfile,
   updateUserRoleAsAdmin,
+  verifyRuleCandidateInFirestore,
 } from './services/firestoreService';
 import {
   filterPublicFaqs,
@@ -57,6 +61,11 @@ import {
   type FaqMutationInput,
 } from './utils/faqValidation';
 import type { LegalSectionSaveInput } from './utils/legalDocumentParser';
+import {
+  applyCandidateRevertsInMemory,
+  type CandidateSourceRevertInfo,
+  type CandidateStagingPlan,
+} from './utils/ruleCandidateStaging';
 import type {
   ActChapter,
   ActSection,
@@ -68,9 +77,11 @@ import type {
   Language,
   LegalChunkItem,
   LegalDocumentRecord,
+  LegalDocumentType,
   LegalVerificationStatus,
   PageExtractionSummary,
   PageReviewAuditEntry,
+  RuleCandidateRecord,
   SystemActivityItem,
   UserProfile,
   UserRole,
@@ -131,6 +142,10 @@ export default function App() {
   const [adminLabourSections, setAdminLabourSections] = useState<ActSection[]>(
     []
   );
+  // Demo Preview-only in-memory staged candidates (never writes to live Firestore)
+  const [sessionRuleCandidatesByDoc, setSessionRuleCandidatesByDoc] = useState<
+    Record<string, RuleCandidateRecord[]>
+  >({});
 
   // Conversation state (Firestore-backed for signed-in users, sample guide for UI preview)
   const [demoChatSessions, setDemoChatSessions] =
@@ -631,28 +646,43 @@ export default function App() {
     );
   };
 
-  const handleCreateDocumentRecord = async (params: {
-    documentId: string;
-    actName: string;
-    fileName: string;
-    fileSizeBytes: number;
-    fileSha256?: string;
-    pageCount: number;
-    extractedText: string;
-    sourceLanguage: 'en' | 'bn' | 'bilingual';
-    detectedSectionCount: number;
-    pageExtractions?: PageExtractionSummary[];
-    pages?: ExtractedPdfPage[];
-    auditTrail?: PageReviewAuditEntry[];
-    verificationStatus: LegalVerificationStatus;
-  }) => {
+  const handleCreateDocumentRecord = async (
+    params: {
+      documentId: string;
+      actName: string;
+      documentType?: LegalDocumentType;
+      fileName: string;
+      fileSizeBytes: number;
+      fileSha256?: string;
+      pageCount: number;
+      extractedText: string;
+      sourceLanguage: 'en' | 'bn' | 'bilingual';
+      detectedSectionCount: number;
+      pageExtractions?: PageExtractionSummary[];
+      pages?: ExtractedPdfPage[];
+      auditTrail?: PageReviewAuditEntry[];
+      verificationStatus: LegalVerificationStatus;
+    },
+    options?: {
+      onDocumentTypeRulesFallback?: (warning: string) => void;
+    }
+  ) => {
     let docId = params.documentId;
+    let rulesFallbackTriggered = false;
     if (isFirebaseAuthenticated) {
-      docId = await createLegalDocumentRecord(params);
+      docId = await createLegalDocumentRecord(params, {
+        onDocumentTypeRulesFallback: (warning) => {
+          rulesFallbackTriggered = true;
+          options?.onDocumentTypeRulesFallback?.(warning);
+        },
+      });
     }
     const newDoc: LegalDocumentRecord = {
       id: docId,
       actName: params.actName,
+      ...(!rulesFallbackTriggered && params.documentType
+        ? { documentType: params.documentType }
+        : {}),
       fileName: params.fileName,
       fileSizeBytes: params.fileSizeBytes,
       mimeType: 'application/pdf',
@@ -690,6 +720,7 @@ export default function App() {
     documentId: string,
     updates: {
       actName?: string;
+      documentType?: LegalDocumentType;
       pageCount?: number;
       extractedText?: string;
       sourceLanguage?: 'en' | 'bn' | 'bilingual';
@@ -698,27 +729,44 @@ export default function App() {
       pages?: ExtractedPdfPage[];
       auditTrail?: PageReviewAuditEntry[];
       verificationStatus?: LegalVerificationStatus;
+    },
+    options?: {
+      onDocumentTypeRulesFallback?: (warning: string) => void;
     }
   ) => {
+    let rulesFallbackTriggered = false;
     if (isFirebaseAuthenticated) {
-      await updateLegalDocumentRecord(documentId, updates);
+      await updateLegalDocumentRecord(documentId, updates, {
+        onDocumentTypeRulesFallback: (warning) => {
+          rulesFallbackTriggered = true;
+          options?.onDocumentTypeRulesFallback?.(warning);
+        },
+      });
     }
+    const effectiveUpdates = rulesFallbackTriggered
+      ? (() => {
+          const copy = { ...updates };
+          delete copy.documentType;
+          return copy;
+        })()
+      : updates;
     setSessionDemoLegalDocuments((prev) =>
       prev.map((d) =>
         d.id === documentId
           ? {
               ...d,
-              ...updates,
+              ...effectiveUpdates,
               pageStorageMode:
-                updates.pages && updates.pages.length > 0
+                effectiveUpdates.pages && effectiveUpdates.pages.length > 0
                   ? 'subcollection_pages'
                   : d.pageStorageMode,
               persistedPageCount:
-                updates.pages && updates.pages.length > 0
-                  ? updates.pages.length
+                effectiveUpdates.pages && effectiveUpdates.pages.length > 0
+                  ? effectiveUpdates.pages.length
                   : d.persistedPageCount,
-              pageExtractions: updates.pageExtractions ?? d.pageExtractions,
-              auditTrail: updates.auditTrail ?? d.auditTrail,
+              pageExtractions:
+                effectiveUpdates.pageExtractions ?? d.pageExtractions,
+              auditTrail: effectiveUpdates.auditTrail ?? d.auditTrail,
               updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
             }
           : d
@@ -740,7 +788,125 @@ export default function App() {
     setSessionDemoLegalDocuments((prev) =>
       prev.filter((d) => d.id !== documentId)
     );
+    setSessionRuleCandidatesByDoc((prev) => {
+      if (!(documentId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[documentId];
+      return copy;
+    });
     recordActivity('Deleted legal document record', documentId, 'document');
+  };
+
+  const adminActorUid =
+    firebaseUser?.uid || userProfile?.uid || 'demo-admin-preview';
+
+  const handleFetchRuleCandidates = async (
+    documentId: string
+  ): Promise<RuleCandidateRecord[]> => {
+    if (isFirebaseAuthenticated) {
+      return fetchRuleCandidatesForDocument(documentId);
+    }
+    return sessionRuleCandidatesByDoc[documentId] ?? [];
+  };
+
+  const handleCommitRuleCandidateStaging = async (
+    documentId: string,
+    plan: CandidateStagingPlan
+  ): Promise<RuleCandidateRecord[]> => {
+    if (isFirebaseAuthenticated) {
+      await commitRuleCandidateStagingPlan({ documentId, plan });
+      return fetchRuleCandidatesForDocument(documentId);
+    }
+    const nowIso = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const current = sessionRuleCandidatesByDoc[documentId] ?? [];
+    const deleteSet = new Set(plan.toDeleteIds);
+    const byId = new Map<string, RuleCandidateRecord>();
+    for (const c of current) {
+      if (deleteSet.has(c.id) && c.status !== 'Verified') continue;
+      byId.set(c.id, c);
+    }
+    for (const draft of plan.toCreate) {
+      byId.set(draft.id, {
+        ...draft,
+        createdBy: adminActorUid,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+    for (const draft of plan.toUpdate) {
+      const prev = byId.get(draft.id);
+      if (prev?.status === 'Verified') continue;
+      byId.set(draft.id, {
+        ...draft,
+        createdBy: prev?.createdBy ?? adminActorUid,
+        createdAt: prev?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      });
+    }
+    const updated = Array.from(byId.values()).sort((a, b) => {
+      if (a.pageStart !== b.pageStart) return a.pageStart - b.pageStart;
+      if (a.ordinal !== b.ordinal) return a.ordinal - b.ordinal;
+      return a.ruleNumberNormalized.localeCompare(b.ruleNumberNormalized);
+    });
+    setSessionRuleCandidatesByDoc((prev) => ({
+      ...prev,
+      [documentId]: updated,
+    }));
+    return updated;
+  };
+
+  const handleVerifyRuleCandidate = async (params: {
+    documentId: string;
+    candidateId: string;
+    sourcePageHashes: Record<string, string>;
+    attestations: string[];
+  }): Promise<{ verifiedBy: string; verifiedAt: string }> => {
+    if (isFirebaseAuthenticated) {
+      return verifyRuleCandidateInFirestore(params);
+    }
+    const verifiedAt = new Date().toISOString();
+    setSessionRuleCandidatesByDoc((prev) => {
+      const existingList = prev[params.documentId] ?? [];
+      return {
+        ...prev,
+        [params.documentId]: existingList.map((cand) => {
+          if (cand.id !== params.candidateId) return cand;
+          const next = {
+            ...cand,
+            status: 'Verified' as const,
+            sourcePageHashes: params.sourcePageHashes,
+            verifiedBy: adminActorUid,
+            verifiedAt,
+            verificationAttestations: params.attestations,
+            updatedAt: verifiedAt,
+          };
+          delete next.revertedAt;
+          delete next.revertReason;
+          return next;
+        }),
+      };
+    });
+    return { verifiedBy: adminActorUid, verifiedAt };
+  };
+
+  const handleRevertRuleCandidates = async (
+    documentId: string,
+    reverts: CandidateSourceRevertInfo[]
+  ): Promise<void> => {
+    if (reverts.length === 0) return;
+    if (isFirebaseAuthenticated) {
+      await revertVerifiedRuleCandidatesInFirestore({ documentId, reverts });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    setSessionRuleCandidatesByDoc((prev) => ({
+      ...prev,
+      [documentId]: applyCandidateRevertsInMemory(
+        prev[documentId] ?? [],
+        reverts,
+        nowIso
+      ),
+    }));
   };
 
   const handleSaveExtractedSections = async (
@@ -986,6 +1152,14 @@ export default function App() {
           onSetSectionVerificationStatus={handleSetSectionVerificationStatus}
           onDeleteLabourSection={handleDeleteLabourSection}
           onAddSection={handleAddSection}
+          adminUid={adminActorUid}
+          onFetchRuleCandidates={handleFetchRuleCandidates}
+          onCommitRuleCandidateStaging={handleCommitRuleCandidateStaging}
+          onVerifyRuleCandidate={handleVerifyRuleCandidate}
+          onRevertRuleCandidates={handleRevertRuleCandidates}
+          onRecordDocumentActivity={(action, target) =>
+            recordActivity(action, target, 'document')
+          }
           users={users}
           onUpdateUserRole={handleUpdateUserRole}
           onSeedFirestore={seedDemoContentToFirestore}

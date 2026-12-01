@@ -1,5 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import type { ExtractedPdfPage } from '../types/legal';
+import type { ExtractedPdfPage, LegalDocumentType } from '../types/legal';
 import {
   analyzePageEncodingQuality,
   parseExtractedLegalPages,
@@ -35,7 +35,8 @@ async function computeFileSha256Hex(buffer: ArrayBuffer): Promise<string | undef
  */
 export async function extractLegalPdfInBrowserFallback(
   file: File,
-  actName?: string
+  actName?: string,
+  documentType?: LegalDocumentType
 ): Promise<ExtractPdfResponse> {
   if (!file || file.size <= 0) {
     throw new Error('Selected PDF file is empty or unreadable.');
@@ -156,7 +157,10 @@ export async function extractLegalPdfInBrowserFallback(
       });
     }
 
-    const parsed = parseExtractedLegalPages(pages, actName?.trim() || undefined);
+    const parsed = parseExtractedLegalPages(pages, {
+      fallbackTitle: actName?.trim() || undefined,
+      documentType,
+    });
     const hasText = pages.some((p) => p.text.trim().length > 0);
     const ocrFallbackRequiredPages = pages
       .filter((p) => p.needsOcrFallback)
@@ -174,6 +178,7 @@ export async function extractLegalPdfInBrowserFallback(
       fileSha256,
       pageCount,
       actName: parsed.actName,
+      ...(documentType ? { documentType } : {}),
       sourceLanguage: parsed.sourceLanguage,
       fullText: parsed.fullText,
       textTruncatedForFirestore: parsed.fullText.length > 400000,

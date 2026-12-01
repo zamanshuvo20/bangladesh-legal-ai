@@ -1,5 +1,9 @@
 export interface RagCandidateItem {
   id: string;
+  sectionId?: string;
+  sourceDocumentId?: string;
+  actName?: string;
+  chunkId?: string;
   sectionNumber: string;
   chapterLabel: string;
   title: string;
@@ -14,37 +18,288 @@ export interface ExpandedLegalQuery {
   original: string;
   detectedInputScript: 'en' | 'bn' | 'banglish';
   searchTokens: string[];
+  explicitSectionKeys: string[];
   isUrgentSafetyQuery: boolean;
 }
 
+const BANGLA_TO_ASCII_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function normalizeDigitsToAscii(input: string): string {
+  return (input || '').replace(/[০-৯]/g, (d) => BANGLA_TO_ASCII_DIGITS[d] ?? d);
+}
+
+/**
+ * Extracts canonical section key (e.g. "Section 123" -> "123", "ধারা ১২৩ক" -> "123ক").
+ * Returns empty string if no section number token exists.
+ */
+export function normalizeSectionKey(raw: string): string {
+  const ascii = normalizeDigitsToAscii((raw || '').normalize('NFC')).trim();
+  if (!ascii) return '';
+  const match = ascii.match(
+    /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  );
+  if (match) {
+    return match[1].toLowerCase();
+  }
+  const bareMatch = ascii.match(/^([0-9]{1,3}[a-zA-Zক-হ]?)$/);
+  return bareMatch ? bareMatch[1].toLowerCase() : '';
+}
+
+export function extractExplicitSectionKeysFromQuery(query: string): string[] {
+  const ascii = normalizeDigitsToAscii((query || '').normalize('NFC'));
+  const keys = new Set<string>();
+  const regex =
+    /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of ascii.matchAll(regex)) {
+    if (m[1]) {
+      keys.add(m[1].toLowerCase());
+    }
+  }
+  return Array.from(keys);
+}
+
+// Pure semantic bilingual expansions — zero hardcoded section numbers!
 const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
   {
-    patterns: ['beton', 'betan', 'mojuri', 'mojury', 'taka', 'salary', 'wage', 'wages', 'pay', 'bokea', 'bokeya', 'due', 'unpaid'],
-    expansions: ['wages', 'wage', 'payment', 'seventh', 'working day', '123', 'মজুরি', 'পরিশোধ', 'বকেয়া'],
+    patterns: [
+      'beton',
+      'betan',
+      'mojuri',
+      'mojury',
+      'salary',
+      'wage',
+      'wages',
+      'pay',
+      'unpaid',
+      'bokea',
+      'bokeya',
+      'বেতন',
+      'মজুরি',
+      'বকেয়া',
+      'বকেয়া',
+    ],
+    expansions: [
+      'wages',
+      'wage',
+      'salary',
+      'payment',
+      'seventh',
+      'working day',
+      'deduction',
+      'মজুরি',
+      'বেতন',
+      'পরিশোধ',
+      'সপ্তম কর্মদিবস',
+      'বকেয়া',
+    ],
   },
   {
-    patterns: ['overtime', 'ot', 'extra', 'ghonta', 'hour', 'hours', 'beshi', 'kaj'],
-    expansions: ['overtime', 'twice', 'daily hours', 'eight hours', '100', '108', 'ওভারটাইম', 'কর্মঘণ্টা', 'অতিরিক্ত'],
+    patterns: [
+      'overtime',
+      'ot',
+      'ghonta',
+      'hours',
+      'overwork',
+      'ওভারটাইম',
+      'কর্মঘণ্টা',
+      'অতিরিক্ত',
+    ],
+    expansions: [
+      'overtime',
+      'twice',
+      'daily hours',
+      'eight hours',
+      'working hours',
+      'allowance',
+      'ওভারটাইম',
+      'দ্বিগুণ',
+      'কর্মঘণ্টা',
+      'অতিরিক্ত',
+    ],
   },
   {
-    patterns: ['chhuti', 'chuti', 'leave', 'holiday', 'sick', 'osustho', 'casual', 'noimittik', 'earned'],
-    expansions: ['leave', 'casual', 'sick', 'medical', 'earned', 'holiday', '115', '116', '117', 'ছুটি', 'নৈমিত্তিক', 'অসুস্থতা'],
+    patterns: [
+      'chhuti',
+      'chuti',
+      'leave',
+      'holiday',
+      'sick',
+      'osustho',
+      'casual',
+      'noimittik',
+      'earned',
+      'ছুটি',
+      'নৈমিত্তিক',
+      'অসুস্থতা',
+      'অর্জিত',
+    ],
+    expansions: [
+      'leave',
+      'casual',
+      'sick',
+      'medical',
+      'earned',
+      'annual',
+      'holiday',
+      'festival',
+      'ছুটি',
+      'নৈমিত্তিক',
+      'অসুস্থতা',
+      'অর্জিত',
+    ],
   },
   {
-    patterns: ['chakri', 'job', 'termination', 'terminate', 'fired', 'fire', 'chatai', 'satai', 'bad', 'notice', 'dismiss', 'retrench', 'gratuity'],
-    expansions: ['termination', 'retrenchment', 'notice', 'compensation', 'dismissal', '20', '22', '26', 'চাকরি অবসান', 'ছাঁটাই', 'নোটিশ', 'ক্ষতিপূরণ'],
+    patterns: [
+      'chakri',
+      'termination',
+      'terminate',
+      'fired',
+      'chatai',
+      'satai',
+      'dismiss',
+      'dismissal',
+      'retrench',
+      'retrenchment',
+      'notice',
+      'gratuity',
+      'চাকরিচ্যুতি',
+      'ছাঁটাই',
+      'বরখাস্ত',
+      'অবসান',
+      'গ্র্যাচুইটি',
+    ],
+    expansions: [
+      'termination',
+      'retrenchment',
+      'notice',
+      'compensation',
+      'dismissal',
+      'discharge',
+      'service benefit',
+      'চাকরি অবসান',
+      'ছাঁটাই',
+      'নোটিশ',
+      'ক্ষতিপূরণ',
+      'বরখাস্ত',
+    ],
   },
   {
-    patterns: ['proshuti', 'maternity', 'pregnant', 'pregnancy', 'delivery', 'baby', 'ma'],
-    expansions: ['maternity', 'female', 'delivery', 'eight weeks', 'six months', '45', '46', 'প্রসূতি', 'সন্তান', 'নারী'],
+    patterns: [
+      'proshuti',
+      'maternity',
+      'pregnant',
+      'pregnancy',
+      'delivery',
+      'প্রসূতি',
+      'মাতৃত্ব',
+      'গর্ভবতী',
+      'সন্তান',
+    ],
+    expansions: [
+      'maternity',
+      'female',
+      'delivery',
+      'eight weeks',
+      'sixteen weeks',
+      'benefit',
+      'প্রসূতি',
+      'সন্তান',
+      'নারী',
+      'কল্যাণ',
+    ],
   },
   {
-    patterns: ['niyog', 'niyogpotro', 'appointment', 'id', 'card', 'porichoy', 'contract', 'letter'],
-    expansions: ['appointment', 'identity card', 'photograph', 'letter', '5', 'নিয়োগপত্র', 'পরিচয়পত্র'],
+    patterns: [
+      'niyog',
+      'niyogpotro',
+      'appointment',
+      'identity card',
+      'id card',
+      'porichoy',
+      'contract',
+      'নিয়োগপত্র',
+      'পরিচয়পত্র',
+    ],
+    expansions: [
+      'appointment',
+      'identity card',
+      'photograph',
+      'letter',
+      'service book',
+      'নিয়োগপত্র',
+      'পরিচয়পত্র',
+      'চাকরি বই',
+    ],
   },
   {
-    patterns: ['safety', 'nirapotta', 'accident', 'duroghotona', 'agun', 'fire', 'hazard', 'unsafe', 'injury', 'ahoto', 'machine', 'chemical', 'exit', 'lock'],
-    expansions: ['safety', 'health', 'ventilation', 'first-aid', 'fire', 'fencing', 'hazard', '51', '88', 'নিরাপত্তা', 'স্বাস্থ্য', 'কারখানা'],
+    patterns: [
+      'safety',
+      'nirapotta',
+      'accident',
+      'duroghotona',
+      'agun',
+      'fire',
+      'hazard',
+      'unsafe',
+      'injury',
+      'ahoto',
+      'chemical',
+      'exit',
+      'locked',
+      'নিরাপত্তা',
+      'দুর্ঘটনা',
+      'আগুন',
+      'স্বাস্থ্য',
+    ],
+    expansions: [
+      'safety',
+      'health',
+      'ventilation',
+      'first-aid',
+      'fire',
+      'fencing',
+      'hazard',
+      'precaution',
+      'exit',
+      'নিরাপত্তা',
+      'স্বাস্থ্য',
+      'কারখানা',
+      'দুর্ঘটনা',
+    ],
+  },
+  {
+    patterns: [
+      'harassment',
+      'abused',
+      'abuse',
+      'grievance',
+      'misconduct',
+      'হয়রানি',
+      'অভিযোগ',
+      'দুব্যবহার',
+      'দুর্ব্যবহার',
+    ],
+    expansions: [
+      'grievance',
+      'harassment',
+      'misconduct',
+      'redress',
+      'complaint',
+      'অভিযোগ',
+      'হয়রানি',
+      'প্রতিকার',
+    ],
   },
 ];
 
@@ -81,6 +336,266 @@ const URGENT_SAFETY_TERMS = [
   'জরুরি বিপদ',
 ];
 
+const QUERY_STOPWORDS = new Set([
+  'the',
+  'is',
+  'are',
+  'was',
+  'were',
+  'am',
+  'be',
+  'been',
+  'being',
+  'my',
+  'our',
+  'me',
+  'you',
+  'your',
+  'we',
+  'they',
+  'their',
+  'his',
+  'her',
+  'its',
+  'what',
+  'which',
+  'who',
+  'whom',
+  'when',
+  'where',
+  'why',
+  'how',
+  'can',
+  'could',
+  'should',
+  'would',
+  'will',
+  'shall',
+  'may',
+  'might',
+  'must',
+  'do',
+  'does',
+  'did',
+  'have',
+  'has',
+  'had',
+  'not',
+  'no',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'of',
+  'by',
+  'with',
+  'from',
+  'under',
+  'about',
+  'into',
+  'after',
+  'before',
+  'and',
+  'or',
+  'if',
+  'but',
+  'as',
+  'an',
+  'this',
+  'that',
+  'these',
+  'those',
+  'it',
+  'say',
+  'says',
+  'tell',
+  'explain',
+  'please',
+  'help',
+  'take',
+  'get',
+  'got',
+  'give',
+  'given',
+  'make',
+  'made',
+  'last',
+  'today',
+  'still',
+  'also',
+  'act',
+  'law',
+  'laws',
+  'legal',
+  'right',
+  'rights',
+  'rule',
+  'rules',
+  'section',
+  'sections',
+  'chapter',
+  'provision',
+  'provisions',
+  'bangladesh',
+  'labour',
+  'labor',
+  '2006',
+  'worker',
+  'workers',
+  'employee',
+  'employees',
+  'employer',
+  'employers',
+  'workplace',
+  'factory',
+  'company',
+  'আমার',
+  'আমি',
+  'আমাকে',
+  'আমাদের',
+  'আপনি',
+  'কী',
+  'কি',
+  'কেন',
+  'কিভাবে',
+  'কীভাবে',
+  'কোথায়',
+  'কোথায়',
+  'কখন',
+  'কার',
+  'কোন',
+  'আইন',
+  'আইনে',
+  'আইনি',
+  'অধিকার',
+  'ধারা',
+  'অধ্যায়',
+  'অধ্যায়',
+  'বাংলাদেশ',
+  'শ্রম',
+  'শ্রমিক',
+  'কর্মী',
+  'মালিক',
+  'প্রতিষ্ঠান',
+  'কারখানা',
+  'না',
+  'নয়',
+  'নয়',
+  'এবং',
+  'বা',
+  'ও',
+  'এর',
+  'যে',
+  'এই',
+  'সে',
+  'তার',
+  'করা',
+  'করে',
+  'করতে',
+  'পারবো',
+  'পারব',
+  'করবো',
+  'করব',
+  'হবে',
+  'হয়',
+  'হয়',
+  'আছে',
+  'নেই',
+  'ছিল',
+  'দেয়',
+  'দেয়',
+  'দিচ্ছে',
+  'এখনো',
+  'amar',
+  'amake',
+  'amader',
+  'ami',
+  'korbo',
+  'korte',
+  'parbo',
+  'parbona',
+  'ki',
+  'keno',
+  'kivabe',
+  'kibhabe',
+  'kothay',
+  'ekhono',
+  'dicche',
+  'diche',
+  'dey',
+  'den',
+  'malik',
+  'sromik',
+  'shromik',
+  'kormi',
+  'er',
+  'na',
+  'ne',
+  'case',
+  'cases',
+  'apply',
+  'applied',
+  'required',
+  'allowed',
+  'other',
+  'otherwise',
+  'every',
+  'such',
+  'shall',
+  'provided',
+  'respect',
+  'period',
+  'manner',
+  'elsewhere',
+  'person',
+  'persons',
+  'unless',
+  'within',
+  'without',
+  'whether',
+  'more',
+  'less',
+  'than',
+  'any',
+  'all',
+  'ক্ষেত্রে',
+  'অন্যান্য',
+  'কোনো',
+  'যেখানে',
+  'প্রযোজ্য',
+  'ব্যতীত',
+  'অধীন',
+  'বিধান',
+]);
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesPatternInText(textLower: string, rawTokens: string[], pat: string): boolean {
+  const patLower = pat.toLowerCase();
+  if (rawTokens.includes(patLower)) {
+    return true;
+  }
+  const hasBangla = /[\u0980-\u09FF]/.test(patLower);
+  if (hasBangla) {
+    return textLower.includes(patLower);
+  }
+  // Word-boundary match for ASCII terms (prevents 'fire' matching 'fired' or 'ot' matching 'not')
+  const regex = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(patLower)}(?:$|[^a-z0-9])`, 'i');
+  return regex.test(textLower);
+}
+
+function tokenizeWords(text: string): string[] {
+  return text
+    .normalize('NFC')
+    .toLowerCase()
+    .split(/[\s,.;:!?()"'\/\-—–।|[\]{}]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
 export function detectQueryScript(query: string): 'en' | 'bn' | 'banglish' {
   if (/[\u0980-\u09FF]/.test(query)) {
     return 'bn';
@@ -110,7 +625,10 @@ export function detectQueryScript(query: string): 'en' | 'bn' | 'banglish' {
     'proshuti',
     'nirapotta',
     'korbo',
+    'korar',
     'korte',
+    'hocche',
+    'parchi',
     'parbo',
     'parbona',
     'dicche',
@@ -121,6 +639,7 @@ export function detectQueryScript(query: string): 'en' | 'bn' | 'banglish' {
     'kivabe',
     'kibhabe',
     'keno',
+    'koto',
   ];
   const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
   const hasBanglish = tokens.some((t) => banglishMarkers.includes(t));
@@ -129,35 +648,39 @@ export function detectQueryScript(query: string): 'en' | 'bn' | 'banglish' {
 
 export function expandBilingualLegalQuery(query: string): ExpandedLegalQuery {
   const trimmed = query.trim();
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.normalize('NFC').toLowerCase();
   const detectedInputScript = detectQueryScript(trimmed);
 
-  const rawTokens = lower
-    .split(/[\s,.;:!?()"'\/\-—]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+  const rawTokens = tokenizeWords(trimmed).filter((t) => t.length >= 2);
+  const explicitSectionKeys = extractExplicitSectionKeysFromQuery(trimmed);
 
-  const tokenSet = new Set<string>(rawTokens);
+  const tokenSet = new Set<string>(
+    rawTokens.filter((t) => !QUERY_STOPWORDS.has(t))
+  );
 
   for (const group of BANGLISH_SYNONYMS) {
-    const matched = group.patterns.some(
-      (pat) => rawTokens.includes(pat) || lower.includes(pat)
+    const matched = group.patterns.some((pat) =>
+      matchesPatternInText(lower, rawTokens, pat)
     );
     if (matched) {
       for (const exp of group.expansions) {
-        tokenSet.add(exp.toLowerCase());
+        const expLower = exp.toLowerCase();
+        if (!QUERY_STOPWORDS.has(expLower)) {
+          tokenSet.add(expLower);
+        }
       }
     }
   }
 
   const isUrgentSafetyQuery = URGENT_SAFETY_TERMS.some((term) =>
-    lower.includes(term)
+    matchesPatternInText(lower, rawTokens, term)
   );
 
   return {
     original: trimmed,
     detectedInputScript,
     searchTokens: Array.from(tokenSet),
+    explicitSectionKeys,
     isUrgentSafetyQuery,
   };
 }
@@ -172,10 +695,15 @@ export function rankLegalContextItems(
   hasVerifiedStatutes: boolean;
 } {
   const expanded = expandBilingualLegalQuery(query);
+  const meaningfulTokens = expanded.searchTokens.filter(
+    (t) => t.length >= 2 && !QUERY_STOPWORDS.has(t) && !/^\d+$/.test(t)
+  );
 
   const scored = candidates.map((item) => {
-    const haystack = [
-      item.sectionNumber,
+    const candidateSectionKey = normalizeSectionKey(item.sectionNumber);
+    const titleLower = item.title.normalize('NFC').toLowerCase();
+    const keywordsLower = item.keywords.map((k) => k.normalize('NFC').toLowerCase());
+    const haystackText = [
       item.chapterLabel,
       item.title,
       item.textEn,
@@ -183,26 +711,75 @@ export function rankLegalContextItems(
       ...item.keywords,
     ]
       .join(' ')
+      .normalize('NFC')
       .toLowerCase();
+    const haystackTokens = tokenizeWords(haystackText);
+    const titleTokens = tokenizeWords(titleLower);
 
     let score = item.sourceType === 'verified_statute' ? 5 : 0;
     let keywordMatches = 0;
+    let exactSectionMatched = false;
+    const normalizedQueryLower = expanded.original.normalize('NFC').toLowerCase();
 
-    for (const token of expanded.searchTokens) {
-      if (!token) continue;
-      if (item.sectionNumber.toLowerCase().includes(token)) {
-        score += 12;
+    if (
+      titleLower.length >= 4 &&
+      matchesPatternInText(normalizedQueryLower, tokenizeWords(normalizedQueryLower), titleLower)
+    ) {
+      score += 18;
+      keywordMatches += 2;
+    } else {
+      for (const kw of keywordsLower) {
+        if (kw.includes(' ') && normalizedQueryLower.includes(kw)) {
+          score += 12;
+          keywordMatches += 1;
+        }
+      }
+    }
+
+    for (const reqKey of expanded.explicitSectionKeys) {
+      if (candidateSectionKey && candidateSectionKey === reqKey) {
+        score += 25;
+        keywordMatches += 2;
+        exactSectionMatched = true;
+      }
+    }
+
+    for (const token of meaningfulTokens) {
+      if (token.includes(' ')) {
+        if (titleLower.includes(token)) {
+          score += 9;
+          keywordMatches += 1;
+        } else if (haystackText.includes(token)) {
+          score += 5;
+          keywordMatches += 1;
+        }
+        continue;
+      }
+
+      if (matchesPatternInText(titleLower, titleTokens, token)) {
+        score += 8;
         keywordMatches += 1;
-      } else if (item.title.toLowerCase().includes(token)) {
-        score += 7;
+      } else if (keywordsLower.some((k) => k === token || matchesPatternInText(k, [k], token))) {
+        score += 6;
         keywordMatches += 1;
-      } else if (haystack.includes(token)) {
+      } else if (matchesPatternInText(haystackText, haystackTokens, token)) {
         score += 4;
         keywordMatches += 1;
       }
     }
 
-    return { item, score, keywordMatches };
+    // If user asked explicitly for a specific section number (e.g. "What does Section 999 say?"),
+    // require either an exact section match or strong multi-token topical relevance (>= 2 matches).
+    const suppressedNonMatchingSectionQuery =
+      expanded.explicitSectionKeys.length > 0 &&
+      !exactSectionMatched &&
+      keywordMatches < 2;
+
+    return {
+      item,
+      score,
+      keywordMatches: suppressedNonMatchingSectionQuery ? 0 : keywordMatches,
+    };
   });
 
   scored.sort((a, b) => {
@@ -210,11 +787,12 @@ export function rankLegalContextItems(
     return b.keywordMatches - a.keywordMatches;
   });
 
-  const matched = scored.filter((s) => s.keywordMatches > 0).slice(0, maxResults);
-  const selected =
-    matched.length > 0
-      ? matched.map((s) => s.item)
-      : scored.slice(0, maxResults).map((s) => s.item);
+  // CRITICAL ANTI-HALLUCINATION RULE:
+  // Never fall back to arbitrary unrelated sections when keywordMatches === 0.
+  const selected = scored
+    .filter((s) => s.keywordMatches > 0)
+    .slice(0, maxResults)
+    .map((s) => s.item);
 
   return {
     ranked: selected,

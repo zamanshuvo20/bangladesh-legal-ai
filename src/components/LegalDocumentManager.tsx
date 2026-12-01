@@ -44,15 +44,19 @@ import type {
   ExtractedPdfPage,
   LegalChunkItem,
   LegalDocumentRecord,
+  LegalDocumentType,
   LegalVerificationStatus,
   OcrProcessingMode,
   PageExtractionMethod,
   PageExtractionSummary,
+  RuleCandidateConflict,
+  RuleCandidateRecord,
 } from '../types/legal';
 import {
   analyzeBanglaEncodingQuality,
   analyzePageEncodingQuality,
   buildFullTextFromPages,
+  buildMetadataOnlyDocumentUpdate,
   buildPageExtractionSummaries,
   buildSamplePagesDiagnosticReport,
   detectExtractedTextTruncation,
@@ -60,11 +64,14 @@ import {
   hasCorruptedBanglaEncoding,
   hasUncertainOcrResults,
   isUncertainOcrPage,
+  LEGAL_DOCUMENT_TYPES,
   mergeOcrResultsIntoPages,
   mergePersistedSubcollectionPages,
   parseExtractedLegalPages,
   splitTextIntoPages,
+  suggestUnconfirmedTitleFromFileName,
   UNCERTAIN_OCR_CONFIDENCE_THRESHOLD,
+  validateLegalDocumentUploadMeta,
   validateLegalSectionSaveInput,
   validatePdfUploadMeta,
   type LegalSectionSaveInput,
@@ -76,6 +83,22 @@ import {
   recalibratePagesNonDestructive,
   type NonDestructiveRecalibrationResult,
 } from '../utils/ocrCalibration';
+import {
+  computeSourcePagesApproved,
+  parseRulesOrAmendmentPages,
+  type RulesParseResult,
+} from '../utils/rulesParser';
+import {
+  applyCandidateRevertsInMemory,
+  computeSourcePageHashes,
+  detectCandidatesNeedingSourceRevert,
+  evaluateCandidateVerificationEligibility,
+  formatCandidateActivityTarget,
+  planRuleCandidateStaging,
+  REQUIRED_CANDIDATE_ATTESTATIONS,
+  type CandidateSourceRevertInfo,
+  type CandidateStagingPlan,
+} from '../utils/ruleCandidateStaging';
 
 interface LegalDocumentManagerProps {
   isFirebaseAuthenticated: boolean;
@@ -83,24 +106,31 @@ interface LegalDocumentManagerProps {
   adminSections: ActSection[];
   chapters: ActChapter[];
   legalChunks: LegalChunkItem[];
-  onCreateDocumentRecord: (params: {
-    documentId: string;
-    actName: string;
-    fileName: string;
-    fileSizeBytes: number;
-    fileSha256?: string;
-    pageCount: number;
-    extractedText: string;
-    sourceLanguage: 'en' | 'bn' | 'bilingual';
-    detectedSectionCount: number;
-    pageExtractions?: PageExtractionSummary[];
-    pages?: ExtractedPdfPage[];
-    verificationStatus: LegalVerificationStatus;
-  }) => Promise<string>;
+  onCreateDocumentRecord: (
+    params: {
+      documentId: string;
+      actName: string;
+      documentType?: LegalDocumentType;
+      fileName: string;
+      fileSizeBytes: number;
+      fileSha256?: string;
+      pageCount: number;
+      extractedText: string;
+      sourceLanguage: 'en' | 'bn' | 'bilingual';
+      detectedSectionCount: number;
+      pageExtractions?: PageExtractionSummary[];
+      pages?: ExtractedPdfPage[];
+      verificationStatus: LegalVerificationStatus;
+    },
+    options?: {
+      onDocumentTypeRulesFallback?: (warning: string) => void;
+    }
+  ) => Promise<string>;
   onUpdateDocumentRecord: (
     documentId: string,
     updates: {
       actName?: string;
+      documentType?: LegalDocumentType;
       pageCount?: number;
       extractedText?: string;
       sourceLanguage?: 'en' | 'bn' | 'bilingual';
@@ -108,6 +138,9 @@ interface LegalDocumentManagerProps {
       pageExtractions?: PageExtractionSummary[];
       pages?: ExtractedPdfPage[];
       verificationStatus?: LegalVerificationStatus;
+    },
+    options?: {
+      onDocumentTypeRulesFallback?: (warning: string) => void;
     }
   ) => Promise<void>;
   onDeleteDocumentRecord: (documentId: string) => Promise<void>;
@@ -141,6 +174,25 @@ interface LegalDocumentManagerProps {
     titleEn: string,
     bodyEn: string
   ) => Promise<void> | void;
+  adminUid?: string;
+  onFetchRuleCandidates?: (
+    documentId: string
+  ) => Promise<RuleCandidateRecord[]>;
+  onCommitRuleCandidateStaging?: (
+    documentId: string,
+    plan: CandidateStagingPlan
+  ) => Promise<RuleCandidateRecord[]>;
+  onVerifyRuleCandidate?: (params: {
+    documentId: string;
+    candidateId: string;
+    sourcePageHashes: Record<string, string>;
+    attestations: string[];
+  }) => Promise<{ verifiedBy: string; verifiedAt: string }>;
+  onRevertRuleCandidates?: (
+    documentId: string,
+    reverts: CandidateSourceRevertInfo[]
+  ) => Promise<void>;
+  onRecordDocumentActivity?: (action: string, target: string) => void;
 }
 
 const VERIFICATION_BADGE_STYLES: Record<LegalVerificationStatus, string> = {
@@ -155,6 +207,18 @@ const EXTRACTION_METHOD_STYLES: Record<PageExtractionMethod, string> = {
   'Native PDF Text': 'bg-slate-100 text-slate-700',
   OCR: 'bg-indigo-50 text-indigo-800',
   'Manual Correction': 'bg-emerald-50 text-emerald-800',
+};
+
+const DOCUMENT_TYPE_BADGE_STYLES: Record<LegalDocumentType, string> = {
+  Act: 'bg-navy-900 text-white',
+  Rules: 'bg-teal-50 text-teal-800 border border-teal-200',
+  Amendment: 'bg-purple-50 text-purple-800 border border-purple-200',
+};
+
+const DOCUMENT_TYPE_LABELS: Record<LegalDocumentType, string> = {
+  Act: 'Act',
+  Rules: 'Rules (বিধিমালা)',
+  Amendment: 'Amendment (সংশোধন)',
 };
 
 function formatFileSize(bytes: number): string {
@@ -212,9 +276,21 @@ export function LegalDocumentManager({
   onSetSectionVerificationStatus,
   onDeleteLabourSection,
   onAddDemoSection,
+  adminUid,
+  onFetchRuleCandidates,
+  onCommitRuleCandidateStaging,
+  onVerifyRuleCandidate,
+  onRevertRuleCandidates,
+  onRecordDocumentActivity,
 }: LegalDocumentManagerProps) {
-  // Upload & extraction state
-  const [actNameInput, setActNameInput] = useState('Bangladesh Labour Act, 2006');
+  // Upload & extraction state (no hardcoded Act defaults)
+  const [actNameInput, setActNameInput] = useState('');
+  const [documentTypeInput, setDocumentTypeInput] = useState<
+    LegalDocumentType | ''
+  >('');
+  const [unconfirmedTitleSuggestion, setUnconfirmedTitleSuggestion] = useState<
+    string | null
+  >(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [ocrTargetDpi, setOcrTargetDpi] = useState<number>(DEFAULT_OCR_TARGET_DPI);
   const [uploadStepMessage, setUploadStepMessage] = useState<string | null>(null);
@@ -223,6 +299,9 @@ export function LegalDocumentManager({
   const [docError, setDocError] = useState<string | null>(null);
   const [docSuccess, setDocSuccess] = useState<string | null>(null);
   const [ocrWarning, setOcrWarning] = useState<string | null>(null);
+  const [rulesFallbackWarning, setRulesFallbackWarning] = useState<string | null>(
+    null
+  );
   const [extractionFallbackNotice, setExtractionFallbackNotice] = useState<
     string | null
   >(null);
@@ -237,7 +316,15 @@ export function LegalDocumentManager({
 
   // Active document preview / OCR text editor state
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
-  const [editorActName, setEditorActName] = useState('Bangladesh Labour Act, 2006');
+  const [editorActName, setEditorActName] = useState('');
+  const [editorDocumentType, setEditorDocumentType] = useState<
+    LegalDocumentType | ''
+  >('');
+  const [isSavingTitleAndType, setIsSavingTitleAndType] = useState(false);
+  const [confirmMetadataSave, setConfirmMetadataSave] = useState<{
+    actName: string;
+    documentType?: LegalDocumentType;
+  } | null>(null);
   const [editorText, setEditorText] = useState('');
   const [editorPages, setEditorPages] = useState<ExtractedPdfPage[]>([]);
   const [editorViewMode, setEditorViewMode] = useState<'pages' | 'full'>('pages');
@@ -256,6 +343,14 @@ export function LegalDocumentManager({
   const [readOnlyPreviewSections, setReadOnlyPreviewSections] = useState<
     DetectedLegalSection[] | null
   >(null);
+  const [readOnlyRulesPreview, setReadOnlyRulesPreview] =
+    useState<RulesParseResult | null>(null);
+  const [readOnlyPreviewTab, setReadOnlyPreviewTab] = useState<
+    'candidates' | 'blocks' | 'unattached'
+  >('candidates');
+  const [readOnlyPreviewPage, setReadOnlyPreviewPage] = useState<number>(1);
+  const [readOnlyPreviewShowAll, setReadOnlyPreviewShowAll] =
+    useState<boolean>(false);
   const [recalibrationSummary, setRecalibrationSummary] =
     useState<NonDestructiveRecalibrationResult | null>(null);
   const [sampleDiagnosticReport, setSampleDiagnosticReport] =
@@ -265,13 +360,35 @@ export function LegalDocumentManager({
   const [isSavingSections, setIsSavingSections] = useState(false);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
 
+  // Rule & Amendment candidate staging & single-candidate verification state (Admin-only, NO Publish)
+  const [stagedCandidates, setStagedCandidates] = useState<RuleCandidateRecord[]>([]);
+  const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
+  const [isStagingCandidates, setIsStagingCandidates] = useState(false);
+  const [candidateError, setCandidateError] = useState<string | null>(null);
+  const [candidateRevertNotice, setCandidateRevertNotice] = useState<string | null>(null);
+  const [stagingConflicts, setStagingConflicts] = useState<RuleCandidateConflict[]>([]);
+  const [pendingCandidateStagePlan, setPendingCandidateStagePlan] = useState<{
+    plan: CandidateStagingPlan;
+    rulesResult: RulesParseResult;
+  } | null>(null);
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [candidateFilter, setCandidateFilter] = useState<
+    'all' | 'Pending Verification' | 'Verified'
+  >('all');
+  const [candidateAttestations, setCandidateAttestations] = useState<string[]>([]);
+  const [confirmVerifyCandidateId, setConfirmVerifyCandidateId] = useState<string | null>(null);
+  const [isVerifyingCandidate, setIsVerifyingCandidate] = useState(false);
+  const [pendingCandidateReverts, setPendingCandidateReverts] = useState<
+    Record<string, CandidateSourceRevertInfo>
+  >({});
+
   // Stored sections filter & inline editor state
   const [sectionFilter, setSectionFilter] = useState<
     'all' | LegalVerificationStatus | 'demo'
   >('all');
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [editSecForm, setEditSecForm] = useState<LegalSectionSaveInput>({
-    actName: 'Bangladesh Labour Act, 2006',
+    actName: '',
     chapterNumber: '',
     chapterTitle: '',
     sectionNumber: '',
@@ -394,6 +511,10 @@ export function LegalDocumentManager({
     });
   }, [activeEditorPage]);
 
+  const editorPageLookup = useMemo(() => {
+    return new Map(editorPages.map((p) => [p.pageNumber, p]));
+  }, [editorPages]);
+
   // Lazily render original + preprocessed page preview when switching pages with a session PDF attached
   useEffect(() => {
     if (
@@ -447,10 +568,108 @@ export function LegalDocumentManager({
     ocrTargetDpi,
   ]);
 
+  const runCandidateSourceSafetyCheckAndRevert = async (
+    docId: string,
+    candidates: RuleCandidateRecord[],
+    pagesToCheck: ExtractedPdfPage[],
+    persistImmediately: boolean
+  ): Promise<RuleCandidateRecord[]> => {
+    const reverts = detectCandidatesNeedingSourceRevert(candidates, pagesToCheck);
+    if (reverts.length === 0) {
+      return candidates;
+    }
+    const nowIso = new Date().toISOString();
+    const updatedCandidates = applyCandidateRevertsInMemory(
+      candidates,
+      reverts,
+      nowIso
+    );
+    setStagedCandidates(updatedCandidates);
+    setCandidateRevertNotice(
+      `${reverts.length} Verified candidate(s) automatically reverted to Pending Verification because source page text changed or became unapproved: ${reverts
+        .map((r) => `${r.candidate.ruleNumberNormalized} (p.${r.changedPages.join(',')})`)
+        .join('; ')}.${
+        persistImmediately
+          ? ''
+          : ' Click "Save Text Corrections" to persist updated page hashes.'
+      }`
+    );
+
+    if (persistImmediately && onRevertRuleCandidates) {
+      try {
+        await onRevertRuleCandidates(docId, reverts);
+        onRecordDocumentActivity?.(
+          `Auto-reverted ${reverts.length} Verified candidate(s) after source page change`,
+          formatCandidateActivityTarget({
+            adminUid: adminUid || 'admin',
+            documentId: docId,
+            actionType: 'revert',
+            candidateIds: reverts.map((r) => r.candidate.id),
+            pageNumbers: reverts.flatMap((r) => r.changedPages),
+            hashes: reverts.flatMap((r) => Object.values(r.currentHashes)),
+          })
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Failed to persist automatic candidate safety revert.';
+        setCandidateError(msg);
+        setDocError(msg);
+      }
+    } else {
+      setPendingCandidateReverts((prev) => {
+        const next = { ...prev };
+        for (const r of reverts) {
+          next[r.candidate.id] = r;
+        }
+        return next;
+      });
+    }
+    return updatedCandidates;
+  };
+
+  const loadCandidatesForDocumentEditor = async (
+    docId: string,
+    pagesToCheck: ExtractedPdfPage[]
+  ) => {
+    if (!onFetchRuleCandidates) return;
+    setIsLoadingCandidates(true);
+    setCandidateError(null);
+    try {
+      const loaded = await onFetchRuleCandidates(docId);
+      const checked = await runCandidateSourceSafetyCheckAndRevert(
+        docId,
+        loaded,
+        pagesToCheck,
+        true
+      );
+      setStagedCandidates(checked);
+      setSelectedCandidateId((prev) =>
+        prev && checked.some((c) => c.id === prev)
+          ? prev
+          : checked[0]?.id ?? null
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to load staged rule candidates.';
+      setCandidateError(msg);
+      setDocError(msg);
+      setStagedCandidates([]);
+    } finally {
+      setIsLoadingCandidates(false);
+    }
+  };
+
   const handleOpenDocumentEditor = async (docRecord: LegalDocumentRecord) => {
     const rawText = docRecord.extractedText || '';
     const pages = splitTextIntoPages(rawText, docRecord.pageExtractions);
-    const parsed = parseExtractedLegalPages(pages, docRecord.actName);
+    const parsed = parseExtractedLegalPages(pages, {
+      fallbackTitle: docRecord.actName,
+      documentType: docRecord.documentType,
+    });
     const trunc = detectExtractedTextTruncation({
       fullText: rawText,
       expectedPageCount: docRecord.pageCount,
@@ -465,7 +684,9 @@ export function LegalDocumentManager({
     ).length;
 
     setActiveDocId(docRecord.id);
-    setEditorActName(docRecord.actName || 'Bangladesh Labour Act, 2006');
+    setEditorActName(docRecord.actName || '');
+    setEditorDocumentType(docRecord.documentType ?? '');
+    setConfirmMetadataSave(null);
     setEditorText(rawText);
     setEditorPages(pages);
     setSelectedPageNumber(pages[0]?.pageNumber ?? 1);
@@ -475,8 +696,19 @@ export function LegalDocumentManager({
     setDocSuccess(null);
     setRecalibrationSummary(null);
     setReadOnlyPreviewSections(null);
+    setReadOnlyRulesPreview(null);
     setSampleDiagnosticReport(null);
     setTruncationReport(trunc);
+    setStagedCandidates([]);
+    setCandidateError(null);
+    setCandidateRevertNotice(null);
+    setStagingConflicts([]);
+    setPendingCandidateStagePlan(null);
+    setSelectedCandidateId(null);
+    setCandidateFilter('all');
+    setCandidateAttestations([]);
+    setConfirmVerifyCandidateId(null);
+    setPendingCandidateReverts({});
 
     if (!rawText.trim()) {
       setOcrWarning(
@@ -496,6 +728,7 @@ export function LegalDocumentManager({
       setDetectedDrafts(Array.isArray(parsed.sections) ? parsed.sections : []);
     }
 
+    let latestPages = pages;
     if (isFirebaseAuthenticated && onFetchDocumentPages) {
       setIsLoadingSubcollectionPages(true);
       try {
@@ -505,11 +738,12 @@ export function LegalDocumentManager({
             pages,
             subRes.pages
           );
+          latestPages = mergedPages;
           const mergedFullText = buildFullTextFromPages(mergedPages);
-          const mergedParsed = parseExtractedLegalPages(
-            mergedPages,
-            docRecord.actName
-          );
+          const mergedParsed = parseExtractedLegalPages(mergedPages, {
+            fallbackTitle: docRecord.actName,
+            documentType: docRecord.documentType,
+          });
           const mergedTrunc = detectExtractedTextTruncation({
             fullText: mergedFullText,
             expectedPageCount: docRecord.pageCount,
@@ -548,36 +782,49 @@ export function LegalDocumentManager({
         setIsLoadingSubcollectionPages(false);
       }
     }
+
+    if (
+      docRecord.documentType === 'Rules' ||
+      docRecord.documentType === 'Amendment'
+    ) {
+      await loadCandidatesForDocumentEditor(docRecord.id, latestPages);
+    }
   };
 
   const handlePageTextChange = (pageNumber: number, nextText: string) => {
-    setEditorPages((prev) => {
-      const updated = prev.map((p) => {
-        if (p.pageNumber !== pageNumber) return p;
-        const analysis = analyzePageEncodingQuality({
-          pageNumber,
-          text: nextText,
-        });
-        const liveFlags = detectSuspiciousOcrIssues({
-          text: nextText,
-          ocrMode: p.ocrMode,
-          tableDetected: p.tableDetected,
-        });
-        const nextPage: ExtractedPdfPage = {
-          ...p,
-          text: nextText,
-          extractionMethod: 'Manual Correction',
-          hasCorruptedBangla: analysis.hasCorruptedBangla,
-          needsOcrFallback: analysis.needsOcrFallback,
-          corruptedReason: analysis.reason,
-          suspiciousFlags: liveFlags,
-        };
-        nextPage.uncertain = isUncertainOcrPage(nextPage);
-        return nextPage;
+    const updated = editorPages.map((p) => {
+      if (p.pageNumber !== pageNumber) return p;
+      const analysis = analyzePageEncodingQuality({
+        pageNumber,
+        text: nextText,
       });
-      setEditorText(buildFullTextFromPages(updated));
-      return updated;
+      const liveFlags = detectSuspiciousOcrIssues({
+        text: nextText,
+        ocrMode: p.ocrMode,
+        tableDetected: p.tableDetected,
+      });
+      const nextPage: ExtractedPdfPage = {
+        ...p,
+        text: nextText,
+        extractionMethod: 'Manual Correction',
+        hasCorruptedBangla: analysis.hasCorruptedBangla,
+        needsOcrFallback: analysis.needsOcrFallback,
+        corruptedReason: analysis.reason,
+        suspiciousFlags: liveFlags,
+      };
+      nextPage.uncertain = isUncertainOcrPage(nextPage);
+      return nextPage;
     });
+    setEditorPages(updated);
+    setEditorText(buildFullTextFromPages(updated));
+    if (activeDocId && stagedCandidates.some((c) => c.status === 'Verified')) {
+      void runCandidateSourceSafetyCheckAndRevert(
+        activeDocId,
+        stagedCandidates,
+        updated,
+        false
+      );
+    }
   };
 
   const handleMarkPageReviewed = (pageNumber: number) => {
@@ -706,11 +953,17 @@ export function LegalDocumentManager({
         }));
       }
 
-      setEditorPages((prev) => {
-        const updated = mergeOcrResultsIntoPages(prev, [res]);
-        setEditorText(buildFullTextFromPages(updated));
-        return updated;
-      });
+      const updated = mergeOcrResultsIntoPages(editorPages, [res]);
+      setEditorPages(updated);
+      setEditorText(buildFullTextFromPages(updated));
+      if (stagedCandidates.some((c) => c.status === 'Verified')) {
+        await runCandidateSourceSafetyCheckAndRevert(
+          activeDocId,
+          stagedCandidates,
+          updated,
+          true
+        );
+      }
       setDocSuccess(
         `Re-ran ${OCR_MODE_LABELS[res.ocrMode]} at ${res.dpi} DPI on Page ${pageNumber} (Calibrated: ${res.confidence}%, Raw: ${res.rawConfidence}%). Status remains Pending Verification until manually approved.`
       );
@@ -747,6 +1000,14 @@ export function LegalDocumentManager({
       return nextPage;
     });
     setEditorPages(updated);
+    if (activeDocId && stagedCandidates.some((c) => c.status === 'Verified')) {
+      void runCandidateSourceSafetyCheckAndRevert(
+        activeDocId,
+        stagedCandidates,
+        updated,
+        false
+      );
+    }
   };
 
   const handleUploadAndExtract = async (e: React.FormEvent) => {
@@ -754,6 +1015,7 @@ export function LegalDocumentManager({
     setDocError(null);
     setDocSuccess(null);
     setOcrWarning(null);
+    setRulesFallbackWarning(null);
     setExtractionFallbackNotice(null);
     setOcrProgress(null);
 
@@ -769,7 +1031,17 @@ export function LegalDocumentManager({
       return;
     }
 
-    const trimmedActName = actNameInput.trim() || 'Bangladesh Labour Act, 2006';
+    const uploadMetaCheck = validateLegalDocumentUploadMeta({
+      title: actNameInput,
+      documentType: documentTypeInput,
+    });
+    if (!uploadMetaCheck.valid) {
+      setDocError(uploadMetaCheck.error);
+      return;
+    }
+    const { actName: confirmedTitle, documentType: confirmedDocType } =
+      uploadMetaCheck.data;
+
     const headerSlice = await selectedFile.slice(0, 8).text();
     const metaCheck = validatePdfUploadMeta({
       fileName: selectedFile.name,
@@ -791,7 +1063,11 @@ export function LegalDocumentManager({
       let extracted;
       let usedBrowserFallback = false;
       try {
-        extracted = await extractLegalPdfOnServer(selectedFile, trimmedActName);
+        extracted = await extractLegalPdfOnServer(
+          selectedFile,
+          confirmedTitle,
+          confirmedDocType
+        );
       } catch (serverErr) {
         if (
           serverErr instanceof PdfExtractionTransportError &&
@@ -803,7 +1079,8 @@ export function LegalDocumentManager({
           );
           extracted = await extractLegalPdfInBrowserFallback(
             selectedFile,
-            trimmedActName
+            confirmedTitle,
+            confirmedDocType
           );
           setExtractionFallbackNotice(
             `Server upload route (/api/admin/documents/extract-pdf) encountered a preview proxy or gateway response (${serverErr.message}). Authenticated browser PDF.js extraction completed safely and all pages are persisted under Firebase Admin verification.`
@@ -834,10 +1111,8 @@ export function LegalDocumentManager({
           })
         : [];
 
-      const safeActName =
-        typeof extracted.actName === 'string' && extracted.actName.trim()
-          ? extracted.actName
-          : trimmedActName;
+      // Never let auto-detection silently overwrite the Admin-entered title or invent a parent Act title
+      const safeActName = confirmedTitle;
       const safePageCount =
         typeof extracted.pageCount === 'number' && extracted.pageCount > 0
           ? extracted.pageCount
@@ -895,7 +1170,10 @@ export function LegalDocumentManager({
       setSessionPdfFiles((prev) => ({ ...prev, [docId]: selectedFile }));
 
       const finalFullText = buildFullTextFromPages(finalPages);
-      const parsedAfterOcr = parseExtractedLegalPages(finalPages, safeActName);
+      const parsedAfterOcr = parseExtractedLegalPages(finalPages, {
+        fallbackTitle: safeActName,
+        documentType: confirmedDocType,
+      });
       const pageSummaries = buildPageExtractionSummaries(finalPages);
       const uncertainOcr = hasUncertainOcrResults(finalPages);
       const unapprovedOcrCount = finalPages.filter(
@@ -914,20 +1192,28 @@ export function LegalDocumentManager({
       setUploadStepMessage(
         `Saving ${finalPages.length} pages to page-level Cloud Firestore subcollection & calibrated metadata...`
       );
-      await onCreateDocumentRecord({
-        documentId: docId,
-        actName: safeActName,
-        fileName: extracted.fileName || selectedFile.name,
-        fileSizeBytes: extracted.fileSizeBytes || selectedFile.size,
-        fileSha256: extracted.fileSha256,
-        pageCount: safePageCount,
-        extractedText: finalFullText,
-        sourceLanguage: parsedAfterOcr.sourceLanguage || extracted.sourceLanguage || 'en',
-        detectedSectionCount: initialDrafts.length,
-        pageExtractions: pageSummaries,
-        pages: finalPages,
-        verificationStatus: 'Pending Verification',
-      });
+      await onCreateDocumentRecord(
+        {
+          documentId: docId,
+          actName: safeActName,
+          documentType: confirmedDocType,
+          fileName: extracted.fileName || selectedFile.name,
+          fileSizeBytes: extracted.fileSizeBytes || selectedFile.size,
+          fileSha256: extracted.fileSha256,
+          pageCount: safePageCount,
+          extractedText: finalFullText,
+          sourceLanguage:
+            parsedAfterOcr.sourceLanguage || extracted.sourceLanguage || 'en',
+          detectedSectionCount: initialDrafts.length,
+          pageExtractions: pageSummaries,
+          pages: finalPages,
+          verificationStatus: 'Pending Verification',
+        },
+        {
+          onDocumentTypeRulesFallback: (warning) =>
+            setRulesFallbackWarning(warning),
+        }
+      );
 
       const truncReport = detectExtractedTextTruncation({
         fullText: finalFullText,
@@ -940,6 +1226,8 @@ export function LegalDocumentManager({
 
       setActiveDocId(docId);
       setEditorActName(safeActName);
+      setEditorDocumentType(confirmedDocType);
+      setConfirmMetadataSave(null);
       setEditorText(finalFullText);
       setEditorPages(finalPages);
       setSelectedPageNumber(finalPages[0]?.pageNumber ?? 1);
@@ -949,6 +1237,7 @@ export function LegalDocumentManager({
       setDetectedDrafts(initialDrafts);
       setRecalibrationSummary(null);
       setReadOnlyPreviewSections(null);
+      setReadOnlyRulesPreview(null);
       setSampleDiagnosticReport(null);
       setTruncationReport(truncReport);
 
@@ -969,8 +1258,11 @@ export function LegalDocumentManager({
       }
 
       setSelectedFile(null);
+      setActNameInput('');
+      setDocumentTypeInput('');
+      setUnconfirmedTitleSuggestion(null);
       setDocSuccess(
-        `Processed "${extracted.fileName || selectedFile.name}" (${safePageCount} pages · ${ocrRanCount} OCR page(s) at ${ocrTargetDpi} DPI · ${usedBrowserFallback ? 'browser fallback' : 'server'} extraction · status: Pending Verification). All pages saved individually in Firestore subcollection.`
+        `Processed "${extracted.fileName || selectedFile.name}" (${confirmedDocType} · ${safePageCount} pages · ${ocrRanCount} OCR page(s) at ${ocrTargetDpi} DPI · ${usedBrowserFallback ? 'browser fallback' : 'server'} extraction · status: Pending Verification). All pages saved individually in Firestore subcollection.`
       );
     } catch (err) {
       setDocError(
@@ -1069,31 +1361,111 @@ export function LegalDocumentManager({
     }
   };
 
+  const handleRequestSaveTitleAndType = () => {
+    if (!activeDocId) return;
+    setDocError(null);
+    setDocSuccess(null);
+    const check = buildMetadataOnlyDocumentUpdate({
+      actName: editorActName,
+      documentType: editorDocumentType,
+    });
+    if (!check.valid) {
+      setDocError(check.error);
+      return;
+    }
+    setConfirmMetadataSave(check.data);
+  };
+
+  const handleConfirmSaveTitleAndType = async () => {
+    if (!activeDocId || !confirmMetadataSave) return;
+    setDocError(null);
+    setDocSuccess(null);
+    setRulesFallbackWarning(null);
+    setIsSavingTitleAndType(true);
+    try {
+      let fallbackTriggered = false;
+      await onUpdateDocumentRecord(
+        activeDocId,
+        {
+          actName: confirmMetadataSave.actName,
+          ...(confirmMetadataSave.documentType
+            ? { documentType: confirmMetadataSave.documentType }
+            : {}),
+        },
+        {
+          onDocumentTypeRulesFallback: (warning) => {
+            fallbackTriggered = true;
+            setRulesFallbackWarning(warning);
+          },
+        }
+      );
+      setEditorActName(confirmMetadataSave.actName);
+      if (!fallbackTriggered && confirmMetadataSave.documentType) {
+        setEditorDocumentType(confirmMetadataSave.documentType);
+      }
+      setConfirmMetadataSave(null);
+      setDocSuccess(
+        `Saved document title${
+          !fallbackTriggered && confirmMetadataSave.documentType
+            ? ` and type (${confirmMetadataSave.documentType})`
+            : ''
+        } only. Extracted text, /pages subcollection, fileSha256, and verification status remain untouched.`
+      );
+    } catch (err) {
+      setDocError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save document title and type.'
+      );
+    } finally {
+      setIsSavingTitleAndType(false);
+    }
+  };
+
   const handleSaveEditedText = async () => {
     if (!activeDocId) return;
     setDocError(null);
     setDocSuccess(null);
+    const safeEditorTitle =
+      editorActName.trim() || activeDocument?.actName?.trim() || '';
+    if (safeEditorTitle.length < 2 || safeEditorTitle.length > 200) {
+      setDocError('Document title must be 2–200 characters before saving.');
+      return;
+    }
     setIsSavingText(true);
     try {
       const pages =
         editorPages.length > 0 ? editorPages : splitTextIntoPages(editorText);
       const syncedFullText = buildFullTextFromPages(pages);
-      const parsed = parseExtractedLegalPages(pages, editorActName);
+      const effectiveDocType =
+        (editorDocumentType || activeDocument?.documentType) || undefined;
+      const parsed = parseExtractedLegalPages(pages, {
+        fallbackTitle: safeEditorTitle,
+        documentType: effectiveDocType,
+      });
       const uncertain = hasUncertainOcrResults(pages);
       const pendingOcrApproval = pages.some((p) => p.extractionMethod === 'OCR');
       const holdSections = uncertain || pendingOcrApproval;
       const pageSummaries = buildPageExtractionSummaries(pages);
 
-      await onUpdateDocumentRecord(activeDocId, {
-        actName: editorActName.trim() || parsed.actName,
-        pageCount: Math.max(1, pages.length),
-        extractedText: syncedFullText,
-        sourceLanguage: detectTextLanguage(syncedFullText),
-        detectedSectionCount: holdSections ? 0 : parsed.sections.length,
-        pageExtractions: pageSummaries,
-        pages,
-        verificationStatus: 'Pending Verification',
-      });
+      await onUpdateDocumentRecord(
+        activeDocId,
+        {
+          actName: safeEditorTitle,
+          ...(effectiveDocType ? { documentType: effectiveDocType } : {}),
+          pageCount: Math.max(1, pages.length),
+          extractedText: syncedFullText,
+          sourceLanguage: detectTextLanguage(syncedFullText),
+          detectedSectionCount: holdSections ? 0 : parsed.sections.length,
+          pageExtractions: pageSummaries,
+          pages,
+          verificationStatus: 'Pending Verification',
+        },
+        {
+          onDocumentTypeRulesFallback: (warning) =>
+            setRulesFallbackWarning(warning),
+        }
+      );
 
       const trunc = detectExtractedTextTruncation({
         fullText: syncedFullText,
@@ -1115,6 +1487,48 @@ export function LegalDocumentManager({
       } else {
         setDetectedDrafts(parsed.sections);
         setOcrWarning(trunc.isTruncated ? trunc.warningMessage ?? null : null);
+      }
+
+      const directReverts = detectCandidatesNeedingSourceRevert(
+        stagedCandidates,
+        pages
+      );
+      const revertMap = new Map<string, CandidateSourceRevertInfo>();
+      for (const r of Object.values(pendingCandidateReverts)) {
+        revertMap.set(r.candidate.id, {
+          ...r,
+          currentHashes: computeSourcePageHashes(
+            r.candidate.sourcePageNumbers,
+            new Map(pages.map((p) => [p.pageNumber, p]))
+          ),
+        });
+      }
+      for (const r of directReverts) {
+        revertMap.set(r.candidate.id, r);
+      }
+      const allReverts = Array.from(revertMap.values());
+      if (allReverts.length > 0 && onRevertRuleCandidates) {
+        await onRevertRuleCandidates(activeDocId, allReverts);
+        setStagedCandidates((prev) =>
+          applyCandidateRevertsInMemory(prev, allReverts)
+        );
+        setPendingCandidateReverts({});
+        setCandidateRevertNotice(
+          `${allReverts.length} Verified candidate(s) automatically reverted to Pending Verification after saving source page edits: ${allReverts
+            .map((r) => `${r.candidate.ruleNumberNormalized} (p.${r.changedPages.join(',')})`)
+            .join('; ')}.`
+        );
+        onRecordDocumentActivity?.(
+          `Auto-reverted ${allReverts.length} Verified candidate(s) after saving page edits`,
+          formatCandidateActivityTarget({
+            adminUid: adminUid || 'admin',
+            documentId: activeDocId,
+            actionType: 'revert',
+            candidateIds: allReverts.map((r) => r.candidate.id),
+            pageNumbers: allReverts.flatMap((r) => r.changedPages),
+            hashes: allReverts.flatMap((r) => Object.values(r.currentHashes)),
+          })
+        );
       }
 
       setDocSuccess(
@@ -1140,8 +1554,13 @@ export function LegalDocumentManager({
     setEditorPages(result.pages);
     setRecalibrationSummary(result);
     if (sampleDiagnosticReport) {
+      const effectiveDocType =
+        (editorDocumentType || activeDocument?.documentType) || undefined;
       setSampleDiagnosticReport(
-        buildSamplePagesDiagnosticReport(result.pages, editorActName)
+        buildSamplePagesDiagnosticReport(result.pages, {
+          fallbackTitle: editorActName.trim() || activeDocument?.actName,
+          documentType: effectiveDocType,
+        })
       );
     }
     setDocSuccess(
@@ -1178,7 +1597,33 @@ export function LegalDocumentManager({
   const handlePreviewCandidateSectionsReadOnly = () => {
     const pages =
       editorPages.length > 0 ? editorPages : splitTextIntoPages(editorText);
-    const parsed = parseExtractedLegalPages(pages, editorActName);
+    const effectiveDocType =
+      (editorDocumentType || activeDocument?.documentType) || undefined;
+    const fallbackTitle = editorActName.trim() || activeDocument?.actName;
+
+    setReadOnlyPreviewPage(1);
+    setReadOnlyPreviewShowAll(false);
+    setReadOnlyPreviewTab('candidates');
+
+    if (effectiveDocType === 'Rules' || effectiveDocType === 'Amendment') {
+      const rulesResult = parseRulesOrAmendmentPages(pages, {
+        documentType: effectiveDocType,
+        fallbackTitle,
+      });
+      setReadOnlyPreviewSections(null);
+      setReadOnlyRulesPreview(rulesResult);
+      setDocError(null);
+      setDocSuccess(
+        `READ-ONLY — NOTHING SAVED: ${effectiveDocType} preview detected ${rulesResult.totalCandidates} candidate(s), ${rulesResult.blocks.length} schedule/form/table block(s), and ${rulesResult.unattachedNumberedLines.length} unattached numbered line(s) across ${pages.length} page(s).`
+      );
+      return;
+    }
+
+    const parsed = parseExtractedLegalPages(pages, {
+      fallbackTitle,
+      documentType: effectiveDocType,
+    });
+    setReadOnlyRulesPreview(null);
     setReadOnlyPreviewSections(parsed.sections);
     setDocError(null);
     setDocSuccess(
@@ -1189,7 +1634,12 @@ export function LegalDocumentManager({
   const handleRunSamplePageDiagnostic = () => {
     const pages =
       editorPages.length > 0 ? editorPages : splitTextIntoPages(editorText);
-    const report = buildSamplePagesDiagnosticReport(pages, editorActName);
+    const effectiveDocType =
+      (editorDocumentType || activeDocument?.documentType) || undefined;
+    const report = buildSamplePagesDiagnosticReport(pages, {
+      fallbackTitle: editorActName.trim() || activeDocument?.actName,
+      documentType: effectiveDocType,
+    });
     setSampleDiagnosticReport(report);
     setTruncationReport(report.truncationReport);
     setDocError(null);
@@ -1198,7 +1648,42 @@ export function LegalDocumentManager({
   const handleReParseSections = () => {
     const pages =
       editorPages.length > 0 ? editorPages : splitTextIntoPages(editorText);
-    const parsed = parseExtractedLegalPages(pages, editorActName);
+    const effectiveDocType =
+      (editorDocumentType || activeDocument?.documentType) || undefined;
+    const fallbackTitle =
+      editorActName.trim() || activeDocument?.actName || '';
+
+    if (effectiveDocType === 'Rules' || effectiveDocType === 'Amendment') {
+      // Rules & Amendment staging NEVER blocks on the document-wide OCR gate because staged
+      // records are written only as Admin-only 'Pending Verification' candidates in rule_candidates.
+      const docId = activeDocId || activeDocument?.id || 'draft-doc';
+      const rulesResult = parseRulesOrAmendmentPages(pages, {
+        documentType: effectiveDocType,
+        fallbackTitle,
+      });
+      const plan = planRuleCandidateStaging({
+        documentId: docId,
+        documentType: effectiveDocType,
+        documentTitle: fallbackTitle || 'Untitled Rules/Amendment Document',
+        parsedResult: rulesResult,
+        pages,
+        existingCandidates: stagedCandidates,
+      });
+      setReadOnlyRulesPreview(rulesResult);
+      setReadOnlyPreviewSections(null);
+      setReadOnlyPreviewTab('candidates');
+      setReadOnlyPreviewPage(1);
+      setOcrWarning(null);
+      setDocError(null);
+      setCandidateError(null);
+      setPendingCandidateStagePlan({ plan, rulesResult });
+      return;
+    }
+
+    const parsed = parseExtractedLegalPages(pages, {
+      fallbackTitle,
+      documentType: effectiveDocType,
+    });
     const uncertain = hasUncertainOcrResults(pages);
     const pendingOcrCount = pages.filter(
       (p) => p.extractionMethod === 'OCR'
@@ -1222,12 +1707,163 @@ export function LegalDocumentManager({
     );
   };
 
+  const handleConfirmStageCandidates = async () => {
+    if (!activeDocId || !pendingCandidateStagePlan || !onCommitRuleCandidateStaging) {
+      return;
+    }
+    const { plan } = pendingCandidateStagePlan;
+    setIsStagingCandidates(true);
+    setCandidateError(null);
+    setDocError(null);
+    setDocSuccess(null);
+    try {
+      const nextCandidates = await onCommitRuleCandidateStaging(activeDocId, plan);
+      setStagedCandidates(nextCandidates);
+      setStagingConflicts(plan.conflicts);
+      setSelectedCandidateId((prev) =>
+        prev && nextCandidates.some((c) => c.id === prev)
+          ? prev
+          : nextCandidates[0]?.id ?? null
+      );
+      setCandidateAttestations([]);
+      setConfirmVerifyCandidateId(null);
+
+      const mutatedIds = [
+        ...plan.toCreate.map((c) => c.id),
+        ...plan.toUpdate.map((c) => c.id),
+        ...plan.toDeleteIds,
+      ];
+      const affectedPages = [
+        ...plan.toCreate.flatMap((c) => c.sourcePageNumbers),
+        ...plan.toUpdate.flatMap((c) => c.sourcePageNumbers),
+      ];
+      const affectedHashes = [
+        ...plan.toCreate.map((c) => c.contentHash),
+        ...plan.toUpdate.map((c) => c.contentHash),
+      ];
+      onRecordDocumentActivity?.(
+        `Staged rule candidates (${plan.summaryLine})`,
+        formatCandidateActivityTarget({
+          adminUid: adminUid || 'admin',
+          documentId: activeDocId,
+          actionType: 'stage',
+          candidateIds:
+            mutatedIds.length > 0
+              ? mutatedIds
+              : nextCandidates.slice(0, 5).map((c) => c.id),
+          pageNumbers: affectedPages,
+          hashes: affectedHashes,
+        })
+      );
+
+      setPendingCandidateStagePlan(null);
+      setDocSuccess(
+        `Staged to ${plan.collectionPath}: ${plan.summaryLine}${
+          plan.toDeleteIds.length > 0
+            ? ` (${plan.toDeleteIds.length} obsolete pending removed)`
+            : ''
+        }. Parent document status and public labour_sections remain untouched.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to stage candidates to rule_candidates.';
+      setCandidateError(msg);
+      setDocError(msg);
+    } finally {
+      setIsStagingCandidates(false);
+    }
+  };
+
+  const handleConfirmVerifyCandidate = async () => {
+    if (!activeDocId || !selectedCandidateId || !onVerifyRuleCandidate) return;
+    const candidate = stagedCandidates.find((c) => c.id === selectedCandidateId);
+    if (!candidate) return;
+
+    const eligibility = evaluateCandidateVerificationEligibility({
+      candidate,
+      pageLookup: editorPageLookup,
+      attestationsChecked: candidateAttestations,
+    });
+    if (!eligibility.eligible) {
+      setCandidateError(
+        eligibility.blockReason || 'Candidate is not eligible for verification yet.'
+      );
+      setConfirmVerifyCandidateId(null);
+      return;
+    }
+
+    const sourcePageHashes = computeSourcePageHashes(
+      candidate.sourcePageNumbers,
+      editorPageLookup
+    );
+
+    setIsVerifyingCandidate(true);
+    setCandidateError(null);
+    setDocError(null);
+    setDocSuccess(null);
+    try {
+      const verifiedMeta = await onVerifyRuleCandidate({
+        documentId: activeDocId,
+        candidateId: candidate.id,
+        sourcePageHashes,
+        attestations: [...candidateAttestations],
+      });
+      setStagedCandidates((prev) =>
+        prev.map((c) => {
+          if (c.id !== candidate.id) return c;
+          const next: RuleCandidateRecord = {
+            ...c,
+            status: 'Verified',
+            sourcePageHashes,
+            verifiedBy: verifiedMeta.verifiedBy,
+            verifiedAt: verifiedMeta.verifiedAt,
+            verificationAttestations: [...candidateAttestations],
+            updatedAt: verifiedMeta.verifiedAt,
+          };
+          delete next.revertedAt;
+          delete next.revertReason;
+          return next;
+        })
+      );
+      onRecordDocumentActivity?.(
+        `Verified rule candidate ${candidate.ruleNumberNormalized}`,
+        formatCandidateActivityTarget({
+          adminUid: adminUid || 'admin',
+          documentId: activeDocId,
+          actionType: 'verify',
+          candidateIds: [candidate.id],
+          pageNumbers: candidate.sourcePageNumbers,
+          hashes: [
+            candidate.contentHash,
+            ...Object.values(sourcePageHashes),
+          ],
+        })
+      );
+      setConfirmVerifyCandidateId(null);
+      setCandidateAttestations([]);
+      setDocSuccess(
+        `Marked candidate "${candidate.ruleNumberNormalized}" Verified (Admin-only). Not published to public collections.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to mark candidate Verified.';
+      setCandidateError(msg);
+      setDocError(msg);
+    } finally {
+      setIsVerifyingCandidate(false);
+    }
+  };
+
   const handleAddBlankDetectedSection = () => {
     setDetectedDrafts((prev) => [
       ...prev,
       {
         id: `manual-${Date.now()}`,
-        actName: editorActName.trim() || 'Bangladesh Labour Act, 2006',
+        actName: editorActName.trim() || activeDocument?.actName || '',
         chapterNumber: 'Chapter I',
         chapterTitle: 'Preliminary',
         sectionNumber: 'Section 1',
@@ -1309,7 +1945,10 @@ export function LegalDocumentManager({
   const startEditingSavedSection = (sec: ActSection) => {
     setEditingSectionId(sec.id);
     setEditSecForm({
-      actName: sec.actName || 'Bangladesh Labour Act, 2006',
+      actName:
+        sec.actName ||
+        activeDocument?.actName ||
+        (sec.isDemo ? 'Bangladesh Labour Act, 2006' : ''),
       chapterNumber: sec.chapterNumber || 'Chapter I',
       chapterTitle: sec.chapterTitle || '',
       sectionNumber: sec.sectionNumber,
@@ -1395,6 +2034,13 @@ export function LegalDocumentManager({
         </div>
       )}
 
+      {rulesFallbackWarning && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <span>{rulesFallbackWarning}</span>
+        </div>
+      )}
+
       {extractionFallbackNotice && (
         <div className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900">
           <ScanText className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
@@ -1422,25 +2068,73 @@ export function LegalDocumentManager({
             </h2>
           </div>
           <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-            Upload official Bangladesh Labour Act PDFs (Bangla Unicode, legacy Bijoy/SutonnyMJ, or English, max 15 MB). Server extraction uses <span className="font-mono">pdfjs-dist</span>; pages with corrupted Bijoy text or scanned images automatically run high-DPI (350–400 DPI) Bengali-first &amp; table-aware Tesseract.js OCR with confidence calibration and visual comparison. All extracted pages remain <span className="font-semibold">Pending Verification</span> until manually approved.
+            Upload official Bangladesh Labour Act, Rules, or Amendment PDFs (Bangla Unicode, legacy Bijoy/SutonnyMJ, or English, max 15 MB). Server extraction uses <span className="font-mono">pdfjs-dist</span>; pages with corrupted Bijoy text or scanned images automatically run high-DPI (350–400 DPI) Bengali-first &amp; table-aware Tesseract.js OCR with confidence calibration and visual comparison. All extracted pages remain <span className="font-semibold">Pending Verification</span> until manually approved.
           </p>
 
           <div className="mt-4 space-y-4">
             <div>
               <label
+                htmlFor="legal-doc-type"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Document Type <span className="text-red-600">*</span>
+              </label>
+              <select
+                id="legal-doc-type"
+                required
+                value={documentTypeInput}
+                onChange={(e) =>
+                  setDocumentTypeInput(
+                    (e.target.value as LegalDocumentType | '') || ''
+                  )
+                }
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              >
+                <option value="">Select Document Type...</option>
+                {LEGAL_DOCUMENT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {DOCUMENT_TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
                 htmlFor="legal-doc-act-name"
                 className="block text-xs font-semibold text-slate-700"
               >
-                Act / Statute Name
+                Document Title <span className="text-red-600">*</span>
               </label>
               <input
                 id="legal-doc-act-name"
                 type="text"
+                required
+                minLength={2}
+                maxLength={200}
                 value={actNameInput}
                 onChange={(e) => setActNameInput(e.target.value)}
-                placeholder="e.g., Bangladesh Labour Act, 2006"
+                placeholder="e.g., বাংলাদেশ শ্রম বিধিমালা, ২০১৫ or Bangladesh Labour (Amendment) Act, 2022"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
               />
+              {unconfirmedTitleSuggestion && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900">
+                  <span>
+                    <span className="font-semibold">Unconfirmed</span> suggestion:{' '}
+                    <span className="font-mono">{unconfirmedTitleSuggestion}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActNameInput(unconfirmedTitleSuggestion);
+                      setUnconfirmedTitleSuggestion(null);
+                    }}
+                    className="rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-950 hover:bg-amber-100"
+                  >
+                    Use Suggestion
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -1454,9 +2148,18 @@ export function LegalDocumentManager({
                 id="legal-doc-pdf-input"
                 type="file"
                 accept=".pdf,application/pdf"
-                onChange={(e) =>
-                  setSelectedFile(e.target.files?.[0] ?? null)
-                }
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  setSelectedFile(file);
+                  if (file && !actNameInput.trim()) {
+                    const suggested = suggestUnconfirmedTitleFromFileName(
+                      file.name
+                    );
+                    setUnconfirmedTitleSuggestion(suggested || null);
+                  } else if (!file) {
+                    setUnconfirmedTitleSuggestion(null);
+                  }
+                }}
                 className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-navy-900 hover:file:bg-slate-200"
               />
               {selectedFile && (
@@ -1584,6 +2287,19 @@ export function LegalDocumentManager({
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {docRecord.documentType ? (
+                          <span
+                            className={`rounded px-2 py-0.5 font-semibold ${
+                              DOCUMENT_TYPE_BADGE_STYLES[docRecord.documentType]
+                            }`}
+                          >
+                            {docRecord.documentType}
+                          </span>
+                        ) : (
+                          <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                            Legacy (Type Unset)
+                          </span>
+                        )}
                         <span
                           className={`rounded px-2 py-0.5 font-semibold ${
                             VERIFICATION_BADGE_STYLES[docRecord.verificationStatus]
@@ -1745,16 +2461,41 @@ export function LegalDocumentManager({
         <div className="rounded-xl border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
             <div>
-              <p className="text-xs font-medium text-blue-700">
-                Extracted Text Review &amp; OCR Error Correction
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs font-medium text-blue-700">
+                  Extracted Text Review &amp; OCR Error Correction
+                </p>
+                {activeDocument.documentType ? (
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      DOCUMENT_TYPE_BADGE_STYLES[activeDocument.documentType]
+                    }`}
+                  >
+                    {activeDocument.documentType}
+                  </span>
+                ) : (
+                  <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                    Legacy (Type Unset)
+                  </span>
+                )}
+                <span
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                    VERIFICATION_BADGE_STYLES[activeDocument.verificationStatus]
+                  }`}
+                >
+                  {activeDocument.verificationStatus}
+                </span>
+              </div>
               <h3 className="mt-1 text-lg font-semibold text-navy-900">
                 {activeDocument.actName} ({activeDocument.fileName})
               </h3>
             </div>
             <button
               type="button"
-              onClick={() => setActiveDocId(null)}
+              onClick={() => {
+                setActiveDocId(null);
+                setConfirmMetadataSave(null);
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1853,49 +2594,142 @@ export function LegalDocumentManager({
                   : 'lg:col-span-6'
               }`}
             >
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="editor-act-name"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Act Name
-                  </label>
-                  <input
-                    id="editor-act-name"
-                    type="text"
-                    value={editorActName}
-                    onChange={(e) => setEditorActName(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                  />
-                </div>
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-medium text-amber-900">
-                    Pending Manual Approval:{' '}
-                    <span className="font-semibold tabular-nums">
-                      {editorPendingOcrApprovalCount}
-                    </span>{' '}
-                    OCR page(s) · Flagged:{' '}
-                    <span className="font-semibold tabular-nums">
-                      {editorUncertainCount}
-                    </span>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+                <div className="grid gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="editor-act-name"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Document Title
+                    </label>
+                    <input
+                      id="editor-act-name"
+                      type="text"
+                      value={editorActName}
+                      onChange={(e) => {
+                        setEditorActName(e.target.value);
+                        setConfirmMetadataSave(null);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    />
                   </div>
-                  {editorViewMode === 'pages' && (
+                  <div className="sm:col-span-3">
+                    <label
+                      htmlFor="editor-document-type"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Document Type
+                    </label>
+                    <select
+                      id="editor-document-type"
+                      value={editorDocumentType}
+                      onChange={(e) => {
+                        const nextType =
+                          (e.target.value as LegalDocumentType | '') || '';
+                        setEditorDocumentType(nextType);
+                        setConfirmMetadataSave(null);
+                        if (
+                          activeDocId &&
+                          (nextType === 'Rules' || nextType === 'Amendment') &&
+                          stagedCandidates.length === 0
+                        ) {
+                          void loadCandidatesForDocumentEditor(
+                            activeDocId,
+                            editorPages
+                          );
+                        }
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      <option value="">Legacy (Type Unset)</option>
+                      {LEGAL_DOCUMENT_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {DOCUMENT_TYPE_LABELS[t]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap items-end justify-between gap-2 sm:col-span-4">
                     <button
                       type="button"
-                      onClick={() => setShowVisualComparison((v) => !v)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                        showVisualComparison
-                          ? 'border-blue-700 bg-blue-50 text-blue-800'
-                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
+                      disabled={isSavingTitleAndType}
+                      onClick={handleRequestSaveTitleAndType}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 px-3 py-2 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-50"
                     >
-                      <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      {showVisualComparison
-                        ? 'Hide Visual Comparison'
-                        : 'Show Visual Comparison'}
+                      <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                      Save Title &amp; Type
                     </button>
-                  )}
+                    {editorViewMode === 'pages' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowVisualComparison((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          showVisualComparison
+                            ? 'border-blue-700 bg-blue-50 text-blue-800'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {showVisualComparison
+                          ? 'Hide Visual'
+                          : 'Visual Compare'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {confirmMetadataSave && (
+                  <div
+                    role="dialog"
+                    aria-label="Confirm document metadata update"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-950"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        Confirm Metadata-Only Update
+                      </p>
+                      <p className="text-[11px] text-blue-900">
+                        Update title to{' '}
+                        <span className="font-semibold">
+                          "{confirmMetadataSave.actName}"
+                        </span>
+                        {confirmMetadataSave.documentType
+                          ? ` and type to "${confirmMetadataSave.documentType}"`
+                          : ' (keeping documentType unset)'}
+                        ? Extracted text, /pages, fileSha256, and verification status will NOT be modified.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSavingTitleAndType}
+                        onClick={() => void handleConfirmSaveTitleAndType()}
+                        className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                      >
+                        {isSavingTitleAndType ? 'Saving...' : 'Confirm Save'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingTitleAndType}
+                        onClick={() => setConfirmMetadataSave(null)}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-[11px] font-medium text-amber-900">
+                  Pending Manual Approval:{' '}
+                  <span className="font-semibold tabular-nums">
+                    {editorPendingOcrApprovalCount}
+                  </span>{' '}
+                  OCR page(s) · Flagged:{' '}
+                  <span className="font-semibold tabular-nums">
+                    {editorUncertainCount}
+                  </span>
                 </div>
               </div>
 
@@ -2368,10 +3202,12 @@ export function LegalDocumentManager({
                           />
                         </div>
 
-                        {activeEditorPage.extractionMethod === 'OCR' && (
+                        {activeEditorPage.extractionMethod !== 'Manual Correction' && (
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] text-slate-500">
-                              High raw OCR confidence does not guarantee legal accuracy. Compare against the original page before approving.
+                              {activeEditorPage.extractionMethod === 'OCR'
+                                ? 'High raw OCR confidence does not guarantee legal accuracy. Compare against the original page before approving.'
+                                : 'Native PDF text still requires visual comparison against the original Gazette page before rule candidate verification.'}
                             </span>
                             <button
                               type="button"
@@ -2473,6 +3309,89 @@ export function LegalDocumentManager({
                 </button>
               </div>
 
+              {pendingCandidateStagePlan && (
+                <div
+                  role="dialog"
+                  aria-label="Confirm Rule Candidate Staging"
+                  className="rounded-xl border border-blue-300 bg-blue-50/80 p-4 text-xs text-blue-950 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-sm text-navy-900">
+                        Confirm Candidate Staging (Admin-Only · Pending Verification)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-blue-900">
+                        Target Firestore path:{' '}
+                        <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-navy-900">
+                          {pendingCandidateStagePlan.plan.collectionPath}
+                        </code>
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="rounded-lg border border-blue-200 bg-white px-3 py-2 font-mono text-xs font-semibold text-navy-900">
+                    {pendingCandidateStagePlan.plan.summaryLine}
+                    {pendingCandidateStagePlan.plan.toDeleteIds.length > 0
+                      ? ` · ${pendingCandidateStagePlan.plan.toDeleteIds.length} obsolete pending cleanup`
+                      : ''}
+                  </p>
+
+                  <p className="text-[11px] text-blue-900">
+                    Only new, changed, or obsolete <span className="font-semibold">Pending Verification</span> candidates will be written (max 450/batch). Existing <span className="font-semibold">Verified</span> candidates are NEVER overwritten or deleted. Parent document status and <code className="font-mono">labour_sections</code> remain untouched.
+                  </p>
+
+                  {pendingCandidateStagePlan.rulesResult.ruleLikeLinesInsideSchedule
+                    .length > 0 && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+                      <span className="font-semibold">
+                        Schedule Containment Alert:
+                      </span>{' '}
+                      {
+                        pendingCandidateStagePlan.rulesResult
+                          .ruleLikeLinesInsideSchedule.length
+                      }{' '}
+                      rule-like lines inside schedule/form/table blocks were kept isolated and NOT parsed as rules. Review them under Schedules / Forms / Tables.
+                    </div>
+                  )}
+
+                  {pendingCandidateStagePlan.plan.conflicts.length > 0 && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 space-y-1">
+                      <p className="font-semibold">
+                        Verified Candidate Conflicts ({pendingCandidateStagePlan.plan.conflicts.length}) — Kept Untouched:
+                      </p>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {pendingCandidateStagePlan.plan.conflicts
+                          .slice(0, 10)
+                          .map((conf) => (
+                            <li key={`stage-conf-${conf.id}`}>{conf.reason}</li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isStagingCandidates}
+                      onClick={() => void handleConfirmStageCandidates()}
+                      className="rounded-lg bg-navy-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-50"
+                    >
+                      {isStagingCandidates
+                        ? 'Staging Candidates...'
+                        : 'Confirm Stage Candidates'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isStagingCandidates}
+                      onClick={() => setPendingCandidateStagePlan(null)}
+                      className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {recalibrationSummary && (
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950">
                   <p className="font-semibold">
@@ -2567,19 +3486,479 @@ export function LegalDocumentManager({
                 </button>
               </div>
 
-              {readOnlyPreviewSections !== null && detectedDrafts.length === 0 && (
-                <div className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/40 p-3.5">
+              {readOnlyRulesPreview !== null && (
+                <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50/40 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-semibold text-amber-950">
-                      Read-Only Candidate Section Preview ({readOnlyPreviewSections.length} detected · Not Saved or Published)
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-amber-900 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                        READ-ONLY — NOTHING SAVED
+                      </span>
+                      <p className="text-xs font-semibold text-amber-950">
+                        {readOnlyRulesPreview.documentType} Parser Preview ({readOnlyRulesPreview.totalCandidates} candidate{readOnlyRulesPreview.totalCandidates === 1 ? '' : 's'})
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setReadOnlyPreviewSections(null)}
+                      onClick={() => setReadOnlyRulesPreview(null)}
                       className="text-[11px] font-medium text-slate-600 hover:text-navy-900"
                     >
                       Hide Preview
                     </button>
+                  </div>
+
+                  {/* Summary Metrics */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                    <div className="rounded-lg border border-slate-200 bg-white p-2">
+                      <span className="block text-slate-500">Total Candidates</span>
+                      <span className="font-mono text-sm font-bold text-navy-900">
+                        {readOnlyRulesPreview.totalCandidates}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-white p-2">
+                      <span className="block text-slate-500">Schedules / Forms / Tables</span>
+                      <span className="font-mono text-sm font-bold text-navy-900">
+                        {readOnlyRulesPreview.blocks.length}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        S:{readOnlyRulesPreview.blocks.filter((b) => b.blockType === 'schedule').length}{' '}
+                        F:{readOnlyRulesPreview.blocks.filter((b) => b.blockType === 'form').length}{' '}
+                        T:{readOnlyRulesPreview.blocks.filter((b) => b.blockType === 'table').length}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-white p-2">
+                      <span className="block text-slate-500">Unattached Lines</span>
+                      <span className="font-mono text-sm font-bold text-navy-900">
+                        {readOnlyRulesPreview.unattachedNumberedLines.length}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-white p-2">
+                      <span className="block text-slate-500">Sequence Issues</span>
+                      <span className="font-mono text-xs font-semibold text-amber-900">
+                        {readOnlyRulesPreview.sequenceSummary.gaps.length} gap ·{' '}
+                        {readOnlyRulesPreview.sequenceSummary.duplicates.length} dup ·{' '}
+                        {readOnlyRulesPreview.sequenceSummary.outOfOrder.length} order
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Per-Chapter Counts */}
+                  {readOnlyRulesPreview.chapterCounts.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {readOnlyRulesPreview.chapterCounts.map((ch, chIdx) => (
+                        <span
+                          key={`ro-ch-${chIdx}`}
+                          className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700"
+                        >
+                          {ch.chapterNumber}: <strong className="font-mono">{ch.count}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Sequence Gaps / Duplicates / Warnings */}
+                  {readOnlyRulesPreview.warnings.length > 0 && (
+                    <div className="rounded-lg border border-amber-200 bg-white p-2.5 text-[11px] text-amber-950 space-y-1">
+                      <p className="font-semibold">
+                        Parser &amp; Sequence Diagnostics ({readOnlyRulesPreview.warnings.length})
+                      </p>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {readOnlyRulesPreview.warnings.slice(0, 20).map((w, wIdx) => (
+                          <li key={`ro-warn-${wIdx}`}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Preview Section Sub-Tabs */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReadOnlyPreviewTab('candidates');
+                          setReadOnlyPreviewPage(1);
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          readOnlyPreviewTab === 'candidates'
+                            ? 'bg-navy-900 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Candidates ({readOnlyRulesPreview.candidates.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReadOnlyPreviewTab('blocks');
+                          setReadOnlyPreviewPage(1);
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          readOnlyPreviewTab === 'blocks'
+                            ? 'bg-navy-900 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Schedules / Forms / Tables ({readOnlyRulesPreview.blocks.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReadOnlyPreviewTab('unattached');
+                          setReadOnlyPreviewPage(1);
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          readOnlyPreviewTab === 'unattached'
+                            ? 'bg-navy-900 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Unattached Lines ({readOnlyRulesPreview.unattachedNumberedLines.length})
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReadOnlyPreviewShowAll((prev) => !prev);
+                        setReadOnlyPreviewPage(1);
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {readOnlyPreviewShowAll ? 'Paginate (25/page)' : 'Show All Items'}
+                    </button>
+                  </div>
+
+                  {/* Tab 1: Candidates */}
+                  {readOnlyPreviewTab === 'candidates' && (() => {
+                    const items = readOnlyRulesPreview.candidates;
+                    const pageSize = 25;
+                    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+                    const safePage = Math.min(readOnlyPreviewPage, totalPages);
+                    const visible = readOnlyPreviewShowAll
+                      ? items
+                      : items.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+                    if (items.length === 0) {
+                      return (
+                        <p className="rounded bg-white p-3 text-xs font-medium text-amber-950">
+                          {readOnlyRulesPreview.emptyMessage || '0 candidates: manual review required'}
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-2">
+                        <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                          {visible.map((cand) => {
+                            const liveApproved = computeSourcePagesApproved(
+                              cand.sourcePageNumbers,
+                              editorPageLookup
+                            );
+                            const pageLabel =
+                              cand.pageStart === cand.pageEnd
+                                ? `Page ${cand.pageStart}`
+                                : `Pages ${cand.pageStart}–${cand.pageEnd}`;
+
+                            return (
+                              <div
+                                key={cand.id}
+                                className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 uppercase">
+                                      {cand.type === 'amendment_instruction' ? 'Amendment' : 'Rule'}
+                                    </span>
+                                    <span className="font-mono font-semibold text-blue-700">
+                                      {cand.ruleLabel}
+                                    </span>
+                                    <span className="text-[11px] text-slate-500">
+                                      (Raw: {cand.ruleNumberRaw} · Norm: {cand.ruleNumberNormalized})
+                                    </span>
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                      {pageLabel}
+                                    </span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        liveApproved
+                                          ? 'bg-emerald-100 text-emerald-900'
+                                          : 'bg-amber-100 text-amber-900'
+                                      }`}
+                                    >
+                                      {liveApproved ? 'Source Pages Approved' : 'Source Pages Pending'}
+                                    </span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                        cand.numberConfidence === 'high'
+                                          ? 'bg-emerald-50 text-emerald-800'
+                                          : cand.numberConfidence === 'medium'
+                                          ? 'bg-amber-50 text-amber-800'
+                                          : 'bg-red-100 text-red-800'
+                                      }`}
+                                    >
+                                      No. Conf: {cand.numberConfidence}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditorViewMode('pages');
+                                      setPageFilterMode('all');
+                                      setSelectedPageNumber(cand.pageStart);
+                                    }}
+                                    className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Jump to Page {cand.pageStart}
+                                  </button>
+                                </div>
+
+                                <p className="text-[11px] text-slate-500">
+                                  {cand.chapterNumber}
+                                  {cand.chapterTitle && cand.chapterTitle !== cand.chapterNumber
+                                    ? ` · ${cand.chapterTitle}`
+                                    : ''}
+                                  {cand.structureItems.length > 0
+                                    ? ` · ${cand.structureItems.length} sub-item(s)`
+                                    : ''}
+                                  {cand.targetRule ? ` · Target: ${cand.targetRule}` : ''}
+                                </p>
+
+                                <p className="font-semibold text-navy-900">{cand.heading}</p>
+                                <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-slate-600">
+                                  {cand.text}
+                                </p>
+
+                                {cand.warnings.length > 0 && (
+                                  <ul className="list-disc pl-4 text-[11px] text-amber-800">
+                                    {cand.warnings.map((w, wIdx) => (
+                                      <li key={`${cand.id}-w-${wIdx}`}>{w}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {!readOnlyPreviewShowAll && totalPages > 1 && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-600">
+                            <span>
+                              Showing {(safePage - 1) * pageSize + 1}–
+                              {Math.min(safePage * pageSize, items.length)} of {items.length} candidates
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={safePage <= 1}
+                                onClick={() => setReadOnlyPreviewPage((p) => Math.max(1, p - 1))}
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 disabled:opacity-40"
+                              >
+                                Prev
+                              </button>
+                              <span className="font-mono">
+                                {safePage} / {totalPages}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={safePage >= totalPages}
+                                onClick={() =>
+                                  setReadOnlyPreviewPage((p) => Math.min(totalPages, p + 1))
+                                }
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 disabled:opacity-40"
+                              >
+                                Next
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Tab 2: Schedules / Forms / Tables */}
+                  {readOnlyPreviewTab === 'blocks' && (
+                    <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
+                      {readOnlyRulesPreview.ruleLikeLinesInsideSchedule.length > 0 && (
+                        <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs space-y-1.5">
+                          <p className="font-semibold text-amber-950">
+                            rule-like lines inside schedule ({readOnlyRulesPreview.ruleLikeLinesInsideSchedule.length}) — kept isolated, NOT parsed as rules
+                          </p>
+                          <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+                            {readOnlyRulesPreview.ruleLikeLinesInsideSchedule.map((rl) => (
+                              <div
+                                key={rl.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-white px-2 py-1 text-[11px]"
+                              >
+                                <span className="font-mono text-slate-800">
+                                  p.{rl.pageNumber} ({rl.blockTitle}): {rl.rawLine}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditorViewMode('pages');
+                                    setPageFilterMode('all');
+                                    setSelectedPageNumber(rl.pageNumber);
+                                  }}
+                                  className="rounded border border-slate-200 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  Jump to Page {rl.pageNumber}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {readOnlyRulesPreview.blocks.length === 0 ? (
+                        <p className="rounded bg-white p-3 text-xs text-slate-600">
+                          No schedule, form, or table blocks detected.
+                        </p>
+                      ) : (
+                        readOnlyRulesPreview.blocks.map((blk) => {
+                          const liveApproved = computeSourcePagesApproved(
+                            blk.sourcePageNumbers,
+                            editorPageLookup
+                          );
+                          const rangeText =
+                            blk.pageStart === blk.pageEnd
+                              ? `Page ${blk.pageStart}`
+                              : `Pages ${blk.pageStart}–${blk.pageEnd}`;
+                          return (
+                            <div
+                              key={blk.id}
+                              className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 uppercase">
+                                    {blk.blockType}
+                                  </span>
+                                  <span className="font-semibold text-navy-900">{blk.title}</span>
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                    {rangeText}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      liveApproved
+                                        ? 'bg-emerald-100 text-emerald-900'
+                                        : 'bg-amber-100 text-amber-900'
+                                    }`}
+                                  >
+                                    {liveApproved ? 'Source Pages Approved' : 'Source Pages Pending'}
+                                  </span>
+                                  {blk.ruleLikeLines && blk.ruleLikeLines.length > 0 && (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                      {blk.ruleLikeLines.length} rule-like lines inside schedule
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditorViewMode('pages');
+                                    setPageFilterMode('all');
+                                    setSelectedPageNumber(blk.pageStart);
+                                  }}
+                                  className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  Jump to Page {blk.pageStart}
+                                </button>
+                              </div>
+                              {blk.warnings && blk.warnings.length > 0 && (
+                                <ul className="list-disc pl-4 text-[11px] text-amber-800">
+                                  {blk.warnings.map((w, bwIdx) => (
+                                    <li key={`${blk.id}-bw-${bwIdx}`}>{w}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              <pre className="line-clamp-4 whitespace-pre-wrap rounded bg-slate-50 p-2 font-mono text-[10px] text-slate-700">
+                                {blk.rawText}
+                              </pre>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+
+                  {/* Tab 3: Unattached Numbered Lines */}
+                  {readOnlyPreviewTab === 'unattached' && (
+                    <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                      {readOnlyRulesPreview.unattachedNumberedLines.length === 0 ? (
+                        <p className="rounded bg-white p-3 text-xs text-slate-600">
+                          No unattached numbered lines detected outside rule headings and blocks.
+                        </p>
+                      ) : (
+                        readOnlyRulesPreview.unattachedNumberedLines.map((u) => (
+                          <div
+                            key={u.id}
+                            className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-semibold text-amber-900">
+                                  Page {u.pageNumber} · Token: {u.tokenRaw} ({u.tokenNormalized})
+                                </span>
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                                  No. Conf: {u.numberConfidence}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditorViewMode('pages');
+                                  setPageFilterMode('all');
+                                  setSelectedPageNumber(u.pageNumber);
+                                }}
+                                className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Jump to Page {u.pageNumber}
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-amber-800">{u.reason}</p>
+                            <p className="rounded bg-slate-50 p-1.5 font-mono text-[11px] text-slate-700">
+                              {u.rawLine}
+                            </p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {readOnlyPreviewSections !== null && (
+                <div className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/40 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-amber-900 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                        READ-ONLY — NOTHING SAVED
+                      </span>
+                      <p className="text-xs font-semibold text-amber-950">
+                        Read-Only Candidate Section Preview ({readOnlyPreviewSections.length} detected)
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {readOnlyPreviewSections.length > 25 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReadOnlyPreviewShowAll((prev) => !prev);
+                            setReadOnlyPreviewPage(1);
+                          }}
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          {readOnlyPreviewShowAll ? 'Paginate (25/page)' : 'Show All'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReadOnlyPreviewSections(null)}
+                        className="text-[11px] font-medium text-slate-600 hover:text-navy-900"
+                      >
+                        Hide Preview
+                      </button>
+                    </div>
                   </div>
                   <p className="text-[11px] text-amber-900">
                     Diagnostic preview only. Saving or publishing remains locked until source OCR pages are visually verified and approved.
@@ -2588,47 +3967,97 @@ export function LegalDocumentManager({
                     <p className="rounded bg-white p-3 text-xs text-slate-600">
                       No chapter/section headings matched in the currently loaded text. Run Beginning/Middle/End Diagnostic to inspect extracted text or truncation.
                     </p>
-                  ) : (
-                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                      {readOnlyPreviewSections.slice(0, 60).map((sec) => (
-                        <div
-                          key={`ro-${sec.id}`}
-                          className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-mono font-semibold text-blue-700">
-                              Page {sec.sourcePage} · {sec.chapterNumber} · {sec.sectionNumber}
-                              {sec.subsections && sec.subsections.length > 0
-                                ? ` (${sec.subsections.length} subsections)`
-                                : ''}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditorViewMode('pages');
-                                setPageFilterMode('all');
-                                setSelectedPageNumber(sec.sourcePage);
-                              }}
-                              className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                  ) : (() => {
+                    const pageSize = 25;
+                    const totalPages = Math.max(
+                      1,
+                      Math.ceil(readOnlyPreviewSections.length / pageSize)
+                    );
+                    const safePage = Math.min(readOnlyPreviewPage, totalPages);
+                    const visibleSections = readOnlyPreviewShowAll
+                      ? readOnlyPreviewSections
+                      : readOnlyPreviewSections.slice(
+                          (safePage - 1) * pageSize,
+                          safePage * pageSize
+                        );
+                    return (
+                      <div className="space-y-2">
+                        <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                          {visibleSections.map((sec) => (
+                            <div
+                              key={`ro-${sec.id}`}
+                              className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1"
                             >
-                              Jump to Page {sec.sourcePage}
-                            </button>
-                          </div>
-                          <p className="font-semibold text-navy-900">
-                            {sec.sectionTitle}
-                          </p>
-                          <p className="line-clamp-2 text-[11px] text-slate-600">
-                            {sec.contentBangla || sec.contentEnglish}
-                          </p>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-mono font-semibold text-blue-700">
+                                  Page {sec.sourcePage} · {sec.chapterNumber} · {sec.sectionNumber}
+                                  {sec.subsections && sec.subsections.length > 0
+                                    ? ` (${sec.subsections.length} subsections)`
+                                    : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditorViewMode('pages');
+                                    setPageFilterMode('all');
+                                    setSelectedPageNumber(sec.sourcePage);
+                                  }}
+                                  className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  Jump to Page {sec.sourcePage}
+                                </button>
+                              </div>
+                              <p className="font-semibold text-navy-900">
+                                {sec.sectionTitle}
+                              </p>
+                              <p className="line-clamp-2 text-[11px] text-slate-600">
+                                {sec.contentBangla || sec.contentEnglish}
+                              </p>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                      {readOnlyPreviewSections.length > 60 && (
-                        <p className="text-[11px] text-slate-600">
-                          Showing first 60 of {readOnlyPreviewSections.length} detected candidate sections.
-                        </p>
-                      )}
-                    </div>
-                  )}
+                        {!readOnlyPreviewShowAll && totalPages > 1 && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-600">
+                            <span>
+                              Showing {(safePage - 1) * pageSize + 1}–
+                              {Math.min(
+                                safePage * pageSize,
+                                readOnlyPreviewSections.length
+                              )}{' '}
+                              of {readOnlyPreviewSections.length} candidate sections
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={safePage <= 1}
+                                onClick={() =>
+                                  setReadOnlyPreviewPage((p) => Math.max(1, p - 1))
+                                }
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 disabled:opacity-40"
+                              >
+                                Prev
+                              </button>
+                              <span className="font-mono">
+                                {safePage} / {totalPages}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={safePage >= totalPages}
+                                onClick={() =>
+                                  setReadOnlyPreviewPage((p) =>
+                                    Math.min(totalPages, p + 1)
+                                  )
+                                }
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 disabled:opacity-40"
+                              >
+                                Next
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -2804,6 +4233,492 @@ export function LegalDocumentManager({
               </button>
             </div>
           </div>
+
+          {/* Admin-Only Staged Rule & Amendment Candidate Verification Workspace */}
+          {(editorDocumentType === 'Rules' ||
+            editorDocumentType === 'Amendment' ||
+            activeDocument.documentType === 'Rules' ||
+            activeDocument.documentType === 'Amendment' ||
+            stagedCandidates.length > 0) && (() => {
+            const visibleCandidates = stagedCandidates.filter((c) =>
+              candidateFilter === 'all' ? true : c.status === candidateFilter
+            );
+            const selectedCandidate =
+              stagedCandidates.find((c) => c.id === selectedCandidateId) ??
+              visibleCandidates[0] ??
+              null;
+            const pendingCount = stagedCandidates.filter(
+              (c) => c.status === 'Pending Verification'
+            ).length;
+            const verifiedCount = stagedCandidates.filter(
+              (c) => c.status === 'Verified'
+            ).length;
+            const selectedEligibility = selectedCandidate
+              ? evaluateCandidateVerificationEligibility({
+                  candidate: selectedCandidate,
+                  pageLookup: editorPageLookup,
+                  attestationsChecked: candidateAttestations,
+                })
+              : null;
+
+            return (
+              <div
+                data-testid="rule-candidate-verification-panel"
+                className="mt-6 border-t border-slate-200 pt-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-sm font-semibold text-navy-900">
+                        Staged Rule &amp; Amendment Candidates (Admin-Only · Single-Candidate Verification)
+                      </h4>
+                      <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                        /legal_documents/{activeDocument.id}/rule_candidates
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Click &ldquo;Re-Detect Sections&rdquo; above to stage candidates as Pending Verification. Verify one candidate at a time after comparing every source page against the original Gazette. Candidates are never published from here and are isolated from AI Assistant retrieval.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `All (${stagedCandidates.length})` },
+                        {
+                          id: 'Pending Verification',
+                          label: `Pending (${pendingCount})`,
+                        },
+                        { id: 'Verified', label: `Verified (${verifiedCount})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={`cand-filter-${tab.id}`}
+                        type="button"
+                        onClick={() => setCandidateFilter(tab.id)}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                          candidateFilter === tab.id
+                            ? 'border-navy-900 bg-navy-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {candidateError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                    <span>{candidateError}</span>
+                  </div>
+                )}
+
+                {candidateRevertNotice && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-950"
+                  >
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <span>{candidateRevertNotice}</span>
+                  </div>
+                )}
+
+                {stagingConflicts.length > 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1">
+                    <p className="font-semibold">
+                      Staging Conflicts ({stagingConflicts.length}) — Existing Verified Candidates Preserved Untouched
+                    </p>
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                      {stagingConflicts.map((conf) => (
+                        <li key={`panel-conf-${conf.id}`}>{conf.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {isLoadingCandidates ? (
+                  <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                    <Loader2 className="h-4 w-4 animate-spin text-blue-700" />
+                    Loading staged candidates from rule_candidates...
+                  </div>
+                ) : stagedCandidates.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-xs text-slate-600">
+                    No staged candidates yet for this document. Click &ldquo;Re-Detect Sections&rdquo; above to preview and confirm staging into <code className="font-mono">rule_candidates</code>.
+                  </div>
+                ) : (
+                  <div className="grid gap-5 lg:grid-cols-12">
+                    {/* Left: Staged Candidate List (One-by-One selection, NO bulk approve) */}
+                    <div className="max-h-[540px] space-y-2 overflow-y-auto pr-1 lg:col-span-5">
+                      {visibleCandidates.length === 0 ? (
+                        <p className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-600">
+                          No candidates match the &ldquo;{candidateFilter}&rdquo; filter.
+                        </p>
+                      ) : (
+                        visibleCandidates.map((cand) => {
+                          const isSelected = selectedCandidate?.id === cand.id;
+                          const liveApproved = computeSourcePagesApproved(
+                            cand.sourcePageNumbers,
+                            editorPageLookup
+                          );
+                          const rangeText =
+                            cand.pageStart === cand.pageEnd
+                              ? `p.${cand.pageStart}`
+                              : `p.${cand.pageStart}–${cand.pageEnd}`;
+                          return (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedCandidateId(cand.id);
+                                setCandidateAttestations([]);
+                                setConfirmVerifyCandidateId(null);
+                                setCandidateError(null);
+                              }}
+                              className={`w-full rounded-lg border p-3 text-left text-xs transition-colors space-y-1.5 ${
+                                isSelected
+                                  ? 'border-blue-700 bg-blue-50/70'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      cand.status === 'Verified'
+                                        ? 'bg-indigo-100 text-indigo-800'
+                                        : 'bg-amber-100 text-amber-900'
+                                    }`}
+                                  >
+                                    {cand.status}
+                                  </span>
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                                    {cand.type === 'amendment_instruction'
+                                      ? 'Instruction Record'
+                                      : 'Rule'}
+                                  </span>
+                                  <span className="font-mono font-semibold text-blue-700">
+                                    {cand.ruleNumberNormalized}
+                                  </span>
+                                </div>
+                                <span className="font-mono text-[10px] text-slate-500">
+                                  {rangeText}
+                                </span>
+                              </div>
+                              <p className="line-clamp-1 font-semibold text-navy-900">
+                                {cand.heading}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-semibold ${
+                                    liveApproved
+                                      ? 'bg-emerald-100 text-emerald-900'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  {liveApproved
+                                    ? 'Source Pages Approved'
+                                    : 'Source Pages Pending'}
+                                </span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                                  Conf: {cand.numberConfidence}
+                                </span>
+                                {cand.warnings.length > 0 && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-900">
+                                    {cand.warnings.length} warning(s)
+                                  </span>
+                                )}
+                                {cand.revertReason && (
+                                  <span className="rounded bg-red-100 px-1.5 py-0.5 font-semibold text-red-800">
+                                    Auto-Reverted
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Right: Single-Candidate Detail & Attestation Verification */}
+                    <div className="lg:col-span-7">
+                      {selectedCandidate && selectedEligibility ? (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                    selectedCandidate.status === 'Verified'
+                                      ? 'bg-indigo-100 text-indigo-800'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  {selectedCandidate.status}
+                                </span>
+                                {selectedCandidate.type ===
+                                  'amendment_instruction' && (
+                                  <span className="rounded bg-purple-100 px-2 py-0.5 text-[11px] font-semibold text-purple-900">
+                                    Instruction Record Only (Never Applied to Base Rules)
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                    selectedEligibility.liveSourcePagesApproved
+                                      ? 'bg-emerald-100 text-emerald-900'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  {selectedEligibility.liveSourcePagesApproved
+                                    ? 'Live Source Pages Approved'
+                                    : 'Live Source Pages Pending'}
+                                </span>
+                              </div>
+                              <h5 className="text-sm font-bold text-navy-900">
+                                {selectedCandidate.heading}
+                              </h5>
+                              <p className="font-mono text-[11px] text-slate-600">
+                                Raw No: {selectedCandidate.ruleNumberRaw} · Norm:{' '}
+                                {selectedCandidate.ruleNumberNormalized} · Pages:{' '}
+                                {selectedCandidate.pageStart}–{selectedCandidate.pageEnd}{' '}
+                                · Confidence: {selectedCandidate.numberConfidence} ·
+                                Hash: {selectedCandidate.contentHash.slice(0, 12)}
+                              </p>
+                            </div>
+                          </div>
+
+                          {selectedCandidate.revertReason && (
+                            <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-900">
+                              <p className="font-semibold">
+                                Safety Downgrade Applied
+                              </p>
+                              <p className="mt-0.5 text-[11px]">
+                                {selectedCandidate.revertReason}
+                              </p>
+                            </div>
+                          )}
+
+                          {selectedCandidate.warnings.length > 0 && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-1">
+                              <p className="font-semibold">Parser Warnings</p>
+                              <ul className="list-disc pl-4 text-[11px]">
+                                {selectedCandidate.warnings.map((w, idx) => (
+                                  <li key={`${selectedCandidate.id}-dw-${idx}`}>
+                                    {w}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          <div>
+                            <p className="mb-1 text-xs font-semibold text-slate-700">
+                              Unmodified Candidate Text (From Extracted Pages)
+                            </p>
+                            <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs leading-relaxed text-slate-800">
+                              {selectedCandidate.text}
+                            </pre>
+                          </div>
+
+                          {/* Source Pages Visual Comparison Checklist */}
+                          <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-semibold text-navy-900">
+                                Source Pages Required for Verification ({selectedEligibility.sourcePageStatuses.length})
+                              </p>
+                              {!activeSessionPdfFile && (
+                                <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-navy-900 hover:bg-slate-100">
+                                  <FileUp className="h-3 w-3 text-blue-700" />
+                                  Attach Local PDF (SHA-256)
+                                  <input
+                                    type="file"
+                                    accept=".pdf,application/pdf"
+                                    className="sr-only"
+                                    onChange={(e) =>
+                                      void handleAttachLocalPdfForComparison(
+                                        e.target.files?.[0] ?? null
+                                      )
+                                    }
+                                  />
+                                </label>
+                              )}
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {selectedEligibility.sourcePageStatuses.map(
+                                (ps) => (
+                                  <div
+                                    key={`cand-src-p-${ps.pageNumber}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[11px]"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono font-semibold text-navy-900">
+                                        Page {ps.pageNumber}
+                                      </span>
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                          ps.approved
+                                            ? 'bg-emerald-100 text-emerald-900'
+                                            : 'bg-amber-100 text-amber-900'
+                                        }`}
+                                      >
+                                        {ps.approved
+                                          ? 'Manual Correction · Approved'
+                                          : ps.exists
+                                          ? `${ps.extractionMethod ?? 'Unknown'}${
+                                              ps.uncertain ? ' · Uncertain' : ''
+                                            }`
+                                          : 'Page Missing'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditorViewMode('pages');
+                                        setPageFilterMode('all');
+                                        setSelectedPageNumber(ps.pageNumber);
+                                        setShowVisualComparison(true);
+                                      }}
+                                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
+                                    >
+                                      Compare Page {ps.pageNumber} Side-by-Side
+                                    </button>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Verification Attestations & Action */}
+                          {selectedCandidate.status === 'Verified' ? (
+                            <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950 space-y-1">
+                              <p className="font-semibold">
+                                Candidate Verified (Admin-Only — Not Published)
+                              </p>
+                              <p className="text-[11px]">
+                                Verified by{' '}
+                                <span className="font-mono">
+                                  {selectedCandidate.verifiedBy || adminUid || 'admin'}
+                                </span>
+                                {selectedCandidate.verifiedAt
+                                  ? ` at ${selectedCandidate.verifiedAt}`
+                                  : ''}
+                                . If any source page changes or loses Manual Correction status, this candidate automatically reverts to Pending Verification.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
+                              <p className="text-xs font-semibold text-navy-900">
+                                Required Single-Candidate Verification Attestations (Tick all 4)
+                              </p>
+                              <div className="space-y-1.5">
+                                {REQUIRED_CANDIDATE_ATTESTATIONS.map((att) => {
+                                  const checked =
+                                    candidateAttestations.includes(att);
+                                  return (
+                                    <label
+                                      key={att}
+                                      className="flex cursor-pointer items-start gap-2 text-xs text-slate-700"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={(e) => {
+                                          setCandidateAttestations((prev) =>
+                                            e.target.checked
+                                              ? Array.from(new Set([...prev, att]))
+                                              : prev.filter((item) => item !== att)
+                                          );
+                                          setConfirmVerifyCandidateId(null);
+                                        }}
+                                        className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-navy-900 focus:ring-blue-700"
+                                      />
+                                      <span>{att}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+
+                              {selectedEligibility.blockReason && (
+                                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
+                                  {selectedEligibility.blockReason}
+                                </p>
+                              )}
+
+                              {confirmVerifyCandidateId === selectedCandidate.id ? (
+                                <div
+                                  role="dialog"
+                                  aria-label="Confirm Candidate Verification"
+                                  className="rounded-lg border border-indigo-300 bg-indigo-50 p-3 text-xs text-indigo-950 space-y-2"
+                                >
+                                  <p className="font-semibold">
+                                    Confirm Marking Candidate &ldquo;{selectedCandidate.ruleNumberNormalized}&rdquo; Verified?
+                                  </p>
+                                  <p className="text-[11px]">
+                                    This binds verification to SHA-256 hashes of source page(s){' '}
+                                    {selectedCandidate.sourcePageNumbers.join(', ')}. Status remains Admin-only Verified (never published).
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isVerifyingCandidate}
+                                      onClick={() =>
+                                        void handleConfirmVerifyCandidate()
+                                      }
+                                      className="rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+                                    >
+                                      {isVerifyingCandidate
+                                        ? 'Verifying...'
+                                        : 'Confirm Mark Verified'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isVerifyingCandidate}
+                                      onClick={() =>
+                                        setConfirmVerifyCandidateId(null)
+                                      }
+                                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!selectedEligibility.eligible}
+                                  onClick={() =>
+                                    setConfirmVerifyCandidateId(
+                                      selectedCandidate.id
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <CheckCircle2
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Mark Candidate Verified
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-500">
+                          Select a candidate on the left to inspect unmodified text, source pages, warnings, and single-candidate verification checklist.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

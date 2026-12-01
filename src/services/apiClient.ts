@@ -2,6 +2,7 @@ import type {
   BanglaEncodingReport,
   ExtractedPdfPage,
   Language,
+  LegalDocumentType,
   ThreeStageAiResponse,
 } from '../types/legal';
 import {
@@ -64,6 +65,7 @@ export interface ExtractPdfResponse {
   fileSha256?: string;
   pageCount: number;
   actName: string;
+  documentType?: LegalDocumentType;
   sourceLanguage: 'en' | 'bn' | 'bilingual';
   fullText: string;
   textTruncatedForFirestore?: boolean;
@@ -264,7 +266,8 @@ const PDF_UPLOAD_TIMEOUT_MS = 120_000;
 
 export async function extractLegalPdfOnServer(
   file: File,
-  actName?: string
+  actName?: string,
+  documentType?: LegalDocumentType
 ): Promise<ExtractPdfResponse> {
   if (!file || file.size <= 0) {
     throw new PdfExtractionTransportError(
@@ -287,6 +290,9 @@ export async function extractLegalPdfOnServer(
     formData.append('file', file, file.name || 'document.pdf');
     if (actName?.trim()) {
       formData.append('actName', actName.trim());
+    }
+    if (documentType) {
+      formData.append('documentType', documentType);
     }
 
     const controller = new AbortController();

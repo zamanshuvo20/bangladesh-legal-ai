@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -34,11 +35,14 @@ import type {
   LegalChunkItem,
   LegalDocumentPageRecord,
   LegalDocumentRecord,
+  LegalDocumentType,
   LegalVerificationStatus,
   OcrProcessingMode,
   PageExtractionMethod,
   PageExtractionSummary,
   PageReviewAuditEntry,
+  RuleCandidateRecord,
+  RuleCandidateStatus,
   ThreeStageAiResponse,
   UserProfile,
   UserRole,
@@ -55,8 +59,11 @@ import {
   resolveEffectiveUserRole,
 } from '../utils/adminAuth';
 import {
+  executeWithDocumentTypeRulesTolerance,
   FIRESTORE_PAGE_TEXT_CHAR_LIMIT,
   hasCorruptedBanglaEncoding,
+  isFirestorePermissionDeniedError,
+  isValidLegalDocumentType,
   truncateTextSafelyForFirestoreParent,
   validateLegalSectionSaveInput,
   type LegalSectionSaveInput,
@@ -73,6 +80,15 @@ import {
   resolveSafeChunkVerificationStatus,
   type ExistingLegalChunkSnapshot,
 } from '../utils/legalChunkSync';
+import {
+  chunkOperationsForFirestoreBatches,
+  estimateCandidateRecordBytes,
+  RULE_CANDIDATE_FIRESTORE_BATCH_SIZE,
+  RULE_CANDIDATE_MAX_RECORD_BYTES,
+  type CandidateSourceRevertInfo,
+  type CandidateStagingPlan,
+  type StagedCandidateDraft,
+} from '../utils/ruleCandidateStaging';
 
 function formatTimestamp(ts: unknown): string {
   if (ts instanceof Timestamp) {
@@ -584,9 +600,14 @@ export function subscribeLegalDocumentsForAdmin(
               }))
           : undefined;
 
+        const documentType = isValidLegalDocumentType(data.documentType)
+          ? data.documentType
+          : undefined;
+
         return {
           id: d.id,
           actName: String(data.actName ?? ''),
+          ...(documentType ? { documentType } : {}),
           fileName: String(data.fileName ?? ''),
           fileSizeBytes: Number(data.fileSizeBytes ?? 0),
           mimeType: 'application/pdf',
@@ -1703,28 +1724,37 @@ export async function fetchAllLegalDocumentPagesInChunks(
   return { pages: collected, chunkCount };
 }
 
-export async function createLegalDocumentRecord(params: {
-  documentId?: string;
-  actName: string;
-  fileName: string;
-  fileSizeBytes: number;
-  fileSha256?: string;
-  storagePath?: string;
-  downloadUrl?: string;
-  pageCount: number;
-  extractedText: string;
-  sourceLanguage: 'en' | 'bn' | 'bilingual';
-  detectedSectionCount: number;
-  pageExtractions?: PageExtractionSummary[];
-  pages?: ExtractedPdfPage[];
-  auditTrail?: PageReviewAuditEntry[];
-  verificationStatus: LegalVerificationStatus;
-}): Promise<string> {
+export async function createLegalDocumentRecord(
+  params: {
+    documentId?: string;
+    actName: string;
+    documentType?: LegalDocumentType;
+    fileName: string;
+    fileSizeBytes: number;
+    fileSha256?: string;
+    storagePath?: string;
+    downloadUrl?: string;
+    pageCount: number;
+    extractedText: string;
+    sourceLanguage: 'en' | 'bn' | 'bilingual';
+    detectedSectionCount: number;
+    pageExtractions?: PageExtractionSummary[];
+    pages?: ExtractedPdfPage[];
+    auditTrail?: PageReviewAuditEntry[];
+    verificationStatus: LegalVerificationStatus;
+  },
+  options?: {
+    onDocumentTypeRulesFallback?: (warning: string) => void;
+  }
+): Promise<string> {
   const uid = await requireVerifiedAdminUid();
   const documentId = sanitizeId(params.documentId || `doc-${Date.now()}`);
   const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${documentId}`;
 
-  const safeActName = (params.actName ?? '').trim().slice(0, 200) || 'Bangladesh Labour Act, 2006';
+  const safeActName = (params.actName ?? '').trim().slice(0, 200);
+  if (safeActName.length < 2) {
+    throw new Error('Document title must be 2–200 characters.');
+  }
   const safeFileName = (params.fileName ?? '').trim().slice(0, 240) || 'document.pdf';
   const safeExtractedText = typeof params.extractedText === 'string' ? params.extractedText : '';
   const truncatedParent = truncateTextSafelyForFirestoreParent(safeExtractedText);
@@ -1734,6 +1764,9 @@ export async function createLegalDocumentRecord(params: {
 
   const payload: Record<string, unknown> = {
     actName: safeActName,
+    ...(isValidLegalDocumentType(params.documentType)
+      ? { documentType: params.documentType }
+      : {}),
     fileName: safeFileName,
     fileSizeBytes: Math.max(1, Math.min(15728640, Math.round(params.fileSizeBytes || 1))),
     mimeType: 'application/pdf',
@@ -1784,32 +1817,52 @@ export async function createLegalDocumentRecord(params: {
 
   try {
     if (subcollectionPages.length === 0) {
-      await setDoc(parentRef, payload);
+      const { documentTypeFallbackUsed } =
+        await executeWithDocumentTypeRulesTolerance({
+          payload,
+          writeFn: (effectivePayload) => setDoc(parentRef, effectivePayload),
+        });
+      if (documentTypeFallbackUsed) {
+        options?.onDocumentTypeRulesFallback?.(
+          'Document title and extracted text were saved to Firestore, but documentType could not be persisted because the updated firestore.rules are not yet deployed.'
+        );
+      }
       return documentId;
     }
 
     // Batch 0 commits parent doc + first up to 250 subcollection pages atomically
     // so existsAfter(/legal_documents/{documentId}) passes in firestore.rules
     const firstSlice = subcollectionPages.slice(0, 250);
-    const batch0 = writeBatch(db);
-    batch0.set(parentRef, payload);
-    for (const page of firstSlice) {
-      const pageNum = Math.min(2000, Math.round(page.pageNumber));
-      const pageId = sanitizeId(`page-${pageNum}`);
-      const fields = buildSanitizedSubcollectionPageFields({
-        documentId,
-        page,
-        defaultVerificationStatus: params.verificationStatus,
+    const { documentTypeFallbackUsed } =
+      await executeWithDocumentTypeRulesTolerance({
+        payload,
+        writeFn: (effectivePayload) => {
+          const batch0 = writeBatch(db);
+          batch0.set(parentRef, effectivePayload);
+          for (const page of firstSlice) {
+            const pageNum = Math.min(2000, Math.round(page.pageNumber));
+            const pageId = sanitizeId(`page-${pageNum}`);
+            const fields = buildSanitizedSubcollectionPageFields({
+              documentId,
+              page,
+              defaultVerificationStatus: params.verificationStatus,
+            });
+            batch0.set(doc(pagesColRef, pageId), {
+              ...fields,
+              documentId,
+              createdBy: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          return batch0.commit();
+        },
       });
-      batch0.set(doc(pagesColRef, pageId), {
-        ...fields,
-        documentId,
-        createdBy: uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (documentTypeFallbackUsed) {
+      options?.onDocumentTypeRulesFallback?.(
+        'Document title and pages were saved to Firestore, but documentType could not be persisted because the updated firestore.rules are not yet deployed.'
+      );
     }
-    await batch0.commit();
 
     // Remaining pages committed in <= 300-op batches
     const BATCH_LIMIT = 300;
@@ -1845,6 +1898,7 @@ export async function updateLegalDocumentRecord(
   documentId: string,
   updates: {
     actName?: string;
+    documentType?: LegalDocumentType;
     pageCount?: number;
     extractedText?: string;
     sourceLanguage?: 'en' | 'bn' | 'bilingual';
@@ -1853,6 +1907,9 @@ export async function updateLegalDocumentRecord(
     pages?: ExtractedPdfPage[];
     auditTrail?: PageReviewAuditEntry[];
     verificationStatus?: LegalVerificationStatus;
+  },
+  options?: {
+    onDocumentTypeRulesFallback?: (warning: string) => void;
   }
 ): Promise<void> {
   const uid = await requireVerifiedAdminUid();
@@ -1864,7 +1921,14 @@ export async function updateLegalDocumentRecord(
   };
 
   if (typeof updates.actName === 'string') {
-    payload.actName = updates.actName.trim().slice(0, 200);
+    const trimmed = updates.actName.trim().slice(0, 200);
+    if (trimmed.length < 2) {
+      throw new Error('Document title must be 2–200 characters.');
+    }
+    payload.actName = trimmed;
+  }
+  if (isValidLegalDocumentType(updates.documentType)) {
+    payload.documentType = updates.documentType;
   }
   if (typeof updates.pageCount === 'number') {
     payload.pageCount = Math.max(1, Math.min(2000, Math.round(updates.pageCount)));
@@ -1907,10 +1971,20 @@ export async function updateLegalDocumentRecord(
   }
 
   try {
-    await updateDoc(
-      doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId),
-      payload
-    );
+    const { documentTypeFallbackUsed } =
+      await executeWithDocumentTypeRulesTolerance({
+        payload,
+        writeFn: (effectivePayload) =>
+          updateDoc(
+            doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId),
+            effectivePayload
+          ),
+      });
+    if (documentTypeFallbackUsed) {
+      options?.onDocumentTypeRulesFallback?.(
+        'Document title was saved to Firestore, but documentType could not be persisted because the updated firestore.rules are not yet deployed.'
+      );
+    }
 
     if (Array.isArray(updates.pages) && updates.pages.length > 0) {
       await saveLegalDocumentPagesToFirestore({
@@ -1940,20 +2014,34 @@ export async function deleteLegalDocumentRecord(
     safeDocId,
     'pages'
   );
+  const candidatesColRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'rule_candidates'
+  );
 
   try {
-    const pagesSnap = await getDocs(pagesColRef);
-    const pageRefs = pagesSnap.docs.map((d) => d.ref);
+    // Delete parent first so rule_candidates delete rule allows removing any Verified candidates belonging to the deleted doc
+    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId));
+
+    const [pagesSnap, candidatesSnap] = await Promise.all([
+      getDocs(pagesColRef),
+      getDocs(candidatesColRef).catch(() => null),
+    ]);
+    const allRefs = [
+      ...pagesSnap.docs.map((d) => d.ref),
+      ...(candidatesSnap ? candidatesSnap.docs.map((d) => d.ref) : []),
+    ];
     const BATCH_LIMIT = 300;
-    for (let i = 0; i < pageRefs.length; i += BATCH_LIMIT) {
-      const slice = pageRefs.slice(i, i + BATCH_LIMIT);
+    for (let i = 0; i < allRefs.length; i += BATCH_LIMIT) {
+      const slice = allRefs.slice(i, i + BATCH_LIMIT);
       const batch = writeBatch(db);
       for (const ref of slice) {
         batch.delete(ref);
       }
       await batch.commit();
     }
-    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.legalDocuments, safeDocId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2539,5 +2627,327 @@ export async function seedDemoContentToFirestore(): Promise<{
     return { seededCount: count };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'batch_seed');
+  }
+}
+
+export class RuleCandidatesRulesNotDeployedError extends Error {
+  constructor(path: string) {
+    super(
+      `candidate staging needs the updated Firestore rules (permission denied on ${path}). Deploy firestore.rules before staging or verifying rule candidates; no fallback write was performed.`
+    );
+    this.name = 'RuleCandidatesRulesNotDeployedError';
+  }
+}
+
+function mapRuleCandidateDoc(
+  id: string,
+  data: Record<string, unknown>
+): RuleCandidateRecord {
+  const status: RuleCandidateStatus =
+    data.status === 'Verified' ? 'Verified' : 'Pending Verification';
+  const docType = data.documentType === 'Amendment' ? 'Amendment' : 'Rules';
+  const type =
+    data.type === 'amendment_instruction' ? 'amendment_instruction' : 'rule';
+  const numberConfidence =
+    data.numberConfidence === 'high' || data.numberConfidence === 'medium'
+      ? data.numberConfidence
+      : 'low';
+
+  const sourcePageHashesRaw =
+    data.sourcePageHashes && typeof data.sourcePageHashes === 'object'
+      ? (data.sourcePageHashes as Record<string, unknown>)
+      : {};
+  const sourcePageHashes: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sourcePageHashesRaw)) {
+    if (typeof v === 'string') {
+      sourcePageHashes[k] = v;
+    }
+  }
+
+  return {
+    id,
+    documentId: String(data.documentId ?? ''),
+    type,
+    ruleNumberRaw: String(data.ruleNumberRaw ?? ''),
+    ruleNumberNormalized: String(data.ruleNumberNormalized ?? ''),
+    ordinal:
+      typeof data.ordinal === 'number' && data.ordinal >= 1
+        ? Math.round(data.ordinal)
+        : 1,
+    heading: String(data.heading ?? ''),
+    text: String(data.text ?? ''),
+    ...(data.targetRule ? { targetRule: String(data.targetRule) } : {}),
+    chapterNumber: String(data.chapterNumber ?? ''),
+    chapterTitle: String(data.chapterTitle ?? ''),
+    pageStart: Number(data.pageStart ?? 1),
+    pageEnd: Number(data.pageEnd ?? 1),
+    sourcePageNumbers: Array.isArray(data.sourcePageNumbers)
+      ? data.sourcePageNumbers.map((n) => Number(n)).filter((n) => n >= 1)
+      : [1],
+    warnings: Array.isArray(data.warnings) ? data.warnings.map(String) : [],
+    numberConfidence,
+    status,
+    documentType: docType,
+    documentTitle: String(data.documentTitle ?? ''),
+    contentHash: String(data.contentHash ?? ''),
+    sourcePageHashes,
+    createdBy: String(data.createdBy ?? ''),
+    createdAt: formatDateTime(data.createdAt),
+    updatedAt: formatDateTime(data.updatedAt),
+    ...(data.verifiedBy ? { verifiedBy: String(data.verifiedBy) } : {}),
+    ...(data.verifiedAt ? { verifiedAt: String(data.verifiedAt) } : {}),
+    ...(Array.isArray(data.verificationAttestations)
+      ? { verificationAttestations: data.verificationAttestations.map(String) }
+      : {}),
+    ...(data.revertedAt ? { revertedAt: String(data.revertedAt) } : {}),
+    ...(data.revertReason ? { revertReason: String(data.revertReason) } : {}),
+  };
+}
+
+function sanitizeSourcePageHashesForFirestore(
+  hashes: Record<string, string>
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  const entries = Object.entries(hashes).slice(0, 100);
+  for (const [k, v] of entries) {
+    clean[String(k).slice(0, 16)] = String(v).slice(0, 128);
+  }
+  return clean;
+}
+
+function buildRuleCandidateFirestoreWritePayload(
+  candidate: StagedCandidateDraft,
+  safeDocId: string
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: sanitizeId(candidate.id),
+    documentId: safeDocId,
+    type: candidate.type,
+    ruleNumberRaw: candidate.ruleNumberRaw.slice(0, 64),
+    ruleNumberNormalized: candidate.ruleNumberNormalized.slice(0, 64),
+    ordinal: Math.max(1, Math.min(500, Math.round(candidate.ordinal || 1))),
+    heading: candidate.heading.slice(0, 300),
+    text: candidate.text.slice(0, 400000),
+    ...(candidate.targetRule
+      ? { targetRule: candidate.targetRule.slice(0, 120) }
+      : {}),
+    chapterNumber: candidate.chapterNumber.slice(0, 120),
+    chapterTitle: candidate.chapterTitle.slice(0, 200),
+    pageStart: Math.max(1, Math.min(2000, Math.round(candidate.pageStart))),
+    pageEnd: Math.max(
+      Math.max(1, Math.min(2000, Math.round(candidate.pageStart))),
+      Math.min(2000, Math.round(candidate.pageEnd))
+    ),
+    sourcePageNumbers: candidate.sourcePageNumbers.slice(0, 100),
+    warnings: candidate.warnings.map((w) => String(w).slice(0, 300)).slice(0, 20),
+    numberConfidence: candidate.numberConfidence,
+    status: 'Pending Verification',
+    documentType: candidate.documentType,
+    documentTitle: candidate.documentTitle.slice(0, 200),
+    contentHash: candidate.contentHash.slice(0, 64),
+    sourcePageHashes: sanitizeSourcePageHashesForFirestore(
+      candidate.sourcePageHashes
+    ),
+  };
+
+  if (estimateCandidateRecordBytes(payload) > RULE_CANDIDATE_MAX_RECORD_BYTES) {
+    throw new Error(
+      `Candidate "${candidate.ruleNumberNormalized}" exceeds safe Firestore document size limit.`
+    );
+  }
+  return payload;
+}
+
+export async function fetchRuleCandidatesForDocument(
+  documentId: string
+): Promise<RuleCandidateRecord[]> {
+  await requireVerifiedAdminUid();
+  const safeDocId = sanitizeId(documentId);
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}/rule_candidates`;
+  const colRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'rule_candidates'
+  );
+
+  try {
+    const collected: RuleCandidateRecord[] = [];
+    let cursor: QueryDocumentSnapshot | undefined;
+    for (let pageIdx = 0; pageIdx < 20; pageIdx += 1) {
+      const q = cursor
+        ? query(colRef, orderBy('pageStart', 'asc'), startAfter(cursor), limit(500))
+        : query(colRef, orderBy('pageStart', 'asc'), limit(500));
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        collected.push(mapRuleCandidateDoc(d.id, d.data()));
+      }
+      if (snap.docs.length < 500) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    collected.sort((a, b) => {
+      if (a.pageStart !== b.pageStart) return a.pageStart - b.pageStart;
+      if (a.ordinal !== b.ordinal) return a.ordinal - b.ordinal;
+      return a.ruleNumberNormalized.localeCompare(b.ruleNumberNormalized);
+    });
+    return collected;
+  } catch (error) {
+    if (isFirestorePermissionDeniedError(error)) {
+      throw new RuleCandidatesRulesNotDeployedError(path);
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function commitRuleCandidateStagingPlan(params: {
+  documentId: string;
+  plan: CandidateStagingPlan;
+}): Promise<{ writtenCount: number; batchCount: number }> {
+  const uid = await requireVerifiedAdminUid();
+  const safeDocId = sanitizeId(params.documentId);
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}/rule_candidates`;
+  const colRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'rule_candidates'
+  );
+
+  if (params.plan.batches.length === 0) {
+    return { writtenCount: 0, batchCount: 0 };
+  }
+
+  try {
+    let writtenCount = 0;
+    for (const opSlice of params.plan.batches) {
+      const batch = writeBatch(db);
+      for (const op of opSlice) {
+        const ref = doc(colRef, sanitizeId(op.candidateId));
+        if (op.kind === 'create' && op.candidate) {
+          const payload = buildRuleCandidateFirestoreWritePayload(
+            op.candidate,
+            safeDocId
+          );
+          batch.set(ref, {
+            ...payload,
+            createdBy: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          writtenCount += 1;
+        } else if (op.kind === 'update' && op.candidate) {
+          const payload = buildRuleCandidateFirestoreWritePayload(
+            op.candidate,
+            safeDocId
+          );
+          batch.update(ref, {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          });
+          writtenCount += 1;
+        } else if (op.kind === 'delete') {
+          batch.delete(ref);
+          writtenCount += 1;
+        }
+      }
+      await batch.commit();
+    }
+    return { writtenCount, batchCount: params.plan.batches.length };
+  } catch (error) {
+    if (isFirestorePermissionDeniedError(error)) {
+      throw new RuleCandidatesRulesNotDeployedError(path);
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function verifyRuleCandidateInFirestore(params: {
+  documentId: string;
+  candidateId: string;
+  sourcePageHashes: Record<string, string>;
+  attestations: string[];
+}): Promise<{ verifiedBy: string; verifiedAt: string }> {
+  const uid = await requireVerifiedAdminUid();
+  if (!Array.isArray(params.attestations) || params.attestations.length < 4) {
+    throw new Error('All verification attestations are required.');
+  }
+  const safeDocId = sanitizeId(params.documentId);
+  const safeCandId = sanitizeId(params.candidateId);
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}/rule_candidates/${safeCandId}`;
+  const ref = doc(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'rule_candidates',
+    safeCandId
+  );
+  const verifiedAt = new Date().toISOString().slice(0, 60);
+
+  try {
+    await updateDoc(ref, {
+      status: 'Verified',
+      sourcePageHashes: sanitizeSourcePageHashesForFirestore(
+        params.sourcePageHashes
+      ),
+      verifiedBy: uid,
+      verifiedAt,
+      verificationAttestations: params.attestations
+        .map((a) => String(a).slice(0, 200))
+        .slice(0, 10),
+      revertedAt: deleteField(),
+      revertReason: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+    return { verifiedBy: uid, verifiedAt };
+  } catch (error) {
+    if (isFirestorePermissionDeniedError(error)) {
+      throw new RuleCandidatesRulesNotDeployedError(path);
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function revertVerifiedRuleCandidatesInFirestore(params: {
+  documentId: string;
+  reverts: CandidateSourceRevertInfo[];
+}): Promise<number> {
+  if (params.reverts.length === 0) return 0;
+  await requireVerifiedAdminUid();
+  const safeDocId = sanitizeId(params.documentId);
+  const path = `${FIRESTORE_COLLECTIONS.legalDocuments}/${safeDocId}/rule_candidates`;
+  const colRef = collection(
+    db,
+    FIRESTORE_COLLECTIONS.legalDocuments,
+    safeDocId,
+    'rule_candidates'
+  );
+  const nowIso = new Date().toISOString().slice(0, 60);
+  const batches = chunkOperationsForFirestoreBatches(
+    params.reverts,
+    RULE_CANDIDATE_FIRESTORE_BATCH_SIZE
+  );
+
+  try {
+    for (const slice of batches) {
+      const batch = writeBatch(db);
+      for (const rev of slice) {
+        batch.update(doc(colRef, sanitizeId(rev.candidate.id)), {
+          status: 'Pending Verification',
+          sourcePageHashes: sanitizeSourcePageHashesForFirestore(
+            rev.currentHashes
+          ),
+          revertedAt: nowIso,
+          revertReason: rev.revertReason.slice(0, 500),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return params.reverts.length;
+  } catch (error) {
+    if (isFirestorePermissionDeniedError(error)) {
+      throw new RuleCandidatesRulesNotDeployedError(path);
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

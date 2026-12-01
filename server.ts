@@ -16,6 +16,7 @@ import {
 } from './src/data/demoData.ts';
 import {
   analyzePageEncodingQuality,
+  isValidLegalDocumentType,
   MAX_LEGAL_PDF_BYTES,
   parseExtractedLegalPages,
   sanitizeStorageFileName,
@@ -41,6 +42,10 @@ import {
   parseComplaintGeminiOutput,
   validateComplaintServerPayload,
 } from './src/utils/complaintGenerator.ts';
+import {
+  verifyAndSanitizeAssistantResponse,
+  type RawAssistantStage2,
+} from './src/utils/citationVerification.ts';
 import type { ExtractedPdfPage } from './src/types/legal.ts';
 import {
   classifyGeminiError,
@@ -386,6 +391,11 @@ export const app = express();
         typeof req.body?.actName === 'string'
           ? req.body.actName.trim().slice(0, 200)
           : undefined;
+      const requestedDocumentType = isValidLegalDocumentType(
+        req.body?.documentType
+      )
+        ? req.body.documentType
+        : undefined;
 
       const cMapDir = path.resolve(projectRoot, 'node_modules/pdfjs-dist/cmaps');
       const standardFontsDir = path.resolve(
@@ -493,7 +503,10 @@ export const app = express();
           });
         }
 
-        const parsed = parseExtractedLegalPages(pages, requestedActName);
+        const parsed = parseExtractedLegalPages(pages, {
+          fallbackTitle: requestedActName,
+          documentType: requestedDocumentType,
+        });
         const hasText = pages.some((p) => p.text.trim().length > 0);
         const ocrFallbackRequiredPages = pages
           .filter((p) => p.needsOcrFallback)
@@ -515,6 +528,7 @@ export const app = express();
           fileSha256,
           pageCount,
           actName: parsed.actName,
+          ...(requestedDocumentType ? { documentType: requestedDocumentType } : {}),
           sourceLanguage: parsed.sourceLanguage,
           fullText: parsed.fullText,
           textTruncatedForFirestore: parsed.fullText.length > 400000,
@@ -639,6 +653,8 @@ export const app = express();
       const {
         contextText,
         fromFirestore,
+        totalPublishedCorpusCount,
+        retrievedSources,
         isUrgentSafetyQuery,
         detectedInputScript,
         retrievalErrors,
@@ -678,13 +694,15 @@ CRITICAL PRINCIPLES:
 2. Strict Grounding & Anti-Hallucination:
 ${
   fromFirestore
-    ? '   - Base ALL legal citations strictly on the RETRIEVED VERIFIED STATUTORY EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER fabricate section numbers, penalties, deadlines, or statutory text that are not in the retrieved excerpts.\n   - Strictly separate direct statutory text ("quotedText") from your plain-language explanation ("relevanceNote" and "plainExplanation").'
-    : '   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER fabricate section numbers, penalties, or cite demonstration excerpts.\n   - In uncertaintyAndGaps, state clearly that official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Explain legal principles and worker rights in everyday language without citing unverified or demo sections.'
+    ? '   - Base ALL legal citations strictly on the RETRIEVED LEGAL EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER invent section numbers, subsections, penalties, deadlines, or statutory text that are not explicitly present in the retrieved excerpts.\n   - For each statutoryBasis item, copy the exact actName, documentId (from [DOC_ID]), sectionId (from [SECTION_ID]), sourcePage (from [PAGE]), sectionNumber, chapterLabel, and only a subsection marker (if explicitly present in the excerpt).\n   - Keep "quotedText" strictly verbatim from the retrieved statutory text (do NOT paraphrase inside quotedText) and keep your plain-language explanation strictly separate in "relevanceNote" and "plainExplanation".\n   - If the retrieved excerpts only partially address the question or do not verify a specific claim, explicitly state what cannot be verified in "uncertaintyAndGaps".'
+    : totalPublishedCorpusCount === 0
+    ? '   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, recall from memory, or mention any statutory section numbers (e.g., do NOT write "Section 123" or "ধারা ১২৩") anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify the applicable statutory provision because official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Provide general practical workplace guidance without claiming verified statutory citations.'
+    : '   - Published statutory documents exist in the database, but NONE of them match or verify an applicable provision for this specific question.\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, guess, or recall section numbers from memory anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision from the available Verified and Published legal documents.\n   - Provide safe, general practical guidance without citing unverified section numbers.'
 }
    - Explicitly note missing facts or uncertainty in "uncertaintyAndGaps".
 3. 3-Stage Response Structure:
    - Stage 1 (Understand): Summarize the main workplace issue in plain language ("issueSummary"). Include 0 to 3 short, essential "clarifyingQuestions" ONLY if missing facts materially change the legal position (e.g., permanent vs temporary status, length of service, written notice). Leave empty [] if enough detail is already provided.
-   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact sectionNumber, chapterLabel, sourceType ('verified_statute'), verbatim or faithful excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
+   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact metadata, verbatim excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
    - Stage 3 (Act): Provide STRICTLY 2 or 3 prioritized "initialActions" right now (what to do first, what proof to save, or who to contact — do NOT overwhelm with 6+ steps). Also include concise "evidenceToPreserve", "contactsAndAuthorities" (such as Employer HR, DIFE helpline 16357, National Legal Aid 16430), an optional polite "communicationDraft" the worker can send to their employer if helpful, and 2–3 clickable "furtherGuidanceTopics" the user can ask next.
 4. Immediate Physical Safety Rule:
    - ${
@@ -741,6 +759,11 @@ ${contextText}`;
                       properties: {
                         sectionNumber: { type: Type.STRING },
                         chapterLabel: { type: Type.STRING },
+                        actName: { type: Type.STRING },
+                        documentId: { type: Type.STRING },
+                        sectionId: { type: Type.STRING },
+                        sourcePage: { type: Type.INTEGER },
+                        subsection: { type: Type.STRING },
                         sourceType: {
                           type: Type.STRING,
                           enum: ['verified_statute', 'demonstration_excerpt'],
@@ -848,17 +871,7 @@ ${contextText}`;
           issueSummary?: string;
           clarifyingQuestions?: string[];
         };
-        stage2Analyze?: {
-          plainExplanation?: string;
-          statutoryBasis?: Array<{
-            sectionNumber: string;
-            chapterLabel: string;
-            sourceType: 'verified_statute' | 'demonstration_excerpt';
-            quotedText: string;
-            relevanceNote: string;
-          }>;
-          uncertaintyAndGaps?: string;
-        };
+        stage2Analyze?: RawAssistantStage2;
         stage3Act?: {
           initialActions?: Array<{
             title: string;
@@ -872,44 +885,14 @@ ${contextText}`;
         };
       };
 
-      const stage1Understand = {
-        issueSummary:
-          parsed.stage1Understand?.issueSummary?.trim() ||
-          'Workplace rights inquiry under the Bangladesh Labour Act, 2006.',
-        clarifyingQuestions: (
-          parsed.stage1Understand?.clarifyingQuestions ?? []
-        ).slice(0, 3),
-      };
+      const rawIssueSummary =
+        parsed.stage1Understand?.issueSummary?.trim() ||
+        'Workplace rights inquiry under the Bangladesh Labour Act, 2006.';
+      const clarifyingQuestions = (
+        parsed.stage1Understand?.clarifyingQuestions ?? []
+      ).slice(0, 3);
 
-      const retrievalErrorNote =
-        retrievalErrors.length > 0 && !fromFirestore
-          ? ` Verified Firestore retrieval notice: ${retrievalErrors[0]}.`
-          : '';
-
-      const stage2Analyze = {
-        plainExplanation:
-          parsed.stage2Analyze?.plainExplanation?.trim() ||
-          'Review the legal information below carefully.',
-        statutoryBasis: fromFirestore
-          ? (parsed.stage2Analyze?.statutoryBasis ?? [])
-              .filter((b) => b.sourceType === 'verified_statute')
-              .map((b) => ({
-                sectionNumber: b.sectionNumber || 'Section',
-                chapterLabel: b.chapterLabel || '',
-                sourceType: 'verified_statute' as const,
-                quotedText: b.quotedText || '',
-                relevanceNote: b.relevanceNote || '',
-              }))
-          : [],
-        uncertaintyAndGaps:
-          (parsed.stage2Analyze?.uncertaintyAndGaps?.trim() ||
-            (fromFirestore
-              ? 'Verify facts and documents against your employment contract and official records.'
-              : 'Official statutory text from the Bangladesh Gazette is currently pending verification in the database.')) +
-          retrievalErrorNote,
-      };
-
-      const stage3Act = {
+      const rawStage3 = {
         initialActions: (parsed.stage3Act?.initialActions ?? []).slice(0, 3),
         evidenceToPreserve: (
           parsed.stage3Act?.evidenceToPreserve ?? []
@@ -922,6 +905,48 @@ ${contextText}`;
           parsed.stage3Act?.furtherGuidanceTopics ?? []
         ).slice(0, 4),
       };
+
+      const verified = verifyAndSanitizeAssistantResponse({
+        issueSummary: rawIssueSummary,
+        stage2: parsed.stage2Analyze ?? {},
+        stage3: rawStage3,
+        retrievedSources,
+        totalPublishedCorpusCount,
+        retrievalErrors,
+        uiLanguage: safeLanguage,
+        detectedInputScript,
+      });
+
+      if (
+        verified.auditReport.droppedHallucinatedCitations.length > 0 ||
+        verified.auditReport.strippedFreeTextCitations.length > 0 ||
+        verified.auditReport.replacedFabricatedQuotes.length > 0 ||
+        verified.auditReport.invalidSubsectionFlags.length > 0
+      ) {
+        console.info(
+          JSON.stringify({
+            event: 'assistant_citation_audit_sanitized',
+            requestId,
+            retrievedSourceCount: retrievedSources.length,
+            verifiedBasisCount: verified.stage2Analyze.statutoryBasis.length,
+            droppedCount:
+              verified.auditReport.droppedHallucinatedCitations.length,
+            strippedFreeTextCount:
+              verified.auditReport.strippedFreeTextCitations.length,
+            replacedQuotesCount:
+              verified.auditReport.replacedFabricatedQuotes.length,
+            invalidSubsectionCount:
+              verified.auditReport.invalidSubsectionFlags.length,
+          })
+        );
+      }
+
+      const stage1Understand = {
+        issueSummary: verified.stage1IssueSummary,
+        clarifyingQuestions,
+      };
+      const stage2Analyze = verified.stage2Analyze;
+      const stage3Act = verified.stage3Act;
 
       const isUrgentSafety =
         Boolean(parsed.isUrgentSafety) || isUrgentSafetyQuery;
@@ -1030,6 +1055,10 @@ ${contextText}`;
 
         candidates.push({
           id: docId,
+          sectionId: docId,
+          sourceDocumentId: f.sourceDocumentId?.stringValue?.trim() || undefined,
+          actName:
+            f.actName?.stringValue?.trim() || 'Bangladesh Labour Act, 2006',
           sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
           chapterLabel: `${f.chapterNumber?.stringValue ?? ''} ${
             f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ''
@@ -1066,6 +1095,9 @@ ${contextText}`;
       const contextText = ranked
         .map((item) =>
           [
+            `[SECTION_ID: ${item.sectionId || item.id}] [ACT: ${
+              item.actName || 'Bangladesh Labour Act, 2006'
+            }]${item.sourcePage ? ` [PAGE: ${item.sourcePage}]` : ''}`,
             `${item.chapterLabel} · ${item.sectionNumber}`,
             item.title ? `Title: ${item.title}` : '',
             item.textEn ? `English Text: ${item.textEn}` : '',

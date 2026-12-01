@@ -230,9 +230,30 @@ function ThreeStageAssistantCard({
                 className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono font-semibold text-navy-900">
-                    {basis.sectionNumber} · {basis.chapterLabel}
-                  </span>
+                  <div>
+                    <span className="font-mono font-semibold text-navy-900">
+                      {basis.sectionNumber}
+                      {basis.subsection ? ` ${basis.subsection}` : ''} ·{' '}
+                      {basis.chapterLabel}
+                    </span>
+                    {(basis.actName ||
+                      typeof basis.sourcePage === 'number' ||
+                      basis.sectionId ||
+                      basis.documentId) && (
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {[
+                          basis.actName,
+                          typeof basis.sourcePage === 'number'
+                            ? `Page ${basis.sourcePage}`
+                            : '',
+                          basis.sectionId ? `Section ID: ${basis.sectionId}` : '',
+                          basis.documentId ? `Doc ID: ${basis.documentId}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
+                  </div>
                   <span
                     className={`rounded px-2 py-0.5 text-[11px] font-medium ${
                       basis.sourceType === 'verified_statute'

@@ -15,9 +15,11 @@ import type {
   FaqItem,
   LegalChunkItem,
   LegalDocumentRecord,
+  LegalDocumentType,
   LegalVerificationStatus,
   PageExtractionSummary,
   PageReviewAuditEntry,
+  RuleCandidateRecord,
   SystemActivityItem,
   UserProfile,
   UserRole,
@@ -28,6 +30,10 @@ import {
   type FaqMutationInput,
 } from '../utils/faqValidation';
 import type { LegalSectionSaveInput } from '../utils/legalDocumentParser';
+import type {
+  CandidateSourceRevertInfo,
+  CandidateStagingPlan,
+} from '../utils/ruleCandidateStaging';
 import { LegalDisclaimer } from './LegalDisclaimer';
 import { LegalDocumentManager } from './LegalDocumentManager';
 
@@ -42,25 +48,32 @@ interface AdminDashboardPageProps {
   legalChunks: LegalChunkItem[];
   legalDocuments: LegalDocumentRecord[];
   adminSections: ActSection[];
-  onCreateDocumentRecord: (params: {
-    documentId: string;
-    actName: string;
-    fileName: string;
-    fileSizeBytes: number;
-    fileSha256?: string;
-    pageCount: number;
-    extractedText: string;
-    sourceLanguage: 'en' | 'bn' | 'bilingual';
-    detectedSectionCount: number;
-    pageExtractions?: PageExtractionSummary[];
-    pages?: ExtractedPdfPage[];
-    auditTrail?: PageReviewAuditEntry[];
-    verificationStatus: LegalVerificationStatus;
-  }) => Promise<string>;
+  onCreateDocumentRecord: (
+    params: {
+      documentId: string;
+      actName: string;
+      documentType?: LegalDocumentType;
+      fileName: string;
+      fileSizeBytes: number;
+      fileSha256?: string;
+      pageCount: number;
+      extractedText: string;
+      sourceLanguage: 'en' | 'bn' | 'bilingual';
+      detectedSectionCount: number;
+      pageExtractions?: PageExtractionSummary[];
+      pages?: ExtractedPdfPage[];
+      auditTrail?: PageReviewAuditEntry[];
+      verificationStatus: LegalVerificationStatus;
+    },
+    options?: {
+      onDocumentTypeRulesFallback?: (warning: string) => void;
+    }
+  ) => Promise<string>;
   onUpdateDocumentRecord: (
     documentId: string,
     updates: {
       actName?: string;
+      documentType?: LegalDocumentType;
       pageCount?: number;
       extractedText?: string;
       sourceLanguage?: 'en' | 'bn' | 'bilingual';
@@ -69,6 +82,9 @@ interface AdminDashboardPageProps {
       pages?: ExtractedPdfPage[];
       auditTrail?: PageReviewAuditEntry[];
       verificationStatus?: LegalVerificationStatus;
+    },
+    options?: {
+      onDocumentTypeRulesFallback?: (warning: string) => void;
     }
   ) => Promise<void>;
   onDeleteDocumentRecord: (documentId: string) => Promise<void>;
@@ -102,6 +118,25 @@ interface AdminDashboardPageProps {
     titleEn: string,
     bodyEn: string
   ) => Promise<void> | void;
+  adminUid?: string;
+  onFetchRuleCandidates?: (
+    documentId: string
+  ) => Promise<RuleCandidateRecord[]>;
+  onCommitRuleCandidateStaging?: (
+    documentId: string,
+    plan: CandidateStagingPlan
+  ) => Promise<RuleCandidateRecord[]>;
+  onVerifyRuleCandidate?: (params: {
+    documentId: string;
+    candidateId: string;
+    sourcePageHashes: Record<string, string>;
+    attestations: string[];
+  }) => Promise<{ verifiedBy: string; verifiedAt: string }>;
+  onRevertRuleCandidates?: (
+    documentId: string,
+    reverts: CandidateSourceRevertInfo[]
+  ) => Promise<void>;
+  onRecordDocumentActivity?: (action: string, target: string) => void;
   users: UserProfile[];
   onUpdateUserRole: (uid: string, role: UserRole) => Promise<void> | void;
   onSeedFirestore: () => Promise<{ seededCount: number }>;
@@ -131,6 +166,12 @@ export function AdminDashboardPage({
   onSetSectionVerificationStatus,
   onDeleteLabourSection,
   onAddSection,
+  adminUid,
+  onFetchRuleCandidates,
+  onCommitRuleCandidateStaging,
+  onVerifyRuleCandidate,
+  onRevertRuleCandidates,
+  onRecordDocumentActivity,
   users,
   onUpdateUserRole,
   onSeedFirestore,
@@ -683,6 +724,12 @@ export function AdminDashboardPage({
           onSetSectionVerificationStatus={onSetSectionVerificationStatus}
           onDeleteLabourSection={onDeleteLabourSection}
           onAddDemoSection={onAddSection}
+          adminUid={adminUid}
+          onFetchRuleCandidates={onFetchRuleCandidates}
+          onCommitRuleCandidateStaging={onCommitRuleCandidateStaging}
+          onVerifyRuleCandidate={onVerifyRuleCandidate}
+          onRevertRuleCandidates={onRevertRuleCandidates}
+          onRecordDocumentActivity={onRecordDocumentActivity}
         />
       )}
 

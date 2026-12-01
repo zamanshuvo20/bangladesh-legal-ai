@@ -344,6 +344,9 @@ function validatePdfUploadMeta(params) {
   }
   return { valid: true };
 }
+function isValidLegalDocumentType(value) {
+  return value === "Act" || value === "Rules" || value === "Amendment";
+}
 function detectTextLanguage(text) {
   const hasBangla = /[\u0980-\u09FF]/.test(text);
   const hasEnglish = /[A-Za-z]{2,}/.test(text);
@@ -511,25 +514,101 @@ function analyzePageEncodingQuality(page) {
     reason: hasCorruptedBangla ? reasons.join("; ") : void 0
   };
 }
-function detectActNameFromPages(pages, fallbackActName) {
-  const sample = pages.slice(0, 2).map((p) => p.text.normalize("NFC")).join("\n");
-  const bnMatch = sample.match(/বাংলাদেশ\s+শ্রম\s+আইন[,।\s]*[০-৯0-9]{4}/);
-  if (bnMatch) {
-    return bnMatch[0].trim();
+var PREAMBLE_CITATION_WINDOW_REGEX = /ক্ষমতাবলে|প্রদত্ত\s+ক্ষমতা|এর\s+ধারা|এর\s+উপ-?ধারা|অধীন|সংশোধনকল্পে|সংশোধনের\s+উদ্দেশ্যে|অধিকতর\s+সংশোধন|in\s+exercise\s+of|under\s+section|pursuant\s+to|to\s+amend|\bamending\b|hereinafter\s+referred/i;
+function isActMatchInPreambleCitationContext(sample, matchIndex, matchLength) {
+  const start = Math.max(0, matchIndex - 80);
+  const end = Math.min(sample.length, matchIndex + matchLength + 140);
+  const windowText = sample.slice(start, end);
+  if (PREAMBLE_CITATION_WINDOW_REGEX.test(windowText)) {
+    return true;
   }
-  const enMatch = sample.match(
-    /(?:The\s+)?Bangladesh\s+Labour\s+Act,?\s*2006/i
+  const lineStart = sample.lastIndexOf("\n", matchIndex);
+  const lineEnd = sample.indexOf("\n", matchIndex);
+  const currentLine = sample.slice(
+    lineStart === -1 ? 0 : lineStart + 1,
+    lineEnd === -1 ? sample.length : lineEnd
   );
-  if (enMatch) {
-    return enMatch[0].replace(/\s+/g, " ").trim();
+  if (/^\s*যেহেতু/.test(currentLine)) {
+    return true;
   }
-  const genericActMatch = sample.match(
-    /^[A-Z][A-Za-z0-9,\s]{4,100}Act,?\s*\d{4}/m
+  return false;
+}
+function cleanDetectedTitle(raw) {
+  return raw.replace(/\s+/g, " ").replace(/[।.]+$/g, "").trim();
+}
+function detectActNameFromPages(pages, fallbackOrOptions) {
+  const fallbackTitle = typeof fallbackOrOptions === "string" ? fallbackOrOptions : fallbackOrOptions?.fallbackTitle;
+  const documentType = typeof fallbackOrOptions === "object" && fallbackOrOptions !== null ? fallbackOrOptions.documentType : void 0;
+  const sample = (Array.isArray(pages) ? pages : []).slice(0, 2).map((p) => (typeof p?.text === "string" ? p.text : "").normalize("NFC")).join("\n");
+  if (documentType !== "Act") {
+    const bnRulesMatch = sample.match(
+      /বাংলাদেশ\s+শ্রম\s+বিধিমালা[,।\s]*[০-৯0-9]{4}/
+    );
+    if (bnRulesMatch) {
+      return cleanDetectedTitle(bnRulesMatch[0]);
+    }
+    const bnGenericRulesMatch = sample.match(
+      /^(?!.*(?:এই\s+বিধিমালা|প্রণীত\s+বিধিমালা))([\u0980-\u09FF০-৯\s,()—–-]{4,140}বিধিমালা[,।\s]*[০-৯0-9]{4})/m
+    );
+    if (bnGenericRulesMatch) {
+      return cleanDetectedTitle(bnGenericRulesMatch[1]);
+    }
+    const enRulesMatch = sample.match(
+      /(?:The\s+)?Bangladesh\s+Labour\s+Rules,?\s*\d{4}/i
+    );
+    if (enRulesMatch) {
+      return cleanDetectedTitle(enRulesMatch[0]);
+    }
+    const enGenericRulesMatch = sample.match(
+      /^([A-Z][A-Za-z0-9,()\s-]{3,100}Rules,?\s*\d{4})/m
+    );
+    if (enGenericRulesMatch) {
+      return cleanDetectedTitle(enGenericRulesMatch[1]);
+    }
+    const bnAmendmentMatch = sample.match(
+      /(?:বাংলাদেশ\s+শ্রম[^\n]{0,60}|^[^\n]{4,120})\([^)]*সংশোধন[^)]*\)\s*(?:আইন|অধ্যাদেশ|বিধিমালা)[,।\s]*[০-৯0-9]{4}/m
+    );
+    if (bnAmendmentMatch) {
+      return cleanDetectedTitle(bnAmendmentMatch[0]);
+    }
+    const enAmendmentMatch = sample.match(
+      /(?:The\s+)?[A-Z][A-Za-z0-9,\s-]{2,100}\([^)]*Amendment[^)]*\)\s*(?:Act|Rules|Ordinance),?\s*\d{4}/i
+    );
+    if (enAmendmentMatch) {
+      return cleanDetectedTitle(enAmendmentMatch[0]);
+    }
+  }
+  if (documentType === "Rules" || documentType === "Amendment") {
+    return fallbackTitle?.trim() || "";
+  }
+  const bnActMatches = sample.matchAll(
+    /বাংলাদেশ\s+শ্রম\s+আইন[,।\s]*[০-৯0-9]{4}/g
   );
-  if (genericActMatch) {
-    return genericActMatch[0].trim();
+  for (const m of bnActMatches) {
+    const idx = m.index ?? 0;
+    if (!isActMatchInPreambleCitationContext(sample, idx, m[0].length)) {
+      return cleanDetectedTitle(m[0]);
+    }
   }
-  return fallbackActName?.trim() || "Bangladesh Labour Act, 2006";
+  const enActMatches = sample.matchAll(
+    /(?:The\s+)?Bangladesh\s+Labour\s+Act,?\s*2006/gi
+  );
+  for (const m of enActMatches) {
+    const idx = m.index ?? 0;
+    if (!isActMatchInPreambleCitationContext(sample, idx, m[0].length)) {
+      return cleanDetectedTitle(m[0]);
+    }
+  }
+  const genericActMatches = sample.matchAll(
+    /^[A-Z][A-Za-z0-9,\s]{4,100}Act,?\s*\d{4}/gm
+  );
+  for (const m of genericActMatches) {
+    const idx = m.index ?? 0;
+    if (!isActMatchInPreambleCitationContext(sample, idx, m[0].length)) {
+      return cleanDetectedTitle(m[0]);
+    }
+  }
+  return fallbackTitle?.trim() || "";
 }
 function splitLineLanguages(lines) {
   const bnLines = [];
@@ -620,7 +699,7 @@ ${p.text.trim()}`).join("\n\n").trim();
   const sourceLanguage = detectTextLanguage(fullText);
   const encodingReport = analyzeBanglaEncodingQuality(normalizedPages);
   let currentChapterNumber = "Chapter I";
-  let currentChapterTitle = actName;
+  let currentChapterTitle = actName || "Document";
   let expectingChapterTitle = false;
   const workingSections = [];
   let activeSection = null;
@@ -773,34 +852,274 @@ ${p.text.trim()}`).join("\n\n").trim();
 }
 
 // src/utils/legalRag.ts
+var BANGLA_TO_ASCII_DIGITS = {
+  "\u09E6": "0",
+  "\u09E7": "1",
+  "\u09E8": "2",
+  "\u09E9": "3",
+  "\u09EA": "4",
+  "\u09EB": "5",
+  "\u09EC": "6",
+  "\u09ED": "7",
+  "\u09EE": "8",
+  "\u09EF": "9"
+};
+function normalizeDigitsToAscii(input) {
+  return (input || "").replace(/[০-৯]/g, (d) => BANGLA_TO_ASCII_DIGITS[d] ?? d);
+}
+function normalizeSectionKey(raw) {
+  const ascii = normalizeDigitsToAscii((raw || "").normalize("NFC")).trim();
+  if (!ascii) return "";
+  const match = ascii.match(
+    /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  );
+  if (match) {
+    return match[1].toLowerCase();
+  }
+  const bareMatch = ascii.match(/^([0-9]{1,3}[a-zA-Zক-হ]?)$/);
+  return bareMatch ? bareMatch[1].toLowerCase() : "";
+}
+function extractExplicitSectionKeysFromQuery(query) {
+  const ascii = normalizeDigitsToAscii((query || "").normalize("NFC"));
+  const keys = /* @__PURE__ */ new Set();
+  const regex = /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of ascii.matchAll(regex)) {
+    if (m[1]) {
+      keys.add(m[1].toLowerCase());
+    }
+  }
+  return Array.from(keys);
+}
 var BANGLISH_SYNONYMS = [
   {
-    patterns: ["beton", "betan", "mojuri", "mojury", "taka", "salary", "wage", "wages", "pay", "bokea", "bokeya", "due", "unpaid"],
-    expansions: ["wages", "wage", "payment", "seventh", "working day", "123", "\u09AE\u099C\u09C1\u09B0\u09BF", "\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7", "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE"]
+    patterns: [
+      "beton",
+      "betan",
+      "mojuri",
+      "mojury",
+      "salary",
+      "wage",
+      "wages",
+      "pay",
+      "unpaid",
+      "bokea",
+      "bokeya",
+      "\u09AC\u09C7\u09A4\u09A8",
+      "\u09AE\u099C\u09C1\u09B0\u09BF",
+      "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE",
+      "\u09AC\u0995\u09C7\u09DF\u09BE"
+    ],
+    expansions: [
+      "wages",
+      "wage",
+      "salary",
+      "payment",
+      "seventh",
+      "working day",
+      "deduction",
+      "\u09AE\u099C\u09C1\u09B0\u09BF",
+      "\u09AC\u09C7\u09A4\u09A8",
+      "\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7",
+      "\u09B8\u09AA\u09CD\u09A4\u09AE \u0995\u09B0\u09CD\u09AE\u09A6\u09BF\u09AC\u09B8",
+      "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE"
+    ]
   },
   {
-    patterns: ["overtime", "ot", "extra", "ghonta", "hour", "hours", "beshi", "kaj"],
-    expansions: ["overtime", "twice", "daily hours", "eight hours", "100", "108", "\u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE", "\u0995\u09B0\u09CD\u09AE\u0998\u09A3\u09CD\u099F\u09BE", "\u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4"]
+    patterns: [
+      "overtime",
+      "ot",
+      "ghonta",
+      "hours",
+      "overwork",
+      "\u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE",
+      "\u0995\u09B0\u09CD\u09AE\u0998\u09A3\u09CD\u099F\u09BE",
+      "\u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4"
+    ],
+    expansions: [
+      "overtime",
+      "twice",
+      "daily hours",
+      "eight hours",
+      "working hours",
+      "allowance",
+      "\u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE",
+      "\u09A6\u09CD\u09AC\u09BF\u0997\u09C1\u09A3",
+      "\u0995\u09B0\u09CD\u09AE\u0998\u09A3\u09CD\u099F\u09BE",
+      "\u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4"
+    ]
   },
   {
-    patterns: ["chhuti", "chuti", "leave", "holiday", "sick", "osustho", "casual", "noimittik", "earned"],
-    expansions: ["leave", "casual", "sick", "medical", "earned", "holiday", "115", "116", "117", "\u099B\u09C1\u099F\u09BF", "\u09A8\u09C8\u09AE\u09BF\u09A4\u09CD\u09A4\u09BF\u0995", "\u0985\u09B8\u09C1\u09B8\u09CD\u09A5\u09A4\u09BE"]
+    patterns: [
+      "chhuti",
+      "chuti",
+      "leave",
+      "holiday",
+      "sick",
+      "osustho",
+      "casual",
+      "noimittik",
+      "earned",
+      "\u099B\u09C1\u099F\u09BF",
+      "\u09A8\u09C8\u09AE\u09BF\u09A4\u09CD\u09A4\u09BF\u0995",
+      "\u0985\u09B8\u09C1\u09B8\u09CD\u09A5\u09A4\u09BE",
+      "\u0985\u09B0\u09CD\u099C\u09BF\u09A4"
+    ],
+    expansions: [
+      "leave",
+      "casual",
+      "sick",
+      "medical",
+      "earned",
+      "annual",
+      "holiday",
+      "festival",
+      "\u099B\u09C1\u099F\u09BF",
+      "\u09A8\u09C8\u09AE\u09BF\u09A4\u09CD\u09A4\u09BF\u0995",
+      "\u0985\u09B8\u09C1\u09B8\u09CD\u09A5\u09A4\u09BE",
+      "\u0985\u09B0\u09CD\u099C\u09BF\u09A4"
+    ]
   },
   {
-    patterns: ["chakri", "job", "termination", "terminate", "fired", "fire", "chatai", "satai", "bad", "notice", "dismiss", "retrench", "gratuity"],
-    expansions: ["termination", "retrenchment", "notice", "compensation", "dismissal", "20", "22", "26", "\u099A\u09BE\u0995\u09B0\u09BF \u0985\u09AC\u09B8\u09BE\u09A8", "\u099B\u09BE\u0981\u099F\u09BE\u0987", "\u09A8\u09CB\u099F\u09BF\u09B6", "\u0995\u09CD\u09B7\u09A4\u09BF\u09AA\u09C2\u09B0\u09A3"]
+    patterns: [
+      "chakri",
+      "termination",
+      "terminate",
+      "fired",
+      "chatai",
+      "satai",
+      "dismiss",
+      "dismissal",
+      "retrench",
+      "retrenchment",
+      "notice",
+      "gratuity",
+      "\u099A\u09BE\u0995\u09B0\u09BF\u099A\u09CD\u09AF\u09C1\u09A4\u09BF",
+      "\u099B\u09BE\u0981\u099F\u09BE\u0987",
+      "\u09AC\u09B0\u0996\u09BE\u09B8\u09CD\u09A4",
+      "\u0985\u09AC\u09B8\u09BE\u09A8",
+      "\u0997\u09CD\u09B0\u09CD\u09AF\u09BE\u099A\u09C1\u0987\u099F\u09BF"
+    ],
+    expansions: [
+      "termination",
+      "retrenchment",
+      "notice",
+      "compensation",
+      "dismissal",
+      "discharge",
+      "service benefit",
+      "\u099A\u09BE\u0995\u09B0\u09BF \u0985\u09AC\u09B8\u09BE\u09A8",
+      "\u099B\u09BE\u0981\u099F\u09BE\u0987",
+      "\u09A8\u09CB\u099F\u09BF\u09B6",
+      "\u0995\u09CD\u09B7\u09A4\u09BF\u09AA\u09C2\u09B0\u09A3",
+      "\u09AC\u09B0\u0996\u09BE\u09B8\u09CD\u09A4"
+    ]
   },
   {
-    patterns: ["proshuti", "maternity", "pregnant", "pregnancy", "delivery", "baby", "ma"],
-    expansions: ["maternity", "female", "delivery", "eight weeks", "six months", "45", "46", "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09BF", "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8", "\u09A8\u09BE\u09B0\u09C0"]
+    patterns: [
+      "proshuti",
+      "maternity",
+      "pregnant",
+      "pregnancy",
+      "delivery",
+      "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09BF",
+      "\u09AE\u09BE\u09A4\u09C3\u09A4\u09CD\u09AC",
+      "\u0997\u09B0\u09CD\u09AD\u09AC\u09A4\u09C0",
+      "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8"
+    ],
+    expansions: [
+      "maternity",
+      "female",
+      "delivery",
+      "eight weeks",
+      "sixteen weeks",
+      "benefit",
+      "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09BF",
+      "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8",
+      "\u09A8\u09BE\u09B0\u09C0",
+      "\u0995\u09B2\u09CD\u09AF\u09BE\u09A3"
+    ]
   },
   {
-    patterns: ["niyog", "niyogpotro", "appointment", "id", "card", "porichoy", "contract", "letter"],
-    expansions: ["appointment", "identity card", "photograph", "letter", "5", "\u09A8\u09BF\u09AF\u09BC\u09CB\u0997\u09AA\u09A4\u09CD\u09B0", "\u09AA\u09B0\u09BF\u099A\u09AF\u09BC\u09AA\u09A4\u09CD\u09B0"]
+    patterns: [
+      "niyog",
+      "niyogpotro",
+      "appointment",
+      "identity card",
+      "id card",
+      "porichoy",
+      "contract",
+      "\u09A8\u09BF\u09AF\u09BC\u09CB\u0997\u09AA\u09A4\u09CD\u09B0",
+      "\u09AA\u09B0\u09BF\u099A\u09AF\u09BC\u09AA\u09A4\u09CD\u09B0"
+    ],
+    expansions: [
+      "appointment",
+      "identity card",
+      "photograph",
+      "letter",
+      "service book",
+      "\u09A8\u09BF\u09AF\u09BC\u09CB\u0997\u09AA\u09A4\u09CD\u09B0",
+      "\u09AA\u09B0\u09BF\u099A\u09AF\u09BC\u09AA\u09A4\u09CD\u09B0",
+      "\u099A\u09BE\u0995\u09B0\u09BF \u09AC\u0987"
+    ]
   },
   {
-    patterns: ["safety", "nirapotta", "accident", "duroghotona", "agun", "fire", "hazard", "unsafe", "injury", "ahoto", "machine", "chemical", "exit", "lock"],
-    expansions: ["safety", "health", "ventilation", "first-aid", "fire", "fencing", "hazard", "51", "88", "\u09A8\u09BF\u09B0\u09BE\u09AA\u09A4\u09CD\u09A4\u09BE", "\u09B8\u09CD\u09AC\u09BE\u09B8\u09CD\u09A5\u09CD\u09AF", "\u0995\u09BE\u09B0\u0996\u09BE\u09A8\u09BE"]
+    patterns: [
+      "safety",
+      "nirapotta",
+      "accident",
+      "duroghotona",
+      "agun",
+      "fire",
+      "hazard",
+      "unsafe",
+      "injury",
+      "ahoto",
+      "chemical",
+      "exit",
+      "locked",
+      "\u09A8\u09BF\u09B0\u09BE\u09AA\u09A4\u09CD\u09A4\u09BE",
+      "\u09A6\u09C1\u09B0\u09CD\u0998\u099F\u09A8\u09BE",
+      "\u0986\u0997\u09C1\u09A8",
+      "\u09B8\u09CD\u09AC\u09BE\u09B8\u09CD\u09A5\u09CD\u09AF"
+    ],
+    expansions: [
+      "safety",
+      "health",
+      "ventilation",
+      "first-aid",
+      "fire",
+      "fencing",
+      "hazard",
+      "precaution",
+      "exit",
+      "\u09A8\u09BF\u09B0\u09BE\u09AA\u09A4\u09CD\u09A4\u09BE",
+      "\u09B8\u09CD\u09AC\u09BE\u09B8\u09CD\u09A5\u09CD\u09AF",
+      "\u0995\u09BE\u09B0\u0996\u09BE\u09A8\u09BE",
+      "\u09A6\u09C1\u09B0\u09CD\u0998\u099F\u09A8\u09BE"
+    ]
+  },
+  {
+    patterns: [
+      "harassment",
+      "abused",
+      "abuse",
+      "grievance",
+      "misconduct",
+      "\u09B9\u09AF\u09BC\u09B0\u09BE\u09A8\u09BF",
+      "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
+      "\u09A6\u09C1\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0",
+      "\u09A6\u09C1\u09B0\u09CD\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0"
+    ],
+    expansions: [
+      "grievance",
+      "harassment",
+      "misconduct",
+      "redress",
+      "complaint",
+      "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
+      "\u09B9\u09AF\u09BC\u09B0\u09BE\u09A8\u09BF",
+      "\u09AA\u09CD\u09B0\u09A4\u09BF\u0995\u09BE\u09B0"
+    ]
   }
 ];
 var URGENT_SAFETY_TERMS = [
@@ -835,6 +1154,256 @@ var URGENT_SAFETY_TERMS = [
   "\u09AC\u09BF\u09A6\u09CD\u09AF\u09C1\u09CE\u09B8\u09CD\u09AA\u09C3\u09B7\u09CD\u099F",
   "\u099C\u09B0\u09C1\u09B0\u09BF \u09AC\u09BF\u09AA\u09A6"
 ];
+var QUERY_STOPWORDS = /* @__PURE__ */ new Set([
+  "the",
+  "is",
+  "are",
+  "was",
+  "were",
+  "am",
+  "be",
+  "been",
+  "being",
+  "my",
+  "our",
+  "me",
+  "you",
+  "your",
+  "we",
+  "they",
+  "their",
+  "his",
+  "her",
+  "its",
+  "what",
+  "which",
+  "who",
+  "whom",
+  "when",
+  "where",
+  "why",
+  "how",
+  "can",
+  "could",
+  "should",
+  "would",
+  "will",
+  "shall",
+  "may",
+  "might",
+  "must",
+  "do",
+  "does",
+  "did",
+  "have",
+  "has",
+  "had",
+  "not",
+  "no",
+  "in",
+  "on",
+  "at",
+  "to",
+  "for",
+  "of",
+  "by",
+  "with",
+  "from",
+  "under",
+  "about",
+  "into",
+  "after",
+  "before",
+  "and",
+  "or",
+  "if",
+  "but",
+  "as",
+  "an",
+  "this",
+  "that",
+  "these",
+  "those",
+  "it",
+  "say",
+  "says",
+  "tell",
+  "explain",
+  "please",
+  "help",
+  "take",
+  "get",
+  "got",
+  "give",
+  "given",
+  "make",
+  "made",
+  "last",
+  "today",
+  "still",
+  "also",
+  "act",
+  "law",
+  "laws",
+  "legal",
+  "right",
+  "rights",
+  "rule",
+  "rules",
+  "section",
+  "sections",
+  "chapter",
+  "provision",
+  "provisions",
+  "bangladesh",
+  "labour",
+  "labor",
+  "2006",
+  "worker",
+  "workers",
+  "employee",
+  "employees",
+  "employer",
+  "employers",
+  "workplace",
+  "factory",
+  "company",
+  "\u0986\u09AE\u09BE\u09B0",
+  "\u0986\u09AE\u09BF",
+  "\u0986\u09AE\u09BE\u0995\u09C7",
+  "\u0986\u09AE\u09BE\u09A6\u09C7\u09B0",
+  "\u0986\u09AA\u09A8\u09BF",
+  "\u0995\u09C0",
+  "\u0995\u09BF",
+  "\u0995\u09C7\u09A8",
+  "\u0995\u09BF\u09AD\u09BE\u09AC\u09C7",
+  "\u0995\u09C0\u09AD\u09BE\u09AC\u09C7",
+  "\u0995\u09CB\u09A5\u09BE\u09DF",
+  "\u0995\u09CB\u09A5\u09BE\u09AF\u09BC",
+  "\u0995\u0996\u09A8",
+  "\u0995\u09BE\u09B0",
+  "\u0995\u09CB\u09A8",
+  "\u0986\u0987\u09A8",
+  "\u0986\u0987\u09A8\u09C7",
+  "\u0986\u0987\u09A8\u09BF",
+  "\u0985\u09A7\u09BF\u0995\u09BE\u09B0",
+  "\u09A7\u09BE\u09B0\u09BE",
+  "\u0985\u09A7\u09CD\u09AF\u09BE\u09AF\u09BC",
+  "\u0985\u09A7\u09CD\u09AF\u09BE\u09DF",
+  "\u09AC\u09BE\u0982\u09B2\u09BE\u09A6\u09C7\u09B6",
+  "\u09B6\u09CD\u09B0\u09AE",
+  "\u09B6\u09CD\u09B0\u09AE\u09BF\u0995",
+  "\u0995\u09B0\u09CD\u09AE\u09C0",
+  "\u09AE\u09BE\u09B2\u09BF\u0995",
+  "\u09AA\u09CD\u09B0\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8",
+  "\u0995\u09BE\u09B0\u0996\u09BE\u09A8\u09BE",
+  "\u09A8\u09BE",
+  "\u09A8\u09DF",
+  "\u09A8\u09AF\u09BC",
+  "\u098F\u09AC\u0982",
+  "\u09AC\u09BE",
+  "\u0993",
+  "\u098F\u09B0",
+  "\u09AF\u09C7",
+  "\u098F\u0987",
+  "\u09B8\u09C7",
+  "\u09A4\u09BE\u09B0",
+  "\u0995\u09B0\u09BE",
+  "\u0995\u09B0\u09C7",
+  "\u0995\u09B0\u09A4\u09C7",
+  "\u09AA\u09BE\u09B0\u09AC\u09CB",
+  "\u09AA\u09BE\u09B0\u09AC",
+  "\u0995\u09B0\u09AC\u09CB",
+  "\u0995\u09B0\u09AC",
+  "\u09B9\u09AC\u09C7",
+  "\u09B9\u09AF\u09BC",
+  "\u09B9\u09DF",
+  "\u0986\u099B\u09C7",
+  "\u09A8\u09C7\u0987",
+  "\u099B\u09BF\u09B2",
+  "\u09A6\u09C7\u09DF",
+  "\u09A6\u09C7\u09AF\u09BC",
+  "\u09A6\u09BF\u099A\u09CD\u099B\u09C7",
+  "\u098F\u0996\u09A8\u09CB",
+  "amar",
+  "amake",
+  "amader",
+  "ami",
+  "korbo",
+  "korte",
+  "parbo",
+  "parbona",
+  "ki",
+  "keno",
+  "kivabe",
+  "kibhabe",
+  "kothay",
+  "ekhono",
+  "dicche",
+  "diche",
+  "dey",
+  "den",
+  "malik",
+  "sromik",
+  "shromik",
+  "kormi",
+  "er",
+  "na",
+  "ne",
+  "case",
+  "cases",
+  "apply",
+  "applied",
+  "required",
+  "allowed",
+  "other",
+  "otherwise",
+  "every",
+  "such",
+  "shall",
+  "provided",
+  "respect",
+  "period",
+  "manner",
+  "elsewhere",
+  "person",
+  "persons",
+  "unless",
+  "within",
+  "without",
+  "whether",
+  "more",
+  "less",
+  "than",
+  "any",
+  "all",
+  "\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7",
+  "\u0985\u09A8\u09CD\u09AF\u09BE\u09A8\u09CD\u09AF",
+  "\u0995\u09CB\u09A8\u09CB",
+  "\u09AF\u09C7\u0996\u09BE\u09A8\u09C7",
+  "\u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF",
+  "\u09AC\u09CD\u09AF\u09A4\u09C0\u09A4",
+  "\u0985\u09A7\u09C0\u09A8",
+  "\u09AC\u09BF\u09A7\u09BE\u09A8"
+]);
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function matchesPatternInText(textLower, rawTokens, pat) {
+  const patLower = pat.toLowerCase();
+  if (rawTokens.includes(patLower)) {
+    return true;
+  }
+  const hasBangla = /[\u0980-\u09FF]/.test(patLower);
+  if (hasBangla) {
+    return textLower.includes(patLower);
+  }
+  const regex = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(patLower)}(?:$|[^a-z0-9])`, "i");
+  return regex.test(textLower);
+}
+function tokenizeWords(text) {
+  return text.normalize("NFC").toLowerCase().split(/[\s,.;:!?()"'\/\-—–।|[\]{}]+/).map((t) => t.trim()).filter(Boolean);
+}
 function detectQueryScript(query) {
   if (/[\u0980-\u09FF]/.test(query)) {
     return "bn";
@@ -864,7 +1433,10 @@ function detectQueryScript(query) {
     "proshuti",
     "nirapotta",
     "korbo",
+    "korar",
     "korte",
+    "hocche",
+    "parchi",
     "parbo",
     "parbona",
     "dicche",
@@ -874,7 +1446,8 @@ function detectQueryScript(query) {
     "kothay",
     "kivabe",
     "kibhabe",
-    "keno"
+    "keno",
+    "koto"
   ];
   const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
   const hasBanglish = tokens.some((t) => banglishMarkers.includes(t));
@@ -882,64 +1455,111 @@ function detectQueryScript(query) {
 }
 function expandBilingualLegalQuery(query) {
   const trimmed = query.trim();
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.normalize("NFC").toLowerCase();
   const detectedInputScript = detectQueryScript(trimmed);
-  const rawTokens = lower.split(/[\s,.;:!?()"'\/\-—]+/).map((t) => t.trim()).filter((t) => t.length >= 2);
-  const tokenSet = new Set(rawTokens);
+  const rawTokens = tokenizeWords(trimmed).filter((t) => t.length >= 2);
+  const explicitSectionKeys = extractExplicitSectionKeysFromQuery(trimmed);
+  const tokenSet = new Set(
+    rawTokens.filter((t) => !QUERY_STOPWORDS.has(t))
+  );
   for (const group of BANGLISH_SYNONYMS) {
     const matched = group.patterns.some(
-      (pat) => rawTokens.includes(pat) || lower.includes(pat)
+      (pat) => matchesPatternInText(lower, rawTokens, pat)
     );
     if (matched) {
       for (const exp of group.expansions) {
-        tokenSet.add(exp.toLowerCase());
+        const expLower = exp.toLowerCase();
+        if (!QUERY_STOPWORDS.has(expLower)) {
+          tokenSet.add(expLower);
+        }
       }
     }
   }
   const isUrgentSafetyQuery = URGENT_SAFETY_TERMS.some(
-    (term) => lower.includes(term)
+    (term) => matchesPatternInText(lower, rawTokens, term)
   );
   return {
     original: trimmed,
     detectedInputScript,
     searchTokens: Array.from(tokenSet),
+    explicitSectionKeys,
     isUrgentSafetyQuery
   };
 }
 function rankLegalContextItems(query, candidates, maxResults = 8) {
   const expanded = expandBilingualLegalQuery(query);
+  const meaningfulTokens = expanded.searchTokens.filter(
+    (t) => t.length >= 2 && !QUERY_STOPWORDS.has(t) && !/^\d+$/.test(t)
+  );
   const scored = candidates.map((item) => {
-    const haystack = [
-      item.sectionNumber,
+    const candidateSectionKey = normalizeSectionKey(item.sectionNumber);
+    const titleLower = item.title.normalize("NFC").toLowerCase();
+    const keywordsLower = item.keywords.map((k) => k.normalize("NFC").toLowerCase());
+    const haystackText = [
       item.chapterLabel,
       item.title,
       item.textEn,
       item.textBn,
       ...item.keywords
-    ].join(" ").toLowerCase();
+    ].join(" ").normalize("NFC").toLowerCase();
+    const haystackTokens = tokenizeWords(haystackText);
+    const titleTokens = tokenizeWords(titleLower);
     let score = item.sourceType === "verified_statute" ? 5 : 0;
     let keywordMatches = 0;
-    for (const token of expanded.searchTokens) {
-      if (!token) continue;
-      if (item.sectionNumber.toLowerCase().includes(token)) {
-        score += 12;
+    let exactSectionMatched = false;
+    const normalizedQueryLower = expanded.original.normalize("NFC").toLowerCase();
+    if (titleLower.length >= 4 && matchesPatternInText(normalizedQueryLower, tokenizeWords(normalizedQueryLower), titleLower)) {
+      score += 18;
+      keywordMatches += 2;
+    } else {
+      for (const kw of keywordsLower) {
+        if (kw.includes(" ") && normalizedQueryLower.includes(kw)) {
+          score += 12;
+          keywordMatches += 1;
+        }
+      }
+    }
+    for (const reqKey of expanded.explicitSectionKeys) {
+      if (candidateSectionKey && candidateSectionKey === reqKey) {
+        score += 25;
+        keywordMatches += 2;
+        exactSectionMatched = true;
+      }
+    }
+    for (const token of meaningfulTokens) {
+      if (token.includes(" ")) {
+        if (titleLower.includes(token)) {
+          score += 9;
+          keywordMatches += 1;
+        } else if (haystackText.includes(token)) {
+          score += 5;
+          keywordMatches += 1;
+        }
+        continue;
+      }
+      if (matchesPatternInText(titleLower, titleTokens, token)) {
+        score += 8;
         keywordMatches += 1;
-      } else if (item.title.toLowerCase().includes(token)) {
-        score += 7;
+      } else if (keywordsLower.some((k) => k === token || matchesPatternInText(k, [k], token))) {
+        score += 6;
         keywordMatches += 1;
-      } else if (haystack.includes(token)) {
+      } else if (matchesPatternInText(haystackText, haystackTokens, token)) {
         score += 4;
         keywordMatches += 1;
       }
     }
-    return { item, score, keywordMatches };
+    const suppressedNonMatchingSectionQuery = expanded.explicitSectionKeys.length > 0 && !exactSectionMatched && keywordMatches < 2;
+    return {
+      item,
+      score,
+      keywordMatches: suppressedNonMatchingSectionQuery ? 0 : keywordMatches
+    };
   });
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return b.keywordMatches - a.keywordMatches;
   });
-  const matched = scored.filter((s) => s.keywordMatches > 0).slice(0, maxResults);
-  const selected = matched.length > 0 ? matched.map((s) => s.item) : scored.slice(0, maxResults).map((s) => s.item);
+  const selected = scored.filter((s) => s.keywordMatches > 0).slice(0, maxResults).map((s) => s.item);
   return {
     ranked: selected,
     expanded,
@@ -962,7 +1582,7 @@ function isRecordEligibleForWorkerRag(fields) {
   const verStatus = fields.verificationStatus?.stringValue ?? "";
   if (verStatus !== "Published") return false;
   const status = (fields.status?.stringValue ?? "").toLowerCase();
-  if (status === "draft" || status === "rejected" || status === "demonstration") {
+  if (status === "draft" || status === "rejected" || status === "demonstration" || status === "pending") {
     return false;
   }
   return true;
@@ -1082,13 +1702,20 @@ function mapPublishedSectionDoc(docItem) {
   const id = extractDocIdFromResourceName(docItem.name);
   if (!id) return null;
   const keywords = f.keywords?.arrayValue?.values?.map((v) => v.stringValue ?? "").filter(Boolean) ?? [];
+  const textEn = (f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? "").normalize("NFC").trim();
+  const textBn = (f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? "").normalize("NFC").trim();
+  if (textEn.length < 5 && textBn.length < 5) {
+    return null;
+  }
   return {
     id,
-    sectionNumber: f.sectionNumber?.stringValue ?? "Section",
+    sourceDocumentId: f.sourceDocumentId?.stringValue?.trim() || void 0,
+    actName: f.actName?.stringValue?.trim() || "Bangladesh Labour Act, 2006",
+    sectionNumber: f.sectionNumber?.stringValue?.trim() || "Section",
     chapterLabel: `${f.chapterNumber?.stringValue ?? ""} ${f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ""}`.trim(),
     title: f.sectionTitle?.stringValue ?? f.titleEn?.stringValue ?? f.titleBn?.stringValue ?? "",
-    textEn: f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? "",
-    textBn: f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? "",
+    textEn,
+    textBn,
     keywords,
     sourcePage: f.sourcePage?.integerValue ? Number(f.sourcePage.integerValue) : void 0,
     verificationStatus: f.verificationStatus?.stringValue ?? "",
@@ -1101,8 +1728,8 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
   const retrievalErrors = [];
   const publishedSectionsById = /* @__PURE__ */ new Map();
   const parentVerificationCache = /* @__PURE__ */ new Map();
+  const chunkAccumulatorBySectionId = /* @__PURE__ */ new Map();
   const candidates = [];
-  const sectionIdsWithVerifiedChunks = /* @__PURE__ */ new Set();
   let pagesFetched = 0;
   let rejectedChunksCount = 0;
   let verifiedChunksCount = 0;
@@ -1169,7 +1796,7 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
         rejectedChunksCount += 1;
         continue;
       }
-      const content = (f.content?.stringValue ?? "").trim();
+      const content = (f.content?.stringValue ?? "").normalize("NFC").trim();
       const parentSectionId = (f.sectionId?.stringValue ?? "").trim();
       if (content.length < 5 || !parentSectionId) {
         rejectedChunksCount += 1;
@@ -1181,24 +1808,51 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
         continue;
       }
       const lang = f.language?.stringValue === "bn" ? "bn" : "en";
-      sectionIdsWithVerifiedChunks.add(parentSection.id);
+      const chunkId = extractDocIdFromResourceName(chunkDoc.name);
       verifiedChunksCount += 1;
+      const existing = chunkAccumulatorBySectionId.get(parentSection.id) ?? {
+        parentSection,
+        chunkIds: [],
+        chunkTextEn: [],
+        chunkTextBn: []
+      };
+      if (chunkId) {
+        existing.chunkIds.push(chunkId);
+      }
+      if (lang === "bn") {
+        existing.chunkTextBn.push(content);
+      } else {
+        existing.chunkTextEn.push(content);
+      }
+      chunkAccumulatorBySectionId.set(parentSection.id, existing);
+    }
+    for (const [secId, entry] of chunkAccumulatorBySectionId.entries()) {
+      const p = entry.parentSection;
+      const joinedChunkEn = entry.chunkTextEn.join("\n").trim();
+      const joinedChunkBn = entry.chunkTextBn.join("\n").trim();
       candidates.push({
-        id: extractDocIdFromResourceName(chunkDoc.name) || parentSection.id,
-        sectionNumber: f.sectionNumber?.stringValue ?? parentSection.sectionNumber,
-        chapterLabel: parentSection.chapterLabel || f.chapterNumber?.stringValue || "",
-        title: parentSection.title,
-        textEn: lang === "en" ? content : "",
-        textBn: lang === "bn" ? content : "",
-        keywords: parentSection.keywords,
+        id: secId,
+        sectionId: secId,
+        sourceDocumentId: p.sourceDocumentId,
+        actName: p.actName,
+        chunkId: entry.chunkIds[0],
+        sectionNumber: p.sectionNumber,
+        chapterLabel: p.chapterLabel,
+        title: p.title,
+        textEn: p.textEn.length >= joinedChunkEn.length ? p.textEn : joinedChunkEn,
+        textBn: p.textBn.length >= joinedChunkBn.length ? p.textBn : joinedChunkBn,
+        keywords: p.keywords,
         sourceType: "verified_statute",
-        sourcePage: parentSection.sourcePage
+        sourcePage: p.sourcePage
       });
     }
     for (const sec of publishedSectionsById.values()) {
-      if (!sectionIdsWithVerifiedChunks.has(sec.id)) {
+      if (!chunkAccumulatorBySectionId.has(sec.id)) {
         candidates.push({
           id: sec.id,
+          sectionId: sec.id,
+          sourceDocumentId: sec.sourceDocumentId,
+          actName: sec.actName,
           sectionNumber: sec.sectionNumber,
           chapterLabel: sec.chapterLabel,
           title: sec.title,
@@ -1217,24 +1871,54 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
   if (retrievalErrors.length > 0) {
     console.error("Firestore RAG retrieval errors:", retrievalErrors.join(" | "));
   }
+  const totalPublishedCorpusCount = candidates.length;
   const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
     params.question,
     candidates,
     8
   );
-  const contextText = ranked.length > 0 ? ranked.map((item) => {
-    const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : "";
-    return [
-      `${item.chapterLabel} \xB7 ${item.sectionNumber}${pageInfo}`,
-      "[SOURCE TYPE: verified_statute \u2014 Official Verified Statutory Text]",
-      item.title ? `Title: ${item.title}` : "",
-      item.textEn ? `English Text: ${item.textEn}` : "",
-      item.textBn ? `Bangla Text: ${item.textBn}` : ""
-    ].filter(Boolean).join("\n");
-  }).join("\n\n---\n\n") : "NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, state clearly and honestly that official statutory text from the Bangladesh Gazette is currently pending verification in the database.\nProvide general practical workplace advice without claiming verified statutory citations.";
+  const retrievedSources = ranked.map((item) => ({
+    sectionId: item.sectionId || item.id,
+    documentId: item.sourceDocumentId,
+    chunkId: item.chunkId,
+    actName: item.actName || "Bangladesh Labour Act, 2006",
+    sectionNumber: item.sectionNumber,
+    chapterLabel: item.chapterLabel,
+    title: item.title,
+    textEn: item.textEn,
+    textBn: item.textBn,
+    sourcePage: item.sourcePage
+  }));
+  let contextText;
+  if (ranked.length > 0) {
+    contextText = ranked.map((item) => {
+      const metaLine = [
+        item.sourceDocumentId ? `[DOC_ID: ${item.sourceDocumentId}]` : "",
+        `[SECTION_ID: ${item.sectionId || item.id}]`,
+        `[ACT: ${item.actName || "Bangladesh Labour Act, 2006"}]`,
+        item.sourcePage ? `[PAGE: ${item.sourcePage}]` : "",
+        item.chunkId ? `[CHUNK_ID: ${item.chunkId}]` : ""
+      ].filter(Boolean).join(" ");
+      const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : "";
+      return [
+        metaLine,
+        `${item.chapterLabel} \xB7 ${item.sectionNumber}${pageInfo}`,
+        "[SOURCE TYPE: verified_statute \u2014 Official Verified Statutory Text]",
+        item.title ? `Title: ${item.title}` : "",
+        item.textEn ? `Verified English Text: ${item.textEn}` : "",
+        item.textBn ? `Verified Bangla Text: ${item.textBn}` : ""
+      ].filter(Boolean).join("\n");
+    }).join("\n\n---\n\n");
+  } else if (totalPublishedCorpusCount === 0) {
+    contextText = "NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, explicitly state that you cannot verify the applicable statutory provision because official statutory text from the Bangladesh Gazette is currently pending human verification in the database.\nProvide general practical workplace guidance without claiming verified statutory citations.";
+  } else {
+    contextText = "NOTICE: Verified and Published statutory sections exist in the database, but NONE of them match or support this specific question.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, guess, or force-fit unrelated statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision for this question from the currently verified legal documents.\nProvide general practical guidance without citing unverified or non-matching section numbers.";
+  }
   return {
     contextText,
     fromFirestore: hasVerifiedStatutes,
+    totalPublishedCorpusCount,
+    retrievedSources,
     isUrgentSafetyQuery: expanded.isUrgentSafetyQuery,
     detectedInputScript: expanded.detectedInputScript,
     retrievalErrors,
@@ -1546,6 +2230,319 @@ var CRC32_TABLE = (() => {
   }
   return table;
 })();
+
+// src/utils/citationVerification.ts
+function normalizeForMatch(text) {
+  return normalizeDigitsToAscii((text || "").normalize("NFC")).toLowerCase().replace(/['"“”‘’`.,;:!?()[\]{}—–\-।|/\\]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function extractSectionCitationsFromText(text) {
+  const results = [];
+  if (!text) return results;
+  const normalized = text.normalize("NFC");
+  const enRegex = /\b(?:Section|Sec\.?|Sections)\s+([0-9০-৯]{1,3}[A-Za-zক-হ]?(?:\([0-9০-৯A-Za-zক-হ]+\))*)/gi;
+  for (const m of normalized.matchAll(enRegex)) {
+    const rawNum = m[1]?.split("(")[0] ?? "";
+    const key = normalizeSectionKey(rawNum);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+  const bnRegex = /ধারা\s+([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)/g;
+  for (const m of normalized.matchAll(bnRegex)) {
+    const rawNum = m[1]?.split("(")[0] ?? "";
+    const key = normalizeSectionKey(rawNum);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+  return results;
+}
+function extractNormalizedSubsections(text) {
+  if (!text) return [];
+  const ascii = normalizeDigitsToAscii(text.normalize("NFC"));
+  const markers = /* @__PURE__ */ new Set();
+  const regex = /\(([0-9]{1,3}[a-zA-Zক-হ]?|[ক-হ]{1,2}|[a-z]{1,2})\)/g;
+  for (const m of ascii.matchAll(regex)) {
+    if (m[1]) {
+      markers.add(`(${m[1].toLowerCase()})`);
+    }
+  }
+  return Array.from(markers);
+}
+function sourceContainsSubsection(source, subsectionRaw) {
+  const requested = extractNormalizedSubsections(subsectionRaw);
+  if (requested.length === 0) return true;
+  const combinedSourceText = `${source.textEn}
+${source.textBn}`;
+  const availableMarkers = new Set(
+    extractNormalizedSubsections(combinedSourceText)
+  );
+  return requested.every((req) => availableMarkers.has(req));
+}
+function extractVerbatimSnippet(source, preferredLang) {
+  const preferBn = preferredLang === "bn" || preferredLang === "banglish";
+  const raw = preferBn ? source.textBn || source.textEn : source.textEn || source.textBn;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= 360) {
+    return cleaned;
+  }
+  const sentenceCut = cleaned.slice(0, 360);
+  const lastDelim = Math.max(
+    sentenceCut.lastIndexOf("\u0964"),
+    sentenceCut.lastIndexOf(".")
+  );
+  if (lastDelim > 120) {
+    return sentenceCut.slice(0, lastDelim + 1).trim();
+  }
+  return `${sentenceCut.trim()}...`;
+}
+function isQuoteFaithfulToSource(quotedText, source) {
+  const normQuote = normalizeForMatch(quotedText);
+  if (!normQuote || normQuote.length < 10) return false;
+  const normEn = normalizeForMatch(source.textEn);
+  const normBn = normalizeForMatch(source.textBn);
+  const combined = `${normEn} ${normBn}`.trim();
+  if (normEn.includes(normQuote) || normBn.includes(normQuote)) {
+    return true;
+  }
+  const segments = quotedText.split(/\.\.\.|…/).map((s) => normalizeForMatch(s)).filter((s) => s.length >= 12);
+  if (segments.length > 0 && segments.every((seg) => normEn.includes(seg) || normBn.includes(seg))) {
+    return true;
+  }
+  const quoteNumbers = normQuote.match(/\b\d+\b/g) ?? [];
+  const sourceNumbers = new Set(combined.match(/\b\d+\b/g) ?? []);
+  for (const num of quoteNumbers) {
+    if (!sourceNumbers.has(num)) {
+      return false;
+    }
+  }
+  const quoteTokens = normQuote.split(" ").filter((t) => t.length >= 2);
+  if (quoteTokens.length < 3) return false;
+  const sourceTokenSet = new Set(combined.split(" ").filter(Boolean));
+  let matched = 0;
+  for (const tok of quoteTokens) {
+    if (sourceTokenSet.has(tok)) {
+      matched += 1;
+    }
+  }
+  return matched / quoteTokens.length >= 0.78;
+}
+function findMatchingRetrievedSource(basis, retrievedSources) {
+  if (basis.sectionId) {
+    const byId = retrievedSources.find(
+      (s) => s.sectionId === basis.sectionId?.trim()
+    );
+    if (byId) return byId;
+  }
+  const requestedKey = normalizeSectionKey(basis.sectionNumber ?? "");
+  if (!requestedKey) return void 0;
+  if (basis.documentId) {
+    const byDocAndNum = retrievedSources.find(
+      (s) => s.documentId === basis.documentId?.trim() && normalizeSectionKey(s.sectionNumber) === requestedKey
+    );
+    if (byDocAndNum) return byDocAndNum;
+  }
+  return retrievedSources.find(
+    (s) => normalizeSectionKey(s.sectionNumber) === requestedKey
+  );
+}
+function sanitizeFreeTextUnverifiedCitations(params) {
+  const { text, allowedKeys, uiLanguage } = params;
+  if (!text) return { sanitized: "", stripped: [] };
+  const stripped = [];
+  let updated = text;
+  const replacementLabel = uiLanguage === "bn" ? "\u09B6\u09CD\u09B0\u09AE \u0986\u0987\u09A8\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BE\u09B8\u0999\u09CD\u0997\u09BF\u0995 \u09AC\u09BF\u09A7\u09BE\u09A8 (\u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u09A7\u09BE\u09B0\u09BE \u09A8\u09AE\u09CD\u09AC\u09B0 \u09A1\u09BE\u099F\u09BE\u09AC\u09C7\u09B8\u09C7 \u09AA\u09BE\u0993\u09DF\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF)" : "relevant labour law principles (specific section unverified)";
+  const matches = extractSectionCitationsFromText(text);
+  const uniqueRawMatches = Array.from(
+    new Set(
+      matches.filter((m) => !allowedKeys.has(m.canonicalKey)).map((m) => m.rawMatch)
+    )
+  ).sort((a, b) => b.length - a.length);
+  for (const rawMatch of uniqueRawMatches) {
+    stripped.push(rawMatch);
+    updated = updated.split(rawMatch).join(replacementLabel);
+  }
+  return { sanitized: updated, stripped };
+}
+function buildCannotVerifyNotice(params) {
+  const useBn = params.uiLanguage === "bn" || params.detectedInputScript !== "en";
+  if (params.totalPublishedCorpusCount === 0) {
+    return useBn ? "\u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE: \u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8\u09C7 \u09A1\u09BE\u099F\u09BE\u09AC\u09C7\u09B8\u09C7 \u0995\u09CB\u09A8\u09CB \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u0993 \u09AA\u09CD\u09B0\u0995\u09BE\u09B6\u09BF\u09A4 (Verified & Published) \u0997\u09C7\u099C\u09C7\u099F \u09A7\u09BE\u09B0\u09BE \u09A8\u09C7\u0987, \u09A4\u09BE\u0987 \u098F\u0987 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8\u09C7 \u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF \u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0986\u0987\u09A8\u09BF \u09A7\u09BE\u09B0\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B8\u09AE\u09CD\u09AD\u09AC \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964" : "Cannot verify applicable statutory provisions: no Verified and Published Bangladesh Gazette sections are currently available in the database (documents remain pending human verification).";
+  }
+  return useBn ? "\u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE: \u09AA\u09CD\u09B0\u0995\u09BE\u09B6\u09BF\u09A4 \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u0986\u0987\u09A8\u09BF \u09A8\u09A5\u09BF\u0997\u09C1\u09B2\u09CB\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u098F\u0987 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09B8\u09B0\u09BE\u09B8\u09B0\u09BF \u09AE\u09BF\u09B2 \u09A5\u09BE\u0995\u09BE \u0995\u09CB\u09A8\u09CB \u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF \u09A7\u09BE\u09B0\u09BE \u09AA\u09BE\u0993\u09DF\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF, \u09A4\u09BE\u0987 \u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0986\u0987\u09A8\u09BF \u09A7\u09BE\u09B0\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B8\u09AE\u09CD\u09AD\u09AC \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964" : "Cannot verify the applicable statutory provision: none of the Verified and Published legal documents in the database confirm a statutory provision for this specific question.";
+}
+function verifyAndSanitizeAssistantResponse(params) {
+  const allowedKeys = new Set(
+    params.retrievedSources.map((s) => normalizeSectionKey(s.sectionNumber)).filter(Boolean)
+  );
+  const auditReport = {
+    droppedHallucinatedCitations: [],
+    strippedFreeTextCitations: [],
+    replacedFabricatedQuotes: [],
+    invalidSubsectionFlags: [],
+    addedNoEvidenceNotice: false
+  };
+  const verifiedBasis = [];
+  const seenSectionIds = /* @__PURE__ */ new Set();
+  if (params.retrievedSources.length > 0) {
+    for (const rawItem of params.stage2.statutoryBasis ?? []) {
+      if (rawItem.sourceType && rawItem.sourceType !== "verified_statute") {
+        auditReport.droppedHallucinatedCitations.push(
+          rawItem.sectionNumber || "non_verified_source"
+        );
+        continue;
+      }
+      const matchedSource = findMatchingRetrievedSource(
+        rawItem,
+        params.retrievedSources
+      );
+      if (!matchedSource) {
+        auditReport.droppedHallucinatedCitations.push(
+          rawItem.sectionNumber || "unknown_section"
+        );
+        continue;
+      }
+      const dedupeKey = `${matchedSource.sectionId}::${normalizeDigitsToAscii(
+        rawItem.subsection ?? ""
+      )}`;
+      if (seenSectionIds.has(dedupeKey)) {
+        continue;
+      }
+      seenSectionIds.add(dedupeKey);
+      const citedSubsections = extractNormalizedSubsections(
+        `${rawItem.subsection ?? ""} ${rawItem.sectionNumber ?? ""}`
+      );
+      let validatedSubsection;
+      if (citedSubsections.length > 0) {
+        const allSubsectionsValid = citedSubsections.every(
+          (sub) => sourceContainsSubsection(matchedSource, sub)
+        );
+        if (allSubsectionsValid) {
+          validatedSubsection = citedSubsections.join(", ");
+        } else {
+          auditReport.invalidSubsectionFlags.push(
+            `${matchedSource.sectionNumber} ${citedSubsections.join(", ")}`
+          );
+        }
+      }
+      const rawQuote = (rawItem.quotedText ?? "").trim();
+      let safeQuote;
+      if (isQuoteFaithfulToSource(rawQuote, matchedSource)) {
+        safeQuote = rawQuote;
+      } else {
+        safeQuote = extractVerbatimSnippet(
+          matchedSource,
+          params.detectedInputScript
+        );
+        if (rawQuote) {
+          auditReport.replacedFabricatedQuotes.push(matchedSource.sectionNumber);
+        }
+      }
+      const relevanceResult = sanitizeFreeTextUnverifiedCitations({
+        text: (rawItem.relevanceNote ?? "").trim(),
+        allowedKeys,
+        uiLanguage: params.uiLanguage
+      });
+      auditReport.strippedFreeTextCitations.push(...relevanceResult.stripped);
+      verifiedBasis.push({
+        sectionNumber: matchedSource.sectionNumber,
+        chapterLabel: matchedSource.chapterLabel,
+        actName: matchedSource.actName,
+        ...matchedSource.documentId ? { documentId: matchedSource.documentId } : {},
+        sectionId: matchedSource.sectionId,
+        ...matchedSource.chunkId ? { chunkId: matchedSource.chunkId } : {},
+        ...typeof matchedSource.sourcePage === "number" ? { sourcePage: matchedSource.sourcePage } : {},
+        ...validatedSubsection ? { subsection: validatedSubsection } : {},
+        sourceType: "verified_statute",
+        quotedText: safeQuote,
+        relevanceNote: relevanceResult.sanitized || (params.uiLanguage === "bn" ? "\u098F\u0987 \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u09A7\u09BE\u09B0\u09BE\u09B0 \u0986\u09B2\u09CB\u0995\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09B0\u09BF\u09B8\u09CD\u09A5\u09BF\u09A4\u09BF \u09AA\u09B0\u09CD\u09AF\u09BE\u09B2\u09CB\u099A\u09A8\u09BE \u0995\u09B0\u09C1\u09A8\u0964" : "Review this verified statutory provision in relation to your workplace facts.")
+      });
+    }
+  }
+  const s1Result = sanitizeFreeTextUnverifiedCitations({
+    text: params.issueSummary,
+    allowedKeys,
+    uiLanguage: params.uiLanguage
+  });
+  const s2ExplainResult = sanitizeFreeTextUnverifiedCitations({
+    text: params.stage2.plainExplanation ?? "",
+    allowedKeys,
+    uiLanguage: params.uiLanguage
+  });
+  const s3DraftResult = sanitizeFreeTextUnverifiedCitations({
+    text: params.stage3.communicationDraft ?? "",
+    allowedKeys,
+    uiLanguage: params.uiLanguage
+  });
+  const sanitizedActions = params.stage3.initialActions.map(
+    (step) => {
+      const tRes = sanitizeFreeTextUnverifiedCitations({
+        text: step.title,
+        allowedKeys,
+        uiLanguage: params.uiLanguage
+      });
+      const dRes = sanitizeFreeTextUnverifiedCitations({
+        text: step.detail,
+        allowedKeys,
+        uiLanguage: params.uiLanguage
+      });
+      auditReport.strippedFreeTextCitations.push(...tRes.stripped, ...dRes.stripped);
+      return {
+        ...step,
+        title: tRes.sanitized,
+        detail: dRes.sanitized
+      };
+    }
+  );
+  auditReport.strippedFreeTextCitations.push(
+    ...s1Result.stripped,
+    ...s2ExplainResult.stripped,
+    ...s3DraftResult.stripped
+  );
+  auditReport.strippedFreeTextCitations = Array.from(
+    new Set(auditReport.strippedFreeTextCitations)
+  );
+  const retrievalErrorNote = params.retrievalErrors.length > 0 && params.retrievedSources.length === 0 ? ` Verified Firestore retrieval notice: ${params.retrievalErrors[0]}.` : "";
+  let uncertaintyAndGaps = (params.stage2.uncertaintyAndGaps ?? "").trim();
+  if (verifiedBasis.length === 0) {
+    const cannotVerifyMsg = buildCannotVerifyNotice({
+      totalPublishedCorpusCount: params.totalPublishedCorpusCount,
+      uiLanguage: params.uiLanguage,
+      detectedInputScript: params.detectedInputScript
+    });
+    auditReport.addedNoEvidenceNotice = true;
+    const alreadyStatesCannotVerify = /cannot verify|unable to verify|pending verification|যাচাই করা সম্ভব|যাচাইকৃত.*নেই|পাওয়া যায়নি/i.test(
+      uncertaintyAndGaps
+    );
+    if (!alreadyStatesCannotVerify) {
+      uncertaintyAndGaps = uncertaintyAndGaps ? `${cannotVerifyMsg} ${uncertaintyAndGaps}` : cannotVerifyMsg;
+    } else if (!uncertaintyAndGaps) {
+      uncertaintyAndGaps = cannotVerifyMsg;
+    }
+  } else if (!uncertaintyAndGaps) {
+    uncertaintyAndGaps = params.uiLanguage === "bn" ? "\u0986\u09AA\u09A8\u09BE\u09B0 \u099A\u09BE\u0995\u09B0\u09BF\u09B0 \u099A\u09C1\u0995\u09CD\u09A4\u09BF \u0993 \u09AA\u09CD\u09B0\u09BE\u09B8\u0999\u09CD\u0997\u09BF\u0995 \u0995\u09BE\u0997\u099C\u09AA\u09A4\u09CD\u09B0\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09A4\u09A5\u09CD\u09AF \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C1\u09A8\u0964" : "Verify facts and dates against your employment contract and official workplace records.";
+  }
+  if (auditReport.invalidSubsectionFlags.length > 0) {
+    uncertaintyAndGaps += ` Unverified subsection marker(s) omitted (${auditReport.invalidSubsectionFlags.join(
+      ", "
+    )}).`;
+  }
+  uncertaintyAndGaps = `${uncertaintyAndGaps}${retrievalErrorNote}`.trim();
+  return {
+    stage1IssueSummary: s1Result.sanitized,
+    stage2Analyze: {
+      plainExplanation: s2ExplainResult.sanitized,
+      statutoryBasis: verifiedBasis,
+      uncertaintyAndGaps
+    },
+    stage3Act: {
+      ...params.stage3,
+      initialActions: sanitizedActions,
+      communicationDraft: s3DraftResult.sanitized
+    },
+    auditReport
+  };
+}
 
 // src/utils/geminiReliability.ts
 var PRIMARY_GEMINI_MODEL = "gemini-3.7-flash";
@@ -2153,6 +3150,9 @@ app.post(
       return;
     }
     const requestedActName = typeof req.body?.actName === "string" ? req.body.actName.trim().slice(0, 200) : void 0;
+    const requestedDocumentType = isValidLegalDocumentType(
+      req.body?.documentType
+    ) ? req.body.documentType : void 0;
     const cMapDir = path.resolve(projectRoot, "node_modules/pdfjs-dist/cmaps");
     const standardFontsDir = path.resolve(
       projectRoot,
@@ -2225,7 +3225,10 @@ app.post(
           ...pageAnalysis.reason ? { corruptedReason: pageAnalysis.reason } : {}
         });
       }
-      const parsed = parseExtractedLegalPages(pages, requestedActName);
+      const parsed = parseExtractedLegalPages(pages, {
+        fallbackTitle: requestedActName,
+        documentType: requestedDocumentType
+      });
       const hasText = pages.some((p) => p.text.trim().length > 0);
       const ocrFallbackRequiredPages = pages.filter((p) => p.needsOcrFallback).map((p) => p.pageNumber);
       const fileSha256 = crypto.createHash("sha256").update(uploadedFile.buffer).digest("hex");
@@ -2236,6 +3239,7 @@ app.post(
         fileSha256,
         pageCount,
         actName: parsed.actName,
+        ...requestedDocumentType ? { documentType: requestedDocumentType } : {},
         sourceLanguage: parsed.sourceLanguage,
         fullText: parsed.fullText,
         textTruncatedForFirestore: parsed.fullText.length > 4e5,
@@ -2335,6 +3339,8 @@ app.post(["/api/assistant/query", "/assistant/query"], async (req, res) => {
     const {
       contextText,
       fromFirestore,
+      totalPublishedCorpusCount,
+      retrievedSources,
       isUrgentSafetyQuery,
       detectedInputScript,
       retrievalErrors
@@ -2358,11 +3364,11 @@ CRITICAL PRINCIPLES:
    - Detected input script: ${detectedInputScript}. Selected UI language: ${safeLanguage === "bn" ? "Bangla (\u09AC\u09BE\u0982\u09B2\u09BE)" : "English"}.
    - If the user wrote in Bangla Unicode or Banglish, write clear, accessible Bangla (or match the selected UI language if they clearly requested English), avoiding dense legal jargon so an ordinary worker can understand every sentence.
 2. Strict Grounding & Anti-Hallucination:
-${fromFirestore ? '   - Base ALL legal citations strictly on the RETRIEVED VERIFIED STATUTORY EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER fabricate section numbers, penalties, deadlines, or statutory text that are not in the retrieved excerpts.\n   - Strictly separate direct statutory text ("quotedText") from your plain-language explanation ("relevanceNote" and "plainExplanation").' : "   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER fabricate section numbers, penalties, or cite demonstration excerpts.\n   - In uncertaintyAndGaps, state clearly that official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Explain legal principles and worker rights in everyday language without citing unverified or demo sections."}
+${fromFirestore ? '   - Base ALL legal citations strictly on the RETRIEVED LEGAL EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER invent section numbers, subsections, penalties, deadlines, or statutory text that are not explicitly present in the retrieved excerpts.\n   - For each statutoryBasis item, copy the exact actName, documentId (from [DOC_ID]), sectionId (from [SECTION_ID]), sourcePage (from [PAGE]), sectionNumber, chapterLabel, and only a subsection marker (if explicitly present in the excerpt).\n   - Keep "quotedText" strictly verbatim from the retrieved statutory text (do NOT paraphrase inside quotedText) and keep your plain-language explanation strictly separate in "relevanceNote" and "plainExplanation".\n   - If the retrieved excerpts only partially address the question or do not verify a specific claim, explicitly state what cannot be verified in "uncertaintyAndGaps".' : totalPublishedCorpusCount === 0 ? '   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, recall from memory, or mention any statutory section numbers (e.g., do NOT write "Section 123" or "\u09A7\u09BE\u09B0\u09BE \u09E7\u09E8\u09E9") anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify the applicable statutory provision because official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Provide general practical workplace guidance without claiming verified statutory citations.' : "   - Published statutory documents exist in the database, but NONE of them match or verify an applicable provision for this specific question.\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, guess, or recall section numbers from memory anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision from the available Verified and Published legal documents.\n   - Provide safe, general practical guidance without citing unverified section numbers."}
    - Explicitly note missing facts or uncertainty in "uncertaintyAndGaps".
 3. 3-Stage Response Structure:
    - Stage 1 (Understand): Summarize the main workplace issue in plain language ("issueSummary"). Include 0 to 3 short, essential "clarifyingQuestions" ONLY if missing facts materially change the legal position (e.g., permanent vs temporary status, length of service, written notice). Leave empty [] if enough detail is already provided.
-   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact sectionNumber, chapterLabel, sourceType ('verified_statute'), verbatim or faithful excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
+   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact metadata, verbatim excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
    - Stage 3 (Act): Provide STRICTLY 2 or 3 prioritized "initialActions" right now (what to do first, what proof to save, or who to contact \u2014 do NOT overwhelm with 6+ steps). Also include concise "evidenceToPreserve", "contactsAndAuthorities" (such as Employer HR, DIFE helpline 16357, National Legal Aid 16430), an optional polite "communicationDraft" the worker can send to their employer if helpful, and 2\u20133 clickable "furtherGuidanceTopics" the user can ask next.
 4. Immediate Physical Safety Rule:
    - ${isUrgentSafetyQuery ? "URGENT SAFETY SIGNAL DETECTED IN QUERY: Set isUrgentSafety=true and prioritize immediate physical safety, escaping danger, medical help, and emergency numbers (999 / Fire Service / DIFE 16357) BEFORE legal claims." : "If the user describes immediate physical danger (fire, locked exits, toxic gas, severe injury, electrocution, building hazard, or assault), set isUrgentSafety=true and put immediate physical safety instructions first in urgentSafetyNotice and initialActions[0]."}
@@ -2412,6 +3418,11 @@ Current question: ${safeQuestion}` : safeQuestion;
                       properties: {
                         sectionNumber: { type: Type.STRING },
                         chapterLabel: { type: Type.STRING },
+                        actName: { type: Type.STRING },
+                        documentId: { type: Type.STRING },
+                        sectionId: { type: Type.STRING },
+                        sourcePage: { type: Type.INTEGER },
+                        subsection: { type: Type.STRING },
                         sourceType: {
                           type: Type.STRING,
                           enum: ["verified_statute", "demonstration_excerpt"]
@@ -2510,29 +3521,45 @@ Current question: ${safeQuestion}` : safeQuestion;
     );
     const rawText = (response.text ?? "{}").trim();
     const parsed = JSON.parse(rawText);
-    const stage1Understand = {
-      issueSummary: parsed.stage1Understand?.issueSummary?.trim() || "Workplace rights inquiry under the Bangladesh Labour Act, 2006.",
-      clarifyingQuestions: (parsed.stage1Understand?.clarifyingQuestions ?? []).slice(0, 3)
-    };
-    const retrievalErrorNote = retrievalErrors.length > 0 && !fromFirestore ? ` Verified Firestore retrieval notice: ${retrievalErrors[0]}.` : "";
-    const stage2Analyze = {
-      plainExplanation: parsed.stage2Analyze?.plainExplanation?.trim() || "Review the legal information below carefully.",
-      statutoryBasis: fromFirestore ? (parsed.stage2Analyze?.statutoryBasis ?? []).filter((b) => b.sourceType === "verified_statute").map((b) => ({
-        sectionNumber: b.sectionNumber || "Section",
-        chapterLabel: b.chapterLabel || "",
-        sourceType: "verified_statute",
-        quotedText: b.quotedText || "",
-        relevanceNote: b.relevanceNote || ""
-      })) : [],
-      uncertaintyAndGaps: (parsed.stage2Analyze?.uncertaintyAndGaps?.trim() || (fromFirestore ? "Verify facts and documents against your employment contract and official records." : "Official statutory text from the Bangladesh Gazette is currently pending verification in the database.")) + retrievalErrorNote
-    };
-    const stage3Act = {
+    const rawIssueSummary = parsed.stage1Understand?.issueSummary?.trim() || "Workplace rights inquiry under the Bangladesh Labour Act, 2006.";
+    const clarifyingQuestions = (parsed.stage1Understand?.clarifyingQuestions ?? []).slice(0, 3);
+    const rawStage3 = {
       initialActions: (parsed.stage3Act?.initialActions ?? []).slice(0, 3),
       evidenceToPreserve: (parsed.stage3Act?.evidenceToPreserve ?? []).slice(0, 5),
       contactsAndAuthorities: (parsed.stage3Act?.contactsAndAuthorities ?? []).slice(0, 5),
       communicationDraft: parsed.stage3Act?.communicationDraft?.trim() || "",
       furtherGuidanceTopics: (parsed.stage3Act?.furtherGuidanceTopics ?? []).slice(0, 4)
     };
+    const verified = verifyAndSanitizeAssistantResponse({
+      issueSummary: rawIssueSummary,
+      stage2: parsed.stage2Analyze ?? {},
+      stage3: rawStage3,
+      retrievedSources,
+      totalPublishedCorpusCount,
+      retrievalErrors,
+      uiLanguage: safeLanguage,
+      detectedInputScript
+    });
+    if (verified.auditReport.droppedHallucinatedCitations.length > 0 || verified.auditReport.strippedFreeTextCitations.length > 0 || verified.auditReport.replacedFabricatedQuotes.length > 0 || verified.auditReport.invalidSubsectionFlags.length > 0) {
+      console.info(
+        JSON.stringify({
+          event: "assistant_citation_audit_sanitized",
+          requestId,
+          retrievedSourceCount: retrievedSources.length,
+          verifiedBasisCount: verified.stage2Analyze.statutoryBasis.length,
+          droppedCount: verified.auditReport.droppedHallucinatedCitations.length,
+          strippedFreeTextCount: verified.auditReport.strippedFreeTextCitations.length,
+          replacedQuotesCount: verified.auditReport.replacedFabricatedQuotes.length,
+          invalidSubsectionCount: verified.auditReport.invalidSubsectionFlags.length
+        })
+      );
+    }
+    const stage1Understand = {
+      issueSummary: verified.stage1IssueSummary,
+      clarifyingQuestions
+    };
+    const stage2Analyze = verified.stage2Analyze;
+    const stage3Act = verified.stage3Act;
     const isUrgentSafety = Boolean(parsed.isUrgentSafety) || isUrgentSafetyQuery;
     const disclaimer = safeLanguage === "bn" ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
     res.json({
@@ -2616,6 +3643,9 @@ async function fetchPublishedStatutesForComplaint(params) {
       const keywords = f.keywords?.arrayValue?.values?.map((v) => v.stringValue ?? "").filter(Boolean) ?? [];
       candidates.push({
         id: docId,
+        sectionId: docId,
+        sourceDocumentId: f.sourceDocumentId?.stringValue?.trim() || void 0,
+        actName: f.actName?.stringValue?.trim() || "Bangladesh Labour Act, 2006",
         sectionNumber: f.sectionNumber?.stringValue ?? "Section",
         chapterLabel: `${f.chapterNumber?.stringValue ?? ""} ${f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ""}`.trim(),
         title: f.sectionTitle?.stringValue ?? f.titleEn?.stringValue ?? f.titleBn?.stringValue ?? "",
@@ -2639,6 +3669,7 @@ async function fetchPublishedStatutesForComplaint(params) {
     }
     const contextText = ranked.map(
       (item) => [
+        `[SECTION_ID: ${item.sectionId || item.id}] [ACT: ${item.actName || "Bangladesh Labour Act, 2006"}]${item.sourcePage ? ` [PAGE: ${item.sourcePage}]` : ""}`,
         `${item.chapterLabel} \xB7 ${item.sectionNumber}`,
         item.title ? `Title: ${item.title}` : "",
         item.textEn ? `English Text: ${item.textEn}` : "",

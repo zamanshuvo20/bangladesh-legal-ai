@@ -126,6 +126,11 @@
           "minLength": 2,
           "maxLength": 200
         },
+        "documentType": {
+          "type": "string",
+          "enum": ["Act", "Rules", "Amendment"],
+          "description": "Optional statutory classification (Act, Rules, or Amendment)."
+        },
         "fileName": {
           "type": "string",
           "minLength": 1,
@@ -666,6 +671,162 @@
         "sequence",
         "createdAt"
       ]
+    },
+    "RuleCandidate": {
+      "title": "RuleCandidate",
+      "description": "Admin-only staged Rules or Amendment verification candidate stored under /legal_documents/{documentId}/rule_candidates/{candidateId}. Never read by public users or AI Assistant.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["rule", "amendment_instruction"]
+        },
+        "ruleNumberRaw": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ruleNumberNormalized": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ordinal": {
+          "type": "number"
+        },
+        "heading": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400000
+        },
+        "targetRule": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "chapterNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "chapterTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "pageStart": {
+          "type": "number"
+        },
+        "pageEnd": {
+          "type": "number"
+        },
+        "sourcePageNumbers": {
+          "type": "array"
+        },
+        "warnings": {
+          "type": "array"
+        },
+        "numberConfidence": {
+          "type": "string",
+          "enum": ["high", "medium", "low"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Verification", "Verified"]
+        },
+        "documentType": {
+          "type": "string",
+          "enum": ["Rules", "Amendment"]
+        },
+        "documentTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "contentHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "sourcePageHashes": {
+          "type": "object"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verifiedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "verifiedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "verificationAttestations": {
+          "type": "array"
+        },
+        "revertedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "revertReason": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "id",
+        "documentId",
+        "type",
+        "ruleNumberRaw",
+        "ruleNumberNormalized",
+        "ordinal",
+        "heading",
+        "text",
+        "chapterNumber",
+        "chapterTitle",
+        "pageStart",
+        "pageEnd",
+        "sourcePageNumbers",
+        "warnings",
+        "numberConfidence",
+        "status",
+        "documentType",
+        "documentTitle",
+        "contentHash",
+        "sourcePageHashes",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -684,6 +845,10 @@
     "/legal_documents/{documentId}/pages/{pageId}": {
       "schema": { "$ref": "#/entities/LegalDocumentPage" },
       "description": "Page-level extracted text and verification state for long legal PDF documents, stored per page to avoid single-document character and 1 MiB limits."
+    },
+    "/legal_documents/{documentId}/rule_candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/RuleCandidate" },
+      "description": "Admin-only staged Rules and Amendment verification candidates. Isolated from public reads and AI Assistant retrieval."
     },
     "/labour_sections/{sectionId}": {
       "schema": { "$ref": "#/entities/LabourSection" },

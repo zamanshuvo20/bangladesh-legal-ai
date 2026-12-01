@@ -1,4 +1,3 @@
-import { DEMO_CHAPTERS } from '../data/demoData.ts';
 import {
   rankLegalContextItems,
   type RagCandidateItem,
@@ -23,6 +22,8 @@ export interface FirestoreRunQueryRow {
 
 export interface PublishedSectionRecord {
   id: string;
+  sourceDocumentId?: string;
+  actName: string;
   sectionNumber: string;
   chapterLabel: string;
   title: string;
@@ -35,6 +36,19 @@ export interface PublishedSectionRecord {
   isDemo: boolean;
 }
 
+export interface RetrievedVerifiedSource {
+  sectionId: string;
+  documentId?: string;
+  chunkId?: string;
+  actName: string;
+  sectionNumber: string;
+  chapterLabel: string;
+  title: string;
+  textEn: string;
+  textBn: string;
+  sourcePage?: number;
+}
+
 export interface LegalRetrievalStats {
   publishedSectionsCount: number;
   verifiedChunksCount: number;
@@ -45,6 +59,8 @@ export interface LegalRetrievalStats {
 export interface LegalRetrievalResult {
   contextText: string;
   fromFirestore: boolean;
+  totalPublishedCorpusCount: number;
+  retrievedSources: RetrievedVerifiedSource[];
   isUrgentSafetyQuery: boolean;
   detectedInputScript: 'en' | 'bn' | 'banglish';
   retrievalErrors: string[];
@@ -67,7 +83,9 @@ export function extractDocIdFromResourceName(name?: string): string {
   return parts[parts.length - 1] ?? '';
 }
 
-export function isRecordEligibleForWorkerRag(fields?: Record<string, FirestoreRestField>): boolean {
+export function isRecordEligibleForWorkerRag(
+  fields?: Record<string, FirestoreRestField>
+): boolean {
   if (!fields) return false;
   const isDemo = Boolean(fields.isDemo?.booleanValue);
   if (isDemo) return false;
@@ -76,7 +94,12 @@ export function isRecordEligibleForWorkerRag(fields?: Record<string, FirestoreRe
   if (verStatus !== 'Published') return false;
 
   const status = (fields.status?.stringValue ?? '').toLowerCase();
-  if (status === 'draft' || status === 'rejected' || status === 'demonstration') {
+  if (
+    status === 'draft' ||
+    status === 'rejected' ||
+    status === 'demonstration' ||
+    status === 'pending'
+  ) {
     return false;
   }
 
@@ -159,7 +182,6 @@ async function runPaginatedPublishedQuery(params: {
 
     if (!resp.ok) {
       const errBodyText = resp.text ? await resp.text().catch(() => '') : '';
-      // Fallback once without orderBy(__name__) if index precondition occurs on page 0
       if (
         page === 0 &&
         useOrderBy &&
@@ -249,9 +271,31 @@ function mapPublishedSectionDoc(
       ?.map((v) => v.stringValue ?? '')
       .filter(Boolean) ?? [];
 
+  const textEn = (
+    f.contentEnglish?.stringValue ??
+    f.bodyEn?.stringValue ??
+    ''
+  )
+    .normalize('NFC')
+    .trim();
+  const textBn = (
+    f.contentBangla?.stringValue ??
+    f.bodyBn?.stringValue ??
+    ''
+  )
+    .normalize('NFC')
+    .trim();
+
+  if (textEn.length < 5 && textBn.length < 5) {
+    return null;
+  }
+
   return {
     id,
-    sectionNumber: f.sectionNumber?.stringValue ?? 'Section',
+    sourceDocumentId: f.sourceDocumentId?.stringValue?.trim() || undefined,
+    actName:
+      f.actName?.stringValue?.trim() || 'Bangladesh Labour Act, 2006',
+    sectionNumber: f.sectionNumber?.stringValue?.trim() || 'Section',
     chapterLabel: `${f.chapterNumber?.stringValue ?? ''} ${
       f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ''
     }`.trim(),
@@ -260,8 +304,8 @@ function mapPublishedSectionDoc(
       f.titleEn?.stringValue ??
       f.titleBn?.stringValue ??
       '',
-    textEn: f.contentEnglish?.stringValue ?? f.bodyEn?.stringValue ?? '',
-    textBn: f.contentBangla?.stringValue ?? f.bodyBn?.stringValue ?? '',
+    textEn,
+    textBn,
     keywords,
     sourcePage: f.sourcePage?.integerValue
       ? Number(f.sourcePage.integerValue)
@@ -289,8 +333,16 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
     string,
     PublishedSectionRecord | null
   >();
+  const chunkAccumulatorBySectionId = new Map<
+    string,
+    {
+      parentSection: PublishedSectionRecord;
+      chunkIds: string[];
+      chunkTextEn: string[];
+      chunkTextBn: string[];
+    }
+  >();
   const candidates: RagCandidateItem[] = [];
-  const sectionIdsWithVerifiedChunks = new Set<string>();
 
   let pagesFetched = 0;
   let rejectedChunksCount = 0;
@@ -368,7 +420,7 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
         continue;
       }
 
-      const content = (f.content?.stringValue ?? '').trim();
+      const content = (f.content?.stringValue ?? '').normalize('NFC').trim();
       const parentSectionId = (f.sectionId?.stringValue ?? '').trim();
       if (content.length < 5 || !parentSectionId) {
         rejectedChunksCount += 1;
@@ -377,35 +429,64 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
 
       const parentSection = await verifyParentSection(parentSectionId);
       if (!parentSection) {
-        // Parent missing, unpublished, pending verification, rejected, or demo -> reject chunk
         rejectedChunksCount += 1;
         continue;
       }
 
       const lang = f.language?.stringValue === 'bn' ? 'bn' : 'en';
-      sectionIdsWithVerifiedChunks.add(parentSection.id);
+      const chunkId = extractDocIdFromResourceName(chunkDoc.name);
       verifiedChunksCount += 1;
 
+      const existing = chunkAccumulatorBySectionId.get(parentSection.id) ?? {
+        parentSection,
+        chunkIds: [],
+        chunkTextEn: [],
+        chunkTextBn: [],
+      };
+      if (chunkId) {
+        existing.chunkIds.push(chunkId);
+      }
+      if (lang === 'bn') {
+        existing.chunkTextBn.push(content);
+      } else {
+        existing.chunkTextEn.push(content);
+      }
+      chunkAccumulatorBySectionId.set(parentSection.id, existing);
+    }
+
+    // Build consolidated bilingual candidates preserving full parent section text (never lost at 4000-char chunk cap)
+    // and authoritative parent metadata (actName, sourceDocumentId, sectionId, sourcePage).
+    for (const [secId, entry] of chunkAccumulatorBySectionId.entries()) {
+      const p = entry.parentSection;
+      const joinedChunkEn = entry.chunkTextEn.join('\n').trim();
+      const joinedChunkBn = entry.chunkTextBn.join('\n').trim();
       candidates.push({
-        id: extractDocIdFromResourceName(chunkDoc.name) || parentSection.id,
-        sectionNumber:
-          f.sectionNumber?.stringValue ?? parentSection.sectionNumber,
-        chapterLabel:
-          parentSection.chapterLabel || f.chapterNumber?.stringValue || '',
-        title: parentSection.title,
-        textEn: lang === 'en' ? content : '',
-        textBn: lang === 'bn' ? content : '',
-        keywords: parentSection.keywords,
+        id: secId,
+        sectionId: secId,
+        sourceDocumentId: p.sourceDocumentId,
+        actName: p.actName,
+        chunkId: entry.chunkIds[0],
+        sectionNumber: p.sectionNumber,
+        chapterLabel: p.chapterLabel,
+        title: p.title,
+        textEn:
+          p.textEn.length >= joinedChunkEn.length ? p.textEn : joinedChunkEn,
+        textBn:
+          p.textBn.length >= joinedChunkBn.length ? p.textBn : joinedChunkBn,
+        keywords: p.keywords,
         sourceType: 'verified_statute',
-        sourcePage: parentSection.sourcePage,
+        sourcePage: p.sourcePage,
       });
     }
 
     // Include Published sections that do not yet have verified chunks
     for (const sec of publishedSectionsById.values()) {
-      if (!sectionIdsWithVerifiedChunks.has(sec.id)) {
+      if (!chunkAccumulatorBySectionId.has(sec.id)) {
         candidates.push({
           id: sec.id,
+          sectionId: sec.id,
+          sourceDocumentId: sec.sourceDocumentId,
+          actName: sec.actName,
           sectionNumber: sec.sectionNumber,
           chapterLabel: sec.chapterLabel,
           title: sec.title,
@@ -429,33 +510,67 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
     console.error('Firestore RAG retrieval errors:', retrievalErrors.join(' | '));
   }
 
+  const totalPublishedCorpusCount = candidates.length;
   const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
     params.question,
     candidates,
     8
   );
 
-  const contextText =
-    ranked.length > 0
-      ? ranked
-          .map((item) => {
-            const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : '';
-            return [
-              `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
-              '[SOURCE TYPE: verified_statute — Official Verified Statutory Text]',
-              item.title ? `Title: ${item.title}` : '',
-              item.textEn ? `English Text: ${item.textEn}` : '',
-              item.textBn ? `Bangla Text: ${item.textBn}` : '',
-            ]
-              .filter(Boolean)
-              .join('\n');
-          })
-          .join('\n\n---\n\n')
-      : 'NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, state clearly and honestly that official statutory text from the Bangladesh Gazette is currently pending verification in the database.\nProvide general practical workplace advice without claiming verified statutory citations.';
+  const retrievedSources: RetrievedVerifiedSource[] = ranked.map((item) => ({
+    sectionId: item.sectionId || item.id,
+    documentId: item.sourceDocumentId,
+    chunkId: item.chunkId,
+    actName: item.actName || 'Bangladesh Labour Act, 2006',
+    sectionNumber: item.sectionNumber,
+    chapterLabel: item.chapterLabel,
+    title: item.title,
+    textEn: item.textEn,
+    textBn: item.textBn,
+    sourcePage: item.sourcePage,
+  }));
+
+  let contextText: string;
+  if (ranked.length > 0) {
+    contextText = ranked
+      .map((item) => {
+        const metaLine = [
+          item.sourceDocumentId ? `[DOC_ID: ${item.sourceDocumentId}]` : '',
+          `[SECTION_ID: ${item.sectionId || item.id}]`,
+          `[ACT: ${item.actName || 'Bangladesh Labour Act, 2006'}]`,
+          item.sourcePage ? `[PAGE: ${item.sourcePage}]` : '',
+          item.chunkId ? `[CHUNK_ID: ${item.chunkId}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const pageInfo = item.sourcePage
+          ? ` (Source Page ${item.sourcePage})`
+          : '';
+        return [
+          metaLine,
+          `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
+          '[SOURCE TYPE: verified_statute — Official Verified Statutory Text]',
+          item.title ? `Title: ${item.title}` : '',
+          item.textEn ? `Verified English Text: ${item.textEn}` : '',
+          item.textBn ? `Verified Bangla Text: ${item.textBn}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      })
+      .join('\n\n---\n\n');
+  } else if (totalPublishedCorpusCount === 0) {
+    contextText =
+      'NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, explicitly state that you cannot verify the applicable statutory provision because official statutory text from the Bangladesh Gazette is currently pending human verification in the database.\nProvide general practical workplace guidance without claiming verified statutory citations.';
+  } else {
+    contextText =
+      'NOTICE: Verified and Published statutory sections exist in the database, but NONE of them match or support this specific question.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, guess, or force-fit unrelated statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision for this question from the currently verified legal documents.\nProvide general practical guidance without citing unverified or non-matching section numbers.';
+  }
 
   return {
     contextText,
     fromFirestore: hasVerifiedStatutes,
+    totalPublishedCorpusCount,
+    retrievedSources,
     isUrgentSafetyQuery: expanded.isUrgentSafetyQuery,
     detectedInputScript: expanded.detectedInputScript,
     retrievalErrors,
