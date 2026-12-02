@@ -1481,16 +1481,27 @@ export async function saveLegalDocumentPagesToFirestore(params: {
           preservedOriginalOcrText: preservedOrigText,
         });
 
+        const updatePayload: Record<string, unknown> = {
+          ...fields,
+          documentId: existingData.documentId ?? safeDocId,
+          createdBy: existingData.createdBy ?? uid,
+          createdAt: existingData.createdAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if ('reviewedBy' in existingData && !fields.reviewedBy) {
+          updatePayload.reviewedBy = deleteField();
+        }
+        if ('reviewedAt' in existingData && !fields.reviewedAt) {
+          updatePayload.reviewedAt = deleteField();
+        }
+        if ('reviewNotes' in existingData && !fields.reviewNotes) {
+          updatePayload.reviewNotes = deleteField();
+        }
+
         operations.push({
           kind: 'update',
           pageId,
-          payload: {
-            ...fields,
-            documentId: existingData.documentId ?? safeDocId,
-            createdBy: existingData.createdBy ?? uid,
-            createdAt: existingData.createdAt ?? serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
+          payload: updatePayload,
         });
         updatedCount += 1;
         persistedPageIds.add(pageId);

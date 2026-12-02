@@ -18,6 +18,7 @@ export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
   }> = [
     { id: 'complaint-letter', label: 'Complaint Letter', isFeatured: true },
     { id: 'landing', label: 'Home' },
+    { id: 'legal-journey', label: 'Legal Journey' },
     { id: 'assistant', label: 'AI Assistant' },
     { id: 'faq', label: 'FAQ Library' },
     { id: 'act', label: 'Labour Act' },
@@ -31,7 +32,7 @@ export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 px-4 sm:px-6 lg:gap-6 lg:px-8">
         <button
           type="button"
           onClick={() => handleSelect('landing')}
@@ -42,7 +43,7 @@ export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600"
+          className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium text-slate-600"
         >
           {navLinks.map((link) => {
             const isActive = activePage === link.id;

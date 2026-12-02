@@ -1,6 +1,7 @@
 export type AppPage =
   | 'landing'
   | 'complaint-letter'
+  | 'legal-journey'
   | 'assistant'
   | 'faq'
   | 'act'

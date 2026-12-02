@@ -10,6 +10,7 @@ import { Navbar } from './components/Navbar';
 import { RoleAccessGate } from './components/RoleAccessGate';
 import { UserProfilePage } from './components/UserProfilePage';
 import { ComplaintLetter } from './pages/ComplaintLetter';
+import { LegalJourneyPage } from './features/legal-journey/components/LegalJourneyPage';
 import {
   DEMO_ACTIVITY_LOGS,
   DEMO_CHAPTERS,
@@ -99,6 +100,9 @@ function resolveInitialPageFromUrl(): AppPage {
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   if (pathname === '/complaint-letter') {
     return 'complaint-letter';
+  }
+  if (pathname === '/legal-journey') {
+    return 'legal-journey';
   }
   return 'landing';
 }
@@ -481,7 +485,12 @@ export default function App() {
   const handleNavigate = (page: AppPage) => {
     setActivePage(page);
     if (typeof window !== 'undefined') {
-      const targetPath = page === 'complaint-letter' ? '/complaint-letter' : '/';
+      const targetPath =
+        page === 'complaint-letter'
+          ? '/complaint-letter'
+          : page === 'legal-journey'
+          ? '/legal-journey'
+          : '/';
       if (window.location.pathname !== targetPath) {
         window.history.pushState({ page }, '', targetPath);
       }
@@ -961,6 +970,17 @@ export default function App() {
         <ComplaintLetter
           language={language}
           onLanguageChange={setLanguage}
+        />
+      );
+    }
+
+    if (activePage === 'legal-journey') {
+      return (
+        <LegalJourneyPage
+          language={language}
+          onLanguageChange={setLanguage}
+          isAuthenticated={isFirebaseAuthenticated}
+          uid={firebaseUser?.uid ?? null}
         />
       );
     }

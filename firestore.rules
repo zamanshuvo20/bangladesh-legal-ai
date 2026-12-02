@@ -372,6 +372,34 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidJourneyActivity(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'type', 'isGoal',
+          'date', 'priority', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'type', 'isGoal',
+          'date', 'time', 'locationName', 'locationAddress',
+          'visitPurpose', 'instructions', 'priority', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.title, 1, 200)
+        && isStringBounded(data.description, 0, 2000)
+        && data.type in ['hearing', 'office_visit', 'meeting', 'submission', 'follow_up', 'deadline', 'other']
+        && data.isGoal is bool
+        && data.date is string
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('time' in data) || (data.time is string && data.time.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))
+        && (!('locationName' in data) || isStringBounded(data.locationName, 1, 200))
+        && (!('locationAddress' in data) || isStringBounded(data.locationAddress, 1, 400))
+        && (!('visitPurpose' in data) || isStringBounded(data.visitPurpose, 1, 300))
+        && (!('instructions' in data) || isStringBounded(data.instructions, 1, 2000))
+        && data.priority in ['low', 'medium', 'high']
+        && data.status in ['planned', 'in_progress', 'done', 'missed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 1. users collection (PII isolated, no self role escalation)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -395,6 +423,27 @@ service cloud.firestore {
           (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'occupation', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // 1b. Personal Legal Journey activities subcollection (Strictly owner-only, NO admin access)
+    match /users/{uid}/journeyActivities/{id} {
+      allow get: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+      allow list: if isSignedIn() && request.auth.uid == uid && isValidId(uid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyActivity(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyActivity(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
     }
 
     // 2. faqs collection (Public read for published, Admin write)

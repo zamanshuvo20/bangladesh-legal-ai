@@ -89,6 +89,14 @@ import {
   type RulesParseResult,
 } from '../utils/rulesParser';
 import {
+  applyPageManualApproval,
+  countHighSeverityFlags,
+  formatPageApprovalActivityTarget,
+  formatPageReviewedStatusLabel,
+  HIGH_FLAG_REVIEW_ATTESTATION,
+  resetPageApprovalOnTextEdit,
+} from '../utils/pageApprovalAudit';
+import {
   applyCandidateRevertsInMemory,
   computeSourcePageHashes,
   detectCandidatesNeedingSourceRevert,
@@ -308,8 +316,17 @@ export function LegalDocumentManager({
 
   // In-memory session PDF & rendered visual previews (Spark plan: never stored in Firebase Storage)
   const [sessionPdfFiles, setSessionPdfFiles] = useState<Record<string, File>>({});
+  const [sessionPdfShaVerifiedByDoc, setSessionPdfShaVerifiedByDoc] = useState<
+    Record<string, boolean>
+  >({});
   const [pageVisualPreviews, setPageVisualPreviews] = useState<
     Record<string, Record<number, CachedPageVisualPreview>>
+  >({});
+  const [highFlagCheckedByPage, setHighFlagCheckedByPage] = useState<
+    Record<string, boolean>
+  >({});
+  const [pageReviewNotesByPage, setPageReviewNotesByPage] = useState<
+    Record<string, string>
   >({});
   const [isLoadingPagePreview, setIsLoadingPagePreview] = useState(false);
   const [isReRunningPageOcr, setIsReRunningPageOcr] = useState(false);
@@ -511,6 +528,31 @@ export function LegalDocumentManager({
     });
   }, [activeEditorPage]);
 
+  const activePageHighFlagCount = useMemo(
+    () => countHighSeverityFlags(activePageSuspiciousFlags),
+    [activePageSuspiciousFlags]
+  );
+  const activePageHasHighFlags = activePageHighFlagCount > 0;
+  const activePageAuditKey =
+    activeDocId && activeEditorPage
+      ? `${activeDocId}:${activeEditorPage.pageNumber}`
+      : null;
+  const activePageHighFlagChecked = activePageAuditKey
+    ? Boolean(highFlagCheckedByPage[activePageAuditKey])
+    : false;
+  const activePageReviewNotes = activePageAuditKey
+    ? pageReviewNotesByPage[activePageAuditKey] ?? activeEditorPage?.reviewNotes ?? ''
+    : '';
+  const activePageReviewedLabel = activeEditorPage
+    ? formatPageReviewedStatusLabel(activeEditorPage)
+    : null;
+  const activePageCanProveDirectComparison = Boolean(
+    activeDocId &&
+      activeSessionPdfFile &&
+      sessionPdfShaVerifiedByDoc[activeDocId] &&
+      activePageVisualPreview?.originalPreviewDataUrl?.trim()
+  );
+
   const editorPageLookup = useMemo(() => {
     return new Map(editorPages.map((p) => [p.pageNumber, p]));
   }, [editorPages]);
@@ -709,6 +751,8 @@ export function LegalDocumentManager({
     setCandidateAttestations([]);
     setConfirmVerifyCandidateId(null);
     setPendingCandidateReverts({});
+    setHighFlagCheckedByPage({});
+    setPageReviewNotesByPage({});
 
     if (!rawText.trim()) {
       setOcrWarning(
@@ -803,7 +847,7 @@ export function LegalDocumentManager({
         ocrMode: p.ocrMode,
         tableDetected: p.tableDetected,
       });
-      const nextPage: ExtractedPdfPage = {
+      const basePage: ExtractedPdfPage = {
         ...p,
         text: nextText,
         extractionMethod: 'Manual Correction',
@@ -812,9 +856,19 @@ export function LegalDocumentManager({
         corruptedReason: analysis.reason,
         suspiciousFlags: liveFlags,
       };
+      const nextPage = resetPageApprovalOnTextEdit(basePage);
       nextPage.uncertain = isUncertainOcrPage(nextPage);
       return nextPage;
     });
+    if (activeDocId) {
+      const key = `${activeDocId}:${pageNumber}`;
+      setHighFlagCheckedByPage((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
     setEditorPages(updated);
     setEditorText(buildFullTextFromPages(updated));
     if (activeDocId && stagedCandidates.some((c) => c.status === 'Verified')) {
@@ -829,44 +883,63 @@ export function LegalDocumentManager({
 
   const handleMarkPageReviewed = (pageNumber: number) => {
     const targetPage = editorPages.find((p) => p.pageNumber === pageNumber);
-    if (!targetPage) return;
-    const flags = detectSuspiciousOcrIssues({
-      text: targetPage.text,
-      ocrMode: targetPage.ocrMode,
-      tableDetected: targetPage.tableDetected,
+    if (!targetPage || !activeDocId) return;
+
+    const auditKey = `${activeDocId}:${pageNumber}`;
+    const approval = applyPageManualApproval({
+      page: targetPage,
+      adminUid: adminUid || 'admin',
+      reviewNotes:
+        pageReviewNotesByPage[auditKey] !== undefined
+          ? pageReviewNotesByPage[auditKey]
+          : targetPage.reviewNotes,
+      visualProof: {
+        hasLocalPdfForDoc: Boolean(sessionPdfFiles[activeDocId]),
+        sha256MatchedStoredFingerprint: Boolean(
+          sessionPdfShaVerifiedByDoc[activeDocId]
+        ),
+        hasRenderedOriginalPageImage: Boolean(
+          pageVisualPreviews[activeDocId]?.[pageNumber]?.originalPreviewDataUrl?.trim()
+        ),
+      },
+      highFlagChecked: Boolean(highFlagCheckedByPage[auditKey]),
     });
-    const hasHighFlag = flags.some((f) => f.severity === 'high');
-    if (hasCorruptedBanglaEncoding(targetPage.text)) {
-      setDocError(
-        `Page ${pageNumber} still contains corrupted Bijoy/glyph tokens. Correct the text in Bangla Unicode before approving.`
-      );
+
+    if (!approval.ok) {
+      setDocError(approval.error);
       return;
     }
 
     setEditorPages((prev) =>
-      prev.map((p) => {
-        if (p.pageNumber !== pageNumber) return p;
-        const analysis = analyzePageEncodingQuality({
-          pageNumber,
-          text: p.text,
-        });
-        const reviewed: ExtractedPdfPage = {
-          ...p,
-          extractionMethod: 'Manual Correction',
-          hasCorruptedBangla: analysis.hasCorruptedBangla,
-          needsOcrFallback: analysis.needsOcrFallback,
-          corruptedReason: analysis.reason,
-          suspiciousFlags: flags,
-          uncertain: false,
-        };
-        return reviewed;
+      prev.map((p) => (p.pageNumber === pageNumber ? approval.updatedPage : p))
+    );
+
+    onRecordDocumentActivity?.(
+      `Approved page ${pageNumber} (${
+        approval.visualVerificationState === 'directly_compared'
+          ? 'visually compared'
+          : 'NOT visually compared'
+      })`,
+      formatPageApprovalActivityTarget({
+        adminUid: adminUid || 'admin',
+        documentId: activeDocId,
+        pageNumber,
+        visualVerificationState: approval.visualVerificationState,
+        highFlagCount: approval.highFlagCount,
       })
     );
+
     setDocError(null);
+    const visualNote =
+      approval.visualVerificationState === 'directly_compared'
+        ? 'Visually compared against matching local PDF.'
+        : 'Marked NOT visually compared (requires matching local PDF + SHA-256 + rendered page image for candidate verification).';
     setDocSuccess(
-      hasHighFlag
-        ? `Page ${pageNumber} marked as Manual Correction (note: ${flags.length} advisory flag(s) remain visible — double-check against original before saving).`
-        : `Page ${pageNumber} approved as Manual Correction. Click "Save Text Corrections" to persist to Firestore.`
+      `Page ${pageNumber} approved in-memory only (${visualNote})${
+        approval.highFlagCount > 0
+          ? ` Verified with ${approval.highFlagCount} HIGH flag(s) acknowledged.`
+          : ''
+      } Click "Save Text Corrections" to persist to Firestore.`
     );
   };
 
@@ -893,19 +966,30 @@ export function LegalDocumentManager({
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('');
 
-      if (activeDocument?.fileSha256 && activeDocument.fileSha256.trim().length > 0) {
-        if (activeDocument.fileSha256.trim().toLowerCase() !== attachedSha256.toLowerCase()) {
+      const storedSha = activeDocument?.fileSha256?.trim() ?? '';
+      if (storedSha.length > 0) {
+        if (storedSha.toLowerCase() !== attachedSha256.toLowerCase()) {
           setDocError(
-            `SHA-256 hash mismatch: The attached PDF ("${file.name}") does not match Document "${activeDocument.actName}" (${activeDocument.fileName}) original file fingerprint (Expected: ${activeDocument.fileSha256.slice(0, 12)}..., Got: ${attachedSha256.slice(0, 12)}...). Attachment rejected.`
+            `SHA-256 hash mismatch: The attached PDF ("${file.name}") does not match Document "${activeDocument?.actName ?? activeDocId}" (${activeDocument?.fileName ?? ''}) original file fingerprint (Expected: ${storedSha.slice(0, 12)}..., Got: ${attachedSha256.slice(0, 12)}...). Attachment rejected.`
           );
           return;
         }
       }
 
+      const shaMatchedStored =
+        storedSha.length > 0 &&
+        storedSha.toLowerCase() === attachedSha256.toLowerCase();
+
       setSessionPdfFiles((prev) => ({ ...prev, [activeDocId]: file }));
+      setSessionPdfShaVerifiedByDoc((prev) => ({
+        ...prev,
+        [activeDocId]: shaMatchedStored,
+      }));
       setShowVisualComparison(true);
       setDocSuccess(
-        `Attached matching PDF "${file.name}" (SHA-256: ${attachedSha256.slice(0, 12)}...) for side-by-side visual comparison and page re-OCR.`
+        shaMatchedStored
+          ? `Attached matching PDF "${file.name}" (SHA-256 verified: ${attachedSha256.slice(0, 12)}...) for side-by-side visual comparison and page re-OCR.`
+          : `Attached PDF "${file.name}" for visual inspection, but this document has no stored fileSha256 fingerprint — page approvals will remain NOT visually compared.`
       );
     } catch (err) {
       setDocError('Failed to compute or verify PDF SHA-256 hash.');
@@ -953,7 +1037,17 @@ export function LegalDocumentManager({
         }));
       }
 
-      const updated = mergeOcrResultsIntoPages(editorPages, [res]);
+      const merged = mergeOcrResultsIntoPages(editorPages, [res]);
+      const updated = merged.map((p) =>
+        p.pageNumber === pageNumber ? resetPageApprovalOnTextEdit(p) : p
+      );
+      setHighFlagCheckedByPage((prev) => {
+        const key = `${activeDocId}:${pageNumber}`;
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       setEditorPages(updated);
       setEditorText(buildFullTextFromPages(updated));
       if (stagedCandidates.some((c) => c.status === 'Verified')) {
@@ -980,13 +1074,17 @@ export function LegalDocumentManager({
     setEditorText(nextFullText);
     const prevByPage = new Map(editorPages.map((p) => [p.pageNumber, p]));
     const nextRaw = splitTextIntoPages(nextFullText);
+    const changedPageNums: number[] = [];
     const updated = nextRaw.map((p) => {
       const prev = prevByPage.get(p.pageNumber);
       const changed = prev ? prev.text.trim() !== p.text.trim() : true;
+      if (changed) {
+        changedPageNums.push(p.pageNumber);
+      }
       const method: PageExtractionMethod = changed
         ? 'Manual Correction'
         : prev?.extractionMethod ?? 'Native PDF Text';
-      const nextPage: ExtractedPdfPage = {
+      const basePage: ExtractedPdfPage = {
         ...p,
         extractionMethod: method,
         ocrConfidence: prev?.ocrConfidence,
@@ -995,10 +1093,31 @@ export function LegalDocumentManager({
         dpi: prev?.dpi,
         hadCorruptedNativeText:
           prev?.hadCorruptedNativeText ?? p.hadCorruptedNativeText,
+        reviewedBy: prev?.reviewedBy,
+        reviewedAt: prev?.reviewedAt,
+        visualVerificationState: prev?.visualVerificationState,
+        reviewNotes: prev?.reviewNotes,
       };
+      const nextPage = changed
+        ? resetPageApprovalOnTextEdit(basePage)
+        : basePage;
       nextPage.uncertain = isUncertainOcrPage(nextPage);
       return nextPage;
     });
+    if (activeDocId && changedPageNums.length > 0) {
+      setHighFlagCheckedByPage((prev) => {
+        let mutated = false;
+        const next = { ...prev };
+        for (const pNum of changedPageNums) {
+          const key = `${activeDocId}:${pNum}`;
+          if (next[key]) {
+            delete next[key];
+            mutated = true;
+          }
+        }
+        return mutated ? next : prev;
+      });
+    }
     setEditorPages(updated);
     if (activeDocId && stagedCandidates.some((c) => c.status === 'Verified')) {
       void runCandidateSourceSafetyCheckAndRevert(
@@ -1168,6 +1287,10 @@ export function LegalDocumentManager({
 
       // Keep the uploaded File in session memory only (never Firebase Storage) for side-by-side visual verification
       setSessionPdfFiles((prev) => ({ ...prev, [docId]: selectedFile }));
+      setSessionPdfShaVerifiedByDoc((prev) => ({
+        ...prev,
+        [docId]: Boolean(extracted.fileSha256?.trim()),
+      }));
 
       const finalFullText = buildFullTextFromPages(finalPages);
       const parsedAfterOcr = parseExtractedLegalPages(finalPages, {
@@ -2962,8 +3085,28 @@ export function LegalDocumentManager({
                             Pending Verification
                           </span>
                         )}
+
+                        {activePageReviewedLabel && (
+                          <span
+                            className={`rounded px-2 py-0.5 font-semibold ${
+                              activeEditorPage.visualVerificationState ===
+                              'directly_compared'
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {activePageReviewedLabel}
+                          </span>
+                        )}
                       </div>
                     </div>
+
+                    {activeEditorPage.reviewNotes && (
+                      <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
+                        <span className="font-semibold text-navy-900">Review Notes: </span>
+                        {activeEditorPage.reviewNotes}
+                      </div>
+                    )}
 
                     {/* Side-by-Side Visual Comparison & Page Text Grid */}
                     <div
@@ -3202,22 +3345,84 @@ export function LegalDocumentManager({
                           />
                         </div>
 
-                        {activeEditorPage.extractionMethod !== 'Manual Correction' && (
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] text-slate-500">
-                              {activeEditorPage.extractionMethod === 'OCR'
-                                ? 'High raw OCR confidence does not guarantee legal accuracy. Compare against the original page before approving.'
-                                : 'Native PDF text still requires visual comparison against the original Gazette page before rule candidate verification.'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleMarkPageReviewed(activeEditorPage.pageNumber)
-                              }
-                              className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
-                            >
-                              Approve Page Text (Manual Verification)
-                            </button>
+                        {(activeEditorPage.extractionMethod !== 'Manual Correction' ||
+                          activeEditorPage.uncertain === true ||
+                          !activeEditorPage.reviewedBy ||
+                          !activeEditorPage.reviewedAt ||
+                          activeEditorPage.visualVerificationState !==
+                            'directly_compared') && (
+                          <div className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-600">
+                                {activePageCanProveDirectComparison
+                                  ? 'Matching local PDF attached (SHA-256 verified) and this page image is rendered — approving will record Visual Comparison.'
+                                  : 'No matching local PDF + SHA-256 + rendered page image in this session — approving now will record NOT visually compared and will NOT unlock candidate verification.'}
+                              </span>
+                            </div>
+
+                            <div>
+                              <label
+                                htmlFor="editor-page-review-notes"
+                                className="block text-[11px] font-medium text-slate-700"
+                              >
+                                Optional Page Review Notes
+                              </label>
+                              <input
+                                id="editor-page-review-notes"
+                                type="text"
+                                maxLength={2000}
+                                value={activePageReviewNotes}
+                                onChange={(e) => {
+                                  if (!activePageAuditKey) return;
+                                  const val = e.target.value;
+                                  setPageReviewNotesByPage((prev) => ({
+                                    ...prev,
+                                    [activePageAuditKey]: val,
+                                  }));
+                                }}
+                                placeholder="Optional verification note (e.g., compared against printed Gazette page)"
+                                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-900 focus:border-blue-700 focus:outline-none"
+                              />
+                            </div>
+
+                            {activePageHasHighFlags && (
+                              <label className="flex cursor-pointer items-start gap-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-900">
+                                <input
+                                  type="checkbox"
+                                  checked={activePageHighFlagChecked}
+                                  onChange={(e) => {
+                                    if (!activePageAuditKey) return;
+                                    const checked = e.target.checked;
+                                    setHighFlagCheckedByPage((prev) => ({
+                                      ...prev,
+                                      [activePageAuditKey]: checked,
+                                    }));
+                                  }}
+                                  className="mt-0.5 h-3.5 w-3.5 rounded border-red-300 text-red-700 focus:ring-red-600"
+                                />
+                                <span>
+                                  {HIGH_FLAG_REVIEW_ATTESTATION} ({activePageHighFlagCount} HIGH flag(s) on this page)
+                                </span>
+                              </label>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-amber-800">
+                                In-memory only: click &ldquo;Save Text Corrections&rdquo; below to persist page approval to Firestore.
+                              </span>
+                              <button
+                                type="button"
+                                disabled={
+                                  activePageHasHighFlags && !activePageHighFlagChecked
+                                }
+                                onClick={() =>
+                                  handleMarkPageReviewed(activeEditorPage.pageNumber)
+                                }
+                                className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                Approve Page Text (Manual Verification)
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -4567,7 +4772,11 @@ export function LegalDocumentManager({
                                         }`}
                                       >
                                         {ps.approved
-                                          ? 'Manual Correction · Approved'
+                                          ? 'Manual Correction · Visually Compared · Approved'
+                                          : ps.exists &&
+                                            ps.extractionMethod === 'Manual Correction' &&
+                                            !ps.uncertain
+                                          ? 'Manual Correction · NOT Visually Compared'
                                           : ps.exists
                                           ? `${ps.extractionMethod ?? 'Unknown'}${
                                               ps.uncertain ? ' · Uncertain' : ''

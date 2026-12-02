@@ -508,6 +508,8 @@ export interface CandidateVerificationEligibility {
     exists: boolean;
     extractionMethod?: string;
     uncertain: boolean;
+    visualVerificationState?: string;
+    reviewedBy?: string;
     approved: boolean;
   }>;
   missingAttestations: CandidateAttestation[];
@@ -525,17 +527,29 @@ export function evaluateCandidateVerificationEligibility(params: {
   const sourcePageStatuses = params.candidate.sourcePageNumbers.map(
     (pageNumber) => {
       const page = params.pageLookup.get(pageNumber);
+      const hasReviewer = Boolean(
+        page &&
+          typeof page.reviewedBy === 'string' &&
+          page.reviewedBy.trim().length > 0
+      );
+      const isDirectlyCompared = Boolean(
+        page && page.visualVerificationState === 'directly_compared'
+      );
       const approved = Boolean(
         page &&
           page.extractionMethod === 'Manual Correction' &&
           page.uncertain !== true &&
-          (page.text ?? '').trim().length > 0
+          (page.text ?? '').trim().length > 0 &&
+          isDirectlyCompared &&
+          hasReviewer
       );
       return {
         pageNumber,
         exists: Boolean(page),
         extractionMethod: page?.extractionMethod,
         uncertain: Boolean(page?.uncertain),
+        visualVerificationState: page?.visualVerificationState,
+        reviewedBy: page?.reviewedBy,
         approved,
       };
     }
@@ -558,13 +572,25 @@ export function evaluateCandidateVerificationEligibility(params: {
   if (params.candidate.status === 'Verified') {
     blockReason = 'Candidate is already marked Verified.';
   } else if (!liveSourcePagesApproved) {
-    const unapprovedPages = sourcePageStatuses
-      .filter((s) => !s.approved)
+    const unapprovedStatuses = sourcePageStatuses.filter((s) => !s.approved);
+    const unapprovedPages = unapprovedStatuses.map((s) => s.pageNumber);
+    const notVisuallyComparedPages = unapprovedStatuses
+      .filter(
+        (s) =>
+          s.exists &&
+          s.extractionMethod === 'Manual Correction' &&
+          !s.uncertain &&
+          (s.visualVerificationState !== 'directly_compared' || !s.reviewedBy?.trim())
+      )
       .map((s) => s.pageNumber);
-    blockReason =
-      unapprovedPages.length > 0
-        ? `Cannot verify candidate until all source pages are approved as Manual Correction (not uncertain): pending page(s) ${unapprovedPages.join(', ')}.`
-        : 'Cannot verify candidate without approved source pages.';
+    if (notVisuallyComparedPages.length > 0) {
+      blockReason = `Cannot verify candidate until all source pages are visually compared against the matching local PDF (directly_compared with reviewer UID): page(s) ${notVisuallyComparedPages.join(', ')} missing visual comparison approval.`;
+    } else {
+      blockReason =
+        unapprovedPages.length > 0
+          ? `Cannot verify candidate until all source pages are approved as Manual Correction (not uncertain, visually compared with reviewer UID): pending page(s) ${unapprovedPages.join(', ')}.`
+          : 'Cannot verify candidate without approved source pages.';
+    }
   } else if (missingAttestations.length > 0) {
     blockReason = `Tick all ${REQUIRED_CANDIDATE_ATTESTATIONS.length} attestation checkboxes before verifying (${missingAttestations.length} remaining).`;
   }
@@ -591,7 +617,7 @@ export interface CandidateSourceRevertInfo {
 
 /**
  * Safety downgrade check ONLY: inspects 'Verified' candidates and detects if any source page text
- * changed (or returned to unapproved/uncertain) compared to verified sourcePageHashes.
+ * changed (or returned to unapproved/uncertain/not_visually_reviewed) compared to verified sourcePageHashes.
  * Never upgrades 'Pending Verification' to 'Verified'.
  */
 export function detectCandidatesNeedingSourceRevert(
@@ -634,6 +660,14 @@ export function detectCandidatesNeedingSourceRevert(
         changedPages.push(pageNum);
         reasons.push(
           `Page ${pageNum} extraction method is "${page.extractionMethod ?? 'unknown'}" (no longer Manual Correction)`
+        );
+      } else if (
+        page.visualVerificationState !== 'directly_compared' ||
+        !page.reviewedBy?.trim()
+      ) {
+        changedPages.push(pageNum);
+        reasons.push(
+          `Page ${pageNum} no longer has directly_compared visual approval with reviewer UID`
         );
       }
     }

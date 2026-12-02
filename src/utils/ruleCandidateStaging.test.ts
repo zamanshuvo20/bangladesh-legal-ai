@@ -252,14 +252,25 @@ test('batch chunking splits > 500 candidates into Firestore-safe batches strictl
   assert.equal(customSplit.length, 1); // capped safely <= 499
 });
 
-test('evaluateCandidateVerificationEligibility enforces ALL source pages Manual Correction + not uncertain + all 4 attestations', () => {
+test('evaluateCandidateVerificationEligibility enforces ALL source pages Manual Correction + not uncertain + directly_compared + reviewedBy + all 4 attestations', () => {
   const candidate = {
     status: 'Pending Verification' as const,
     sourcePageNumbers: [3, 4],
   };
 
   const mixedPages = new Map<number, ExtractedPdfPage>([
-    [3, { pageNumber: 3, text: 'Page 3 text', extractionMethod: 'Manual Correction', uncertain: false }],
+    [
+      3,
+      {
+        pageNumber: 3,
+        text: 'Page 3 text',
+        extractionMethod: 'Manual Correction',
+        uncertain: false,
+        visualVerificationState: 'directly_compared',
+        reviewedBy: 'admin-1',
+        reviewedAt: '2026-12-02T09:00:00Z',
+      },
+    ],
     [4, { pageNumber: 4, text: 'Page 4 text', extractionMethod: 'OCR', uncertain: false }],
   ]);
 
@@ -294,6 +305,8 @@ test('evaluateCandidateVerificationEligibility enforces ALL source pages Manual 
     text: 'Page 4 text',
     extractionMethod: 'Manual Correction',
     uncertain: true,
+    visualVerificationState: 'directly_compared',
+    reviewedBy: 'admin-1',
   });
   assert.equal(
     evaluateCandidateVerificationEligibility({
@@ -304,12 +317,51 @@ test('evaluateCandidateVerificationEligibility enforces ALL source pages Manual 
     false
   );
 
-  // Blocked if missing 1 of 4 attestations even when all pages approved
+  // Blocked if page 4 is Manual Correction + !uncertain BUT visualVerificationState is 'not_visually_reviewed'
   mixedPages.set(4, {
     pageNumber: 4,
     text: 'Page 4 text',
     extractionMethod: 'Manual Correction',
     uncertain: false,
+    visualVerificationState: 'not_visually_reviewed',
+    reviewedBy: 'admin-1',
+    reviewedAt: '2026-12-02T09:05:00Z',
+  });
+  const blockedNotVisuallyCompared = evaluateCandidateVerificationEligibility({
+    candidate,
+    pageLookup: mixedPages,
+    attestationsChecked: [...REQUIRED_CANDIDATE_ATTESTATIONS],
+  });
+  assert.equal(blockedNotVisuallyCompared.eligible, false);
+  assert.equal(blockedNotVisuallyCompared.liveSourcePagesApproved, false);
+  assert.match(blockedNotVisuallyCompared.blockReason ?? '', /visually compared/i);
+
+  // Blocked if page 4 is directly_compared BUT missing reviewedBy
+  mixedPages.set(4, {
+    pageNumber: 4,
+    text: 'Page 4 text',
+    extractionMethod: 'Manual Correction',
+    uncertain: false,
+    visualVerificationState: 'directly_compared',
+  });
+  assert.equal(
+    evaluateCandidateVerificationEligibility({
+      candidate,
+      pageLookup: mixedPages,
+      attestationsChecked: [...REQUIRED_CANDIDATE_ATTESTATIONS],
+    }).eligible,
+    false
+  );
+
+  // Blocked if missing 1 of 4 attestations even when all pages approved with directly_compared + reviewedBy
+  mixedPages.set(4, {
+    pageNumber: 4,
+    text: 'Page 4 text',
+    extractionMethod: 'Manual Correction',
+    uncertain: false,
+    visualVerificationState: 'directly_compared',
+    reviewedBy: 'admin-1',
+    reviewedAt: '2026-12-02T09:10:00Z',
   });
   const missingOne = evaluateCandidateVerificationEligibility({
     candidate,
@@ -319,7 +371,7 @@ test('evaluateCandidateVerificationEligibility enforces ALL source pages Manual 
   assert.equal(missingOne.eligible, false);
   assert.equal(missingOne.missingAttestations.length, 1);
 
-  // Eligible ONLY when both source pages are Manual Correction & !uncertain AND all 4 attestations checked
+  // Eligible ONLY when both source pages are Manual Correction & !uncertain & directly_compared & reviewedBy AND all 4 attestations checked
   const ready = evaluateCandidateVerificationEligibility({
     candidate,
     pageLookup: mixedPages,
@@ -332,8 +384,24 @@ test('evaluateCandidateVerificationEligibility enforces ALL source pages Manual 
 
 test('detectCandidatesNeedingSourceRevert & applyCandidateRevertsInMemory auto-revert Verified candidates on source edit/unapproval and NEVER auto-upgrade Pending', () => {
   const pages: ExtractedPdfPage[] = [
-    { pageNumber: 10, text: 'Page 10 approved text', extractionMethod: 'Manual Correction', uncertain: false },
-    { pageNumber: 11, text: 'Page 11 approved text', extractionMethod: 'Manual Correction', uncertain: false },
+    {
+      pageNumber: 10,
+      text: 'Page 10 approved text',
+      extractionMethod: 'Manual Correction',
+      uncertain: false,
+      visualVerificationState: 'directly_compared',
+      reviewedBy: 'admin-1',
+      reviewedAt: '2026-12-02T09:00:00Z',
+    },
+    {
+      pageNumber: 11,
+      text: 'Page 11 approved text',
+      extractionMethod: 'Manual Correction',
+      uncertain: false,
+      visualVerificationState: 'directly_compared',
+      reviewedBy: 'admin-1',
+      reviewedAt: '2026-12-02T09:01:00Z',
+    },
   ];
   const lookup = new Map(pages.map((p) => [p.pageNumber, p]));
   const hashes = computeSourcePageHashes([10, 11], lookup);
@@ -395,6 +463,23 @@ test('detectCandidatesNeedingSourceRevert & applyCandidateRevertsInMemory auto-r
 
   // Matching pages -> 0 reverts, Pending stays Pending (never auto-upgraded!)
   assert.equal(detectCandidatesNeedingSourceRevert(candidates, pages).length, 0);
+
+  // Losing directly_compared / reviewedBy even with same hash -> triggers revert
+  const unreviewedPages: ExtractedPdfPage[] = [
+    pages[0],
+    {
+      ...pages[1],
+      visualVerificationState: 'not_visually_reviewed',
+      reviewedBy: undefined,
+      reviewedAt: undefined,
+    },
+  ];
+  const visualReverts = detectCandidatesNeedingSourceRevert(
+    candidates,
+    unreviewedPages
+  );
+  assert.equal(visualReverts.length, 1);
+  assert.match(visualReverts[0].revertReason, /directly_compared/i);
 
   // Edit Page 11 text -> Rule 5 reverts to Pending Verification with revertReason
   const editedPages: ExtractedPdfPage[] = [
