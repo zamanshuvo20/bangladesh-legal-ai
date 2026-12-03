@@ -1,4 +1,4 @@
-import { Plus, Trash2, X } from 'lucide-react';
+import { Plus, Trash2, UserPlus, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Language } from '../../../types/legal';
 import { JOURNEY_COPY } from '../i18n';
@@ -12,12 +12,14 @@ import {
   VISIT_PLACE_NAME_MAX_LENGTH,
   VISIT_PURPOSE_MAX_LENGTH,
   getLocalTodayDateString,
+  isPersonNameAlreadySaved,
   validateVisitInput,
   type VisitValidationResult,
 } from '../journeyUtils';
 import {
   JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyVisitInput,
+  type JourneyPerson,
   type JourneyPlace,
   type JourneyVisit,
   type JourneyVisitOutcome,
@@ -29,30 +31,53 @@ export interface VisitPrefillDraft {
   activityId?: string;
   visitDate?: string;
   purpose?: string;
+  personId?: string;
+  personMet?: string;
+  personRole?: string;
+}
+
+export interface SavePersonFromVisitDraft {
+  name: string;
+  role?: string;
+  placeId?: string;
+  placeName?: string;
 }
 
 interface VisitFormModalProps {
   open: boolean;
   language: Language;
   places: ReadonlyArray<JourneyPlace>;
+  people?: ReadonlyArray<JourneyPerson>;
   initialVisit: JourneyVisit | null;
   prefillDraft?: VisitPrefillDraft | null;
+  linkedPersonOverride?: {
+    personId: string;
+    name: string;
+    role?: string;
+  } | null;
+  pauseEscape?: boolean;
   submitting: boolean;
   onClose: () => void;
   onSubmit: (input: CreateJourneyVisitInput) => Promise<void>;
+  onSavePersonFromVisit?: (draft: SavePersonFromVisitDraft) => void;
 }
 
 const CUSTOM_PLACE_VALUE = '__custom__';
+const CUSTOM_PERSON_VALUE = '__custom_person__';
 
 export function VisitFormModal({
   open,
   language,
   places,
+  people = [],
   initialVisit,
   prefillDraft,
+  linkedPersonOverride,
+  pauseEscape = false,
   submitting,
   onClose,
   onSubmit,
+  onSavePersonFromVisit,
 }: VisitFormModalProps) {
   const copy = JOURNEY_COPY[language];
   const isEditing = Boolean(initialVisit);
@@ -64,6 +89,8 @@ export function VisitFormModal({
   const [visitDate, setVisitDate] = useState(getLocalTodayDateString());
   const [visitTime, setVisitTime] = useState('');
   const [outcome, setOutcome] = useState<JourneyVisitOutcome>('completed');
+  const [selectedPersonOption, setSelectedPersonOption] =
+    useState<string>(CUSTOM_PERSON_VALUE);
   const [personMet, setPersonMet] = useState('');
   const [personRole, setPersonRole] = useState('');
   const [purpose, setPurpose] = useState('');
@@ -91,6 +118,12 @@ export function VisitFormModal({
       setVisitDate(initialVisit.visitDate);
       setVisitTime(initialVisit.visitTime ?? '');
       setOutcome(initialVisit.outcome);
+      const matchedPerson = initialVisit.personId
+        ? people.find((p) => p.id === initialVisit.personId)
+        : undefined;
+      setSelectedPersonOption(
+        matchedPerson ? matchedPerson.id : CUSTOM_PERSON_VALUE
+      );
       setPersonMet(initialVisit.personMet ?? '');
       setPersonRole(initialVisit.personRole ?? '');
       setPurpose(initialVisit.purpose ?? '');
@@ -119,8 +152,16 @@ export function VisitFormModal({
       setVisitDate(prefillDraft?.visitDate || getLocalTodayDateString());
       setVisitTime('');
       setOutcome('completed');
-      setPersonMet('');
-      setPersonRole('');
+
+      const draftPersonId = prefillDraft?.personId ?? '';
+      const matchedPerson = draftPersonId
+        ? people.find((p) => p.id === draftPersonId)
+        : undefined;
+      setSelectedPersonOption(
+        matchedPerson ? matchedPerson.id : CUSTOM_PERSON_VALUE
+      );
+      setPersonMet(matchedPerson?.name ?? prefillDraft?.personMet ?? '');
+      setPersonRole(matchedPerson?.role ?? prefillDraft?.personRole ?? '');
       setPurpose(prefillDraft?.purpose ?? '');
       setDiscussion('');
       setDocumentsSubmitted([]);
@@ -132,10 +173,19 @@ export function VisitFormModal({
     setReceivedDraft('');
     setErrors({});
     setSubmitError(null);
-  }, [open, initialVisit, prefillDraft, places]);
+  }, [open, initialVisit, prefillDraft]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !linkedPersonOverride) return;
+    setSelectedPersonOption(linkedPersonOverride.personId);
+    setPersonMet(linkedPersonOverride.name);
+    if (linkedPersonOverride.role) {
+      setPersonRole(linkedPersonOverride.role);
+    }
+  }, [open, linkedPersonOverride]);
+
+  useEffect(() => {
+    if (!open || pauseEscape) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submitting) {
         onClose();
@@ -143,7 +193,7 @@ export function VisitFormModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, submitting, onClose]);
+  }, [open, pauseEscape, submitting, onClose]);
 
   if (!open) return null;
 
@@ -158,6 +208,18 @@ export function VisitFormModal({
     const chosen = places.find((p) => p.id === val);
     if (chosen) {
       setPlaceName(chosen.name);
+    }
+  };
+
+  const handlePersonPickerChange = (val: string) => {
+    setSelectedPersonOption(val);
+    if (val === CUSTOM_PERSON_VALUE) {
+      return;
+    }
+    const chosen = people.find((p) => p.id === val);
+    if (chosen) {
+      setPersonMet(chosen.name);
+      setPersonRole(chosen.role ?? '');
     }
   };
 
@@ -204,6 +266,10 @@ export function VisitFormModal({
       activityId,
       visitDate,
       visitTime,
+      personId:
+        selectedPersonOption !== CUSTOM_PERSON_VALUE
+          ? selectedPersonOption
+          : '',
       personMet,
       personRole,
       purpose,
@@ -424,42 +490,111 @@ export function VisitFormModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
               <div>
                 <label
-                  htmlFor="journey-visit-person"
+                  htmlFor="journey-visit-person-picker"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  {copy.visits.personMetLabel}
+                  {copy.people.visitPersonPickerLabel}
                 </label>
-                <input
-                  id="journey-visit-person"
-                  type="text"
-                  maxLength={VISIT_PERSON_NAME_MAX_LENGTH}
-                  value={personMet}
-                  onChange={(e) => setPersonMet(e.target.value)}
-                  placeholder={copy.visits.personMetPlaceholder}
-                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
+                <select
+                  id="journey-visit-person-picker"
+                  value={selectedPersonOption}
+                  onChange={(e) => handlePersonPickerChange(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                >
+                  <option value={CUSTOM_PERSON_VALUE}>
+                    {copy.people.visitTypeNameOption}
+                  </option>
+                  {people.map((person) => (
+                    <option key={person.id} value={person.id}>
+                      {person.name}
+                      {person.role ? ` — ${person.role}` : ''}
+                    </option>
+                  ))}
+                </select>
+                {people.length > 0 && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {copy.people.savedPersonLinkedHint}
+                  </p>
+                )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="journey-visit-person-role"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  {copy.visits.personRoleLabel}
-                </label>
-                <input
-                  id="journey-visit-person-role"
-                  type="text"
-                  maxLength={VISIT_PERSON_ROLE_MAX_LENGTH}
-                  value={personRole}
-                  onChange={(e) => setPersonRole(e.target.value)}
-                  placeholder={copy.visits.personRolePlaceholder}
-                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="journey-visit-person"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {copy.visits.personMetLabel}
+                  </label>
+                  <input
+                    id="journey-visit-person"
+                    type="text"
+                    maxLength={VISIT_PERSON_NAME_MAX_LENGTH}
+                    value={personMet}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      setPersonMet(nextName);
+                      if (selectedPersonOption !== CUSTOM_PERSON_VALUE) {
+                        const chosen = people.find(
+                          (p) => p.id === selectedPersonOption
+                        );
+                        if (chosen && chosen.name !== nextName) {
+                          setSelectedPersonOption(CUSTOM_PERSON_VALUE);
+                        }
+                      }
+                    }}
+                    placeholder={copy.visits.personMetPlaceholder}
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="journey-visit-person-role"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {copy.visits.personRoleLabel}
+                  </label>
+                  <input
+                    id="journey-visit-person-role"
+                    type="text"
+                    maxLength={VISIT_PERSON_ROLE_MAX_LENGTH}
+                    value={personRole}
+                    onChange={(e) => setPersonRole(e.target.value)}
+                    placeholder={copy.visits.personRolePlaceholder}
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
               </div>
+
+              {onSavePersonFromVisit &&
+                selectedPersonOption === CUSTOM_PERSON_VALUE &&
+                personMet.trim().length > 0 &&
+                !isPersonNameAlreadySaved(people, personMet) && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSavePersonFromVisit({
+                          name: personMet.trim(),
+                          role: personRole.trim() || undefined,
+                          placeId:
+                            selectedPlaceOption !== CUSTOM_PLACE_VALUE
+                              ? selectedPlaceOption
+                              : undefined,
+                          placeName: placeName.trim() || undefined,
+                        })
+                      }
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-700 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{copy.people.savePersonToContacts}</span>
+                    </button>
+                  </div>
+                )}
             </div>
 
             <div>

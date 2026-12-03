@@ -1,17 +1,21 @@
 import type { Language } from '../../types/legal';
 import {
   JOURNEY_ACTIVITY_TYPES,
+  JOURNEY_PERSON_RELATIONS,
   JOURNEY_PLACE_TYPES,
   JOURNEY_PRIORITIES,
   JOURNEY_STATUSES,
   JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyActivityInput,
+  type CreateJourneyPersonInput,
   type CreateJourneyPlaceInput,
   type CreateJourneyVisitInput,
   type JourneyActivity,
   type JourneyDashboardCounts,
   type JourneyDateGroup,
   type JourneyFilters,
+  type JourneyPerson,
+  type JourneyPersonFilters,
   type JourneyPlace,
   type JourneyPlaceFilters,
   type JourneyTimelineSections,
@@ -459,6 +463,7 @@ export interface VisitValidationResult {
     activityId?: string;
     visitDate: string;
     visitTime?: string;
+    personId?: string;
     personMet?: string;
     personRole?: string;
     purpose?: string;
@@ -538,6 +543,13 @@ export function validateVisitInput(
       ? rawActivityId
       : undefined;
 
+  const rawPersonId =
+    typeof input.personId === 'string' ? input.personId.trim() : '';
+  const personId =
+    rawPersonId && PLACE_DATE_TIME_ID_REGEX.test(rawPersonId)
+      ? rawPersonId
+      : undefined;
+
   const personMet = sanitizeOptionalText(
     input.personMet,
     VISIT_PERSON_NAME_MAX_LENGTH
@@ -565,6 +577,7 @@ export function validateVisitInput(
       ...(activityId ? { activityId } : {}),
       visitDate,
       ...(visitTime ? { visitTime } : {}),
+      ...(personId ? { personId } : {}),
       ...(personMet ? { personMet } : {}),
       ...(personRole ? { personRole } : {}),
       ...(purpose ? { purpose } : {}),
@@ -739,4 +752,173 @@ export function buildPrefillActivityFromVisit(
     priority: 'medium',
     status: 'planned',
   };
+}
+
+// =============================================================================
+// Phase 3: People (Contacts) + Meeting History Pure Logic
+// =============================================================================
+
+export const PERSON_NAME_MAX_LENGTH = 200;
+export const PERSON_ROLE_MAX_LENGTH = 200;
+export const PERSON_PLACE_NAME_MAX_LENGTH = 200;
+export const PERSON_PHONE_MAX_LENGTH = 40;
+export const PERSON_EMAIL_MAX_LENGTH = 200;
+export const PERSON_NOTES_MAX_LENGTH = 2000;
+
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export interface PersonValidationResult {
+  valid: boolean;
+  errors: {
+    name?: string;
+    relation?: string;
+    email?: string;
+  };
+  normalized?: {
+    name: string;
+    role?: string;
+    relation: CreateJourneyPersonInput['relation'];
+    placeId?: string;
+    placeName?: string;
+    phone?: string;
+    email?: string;
+    notes?: string;
+  };
+}
+
+export function validatePersonInput(
+  input: CreateJourneyPersonInput,
+  lang: Language = 'en'
+): PersonValidationResult {
+  const errors: PersonValidationResult['errors'] = {};
+
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!name) {
+    errors.name =
+      lang === 'bn'
+        ? 'ব্যক্তির নাম অবশ্যই লিখতে হবে।'
+        : 'Person name is required.';
+  } else if (name.length > PERSON_NAME_MAX_LENGTH) {
+    errors.name =
+      lang === 'bn'
+        ? `নাম ${PERSON_NAME_MAX_LENGTH} অক্ষরের মধ্যে হতে হবে।`
+        : `Name must be ${PERSON_NAME_MAX_LENGTH} characters or fewer.`;
+  }
+
+  if (!JOURNEY_PERSON_RELATIONS.includes(input.relation)) {
+    errors.relation =
+      lang === 'bn'
+        ? 'সঠিক সম্পর্ক / শ্রেণি নির্বাচন করুন।'
+        : 'Select a valid relation category.';
+  }
+
+  const rawEmail = typeof input.email === 'string' ? input.email.trim() : '';
+  if (rawEmail) {
+    if (rawEmail.length > PERSON_EMAIL_MAX_LENGTH) {
+      errors.email =
+        lang === 'bn'
+          ? `ইমেইল ${PERSON_EMAIL_MAX_LENGTH} অক্ষরের মধ্যে হতে হবে।`
+          : `Email must be ${PERSON_EMAIL_MAX_LENGTH} characters or fewer.`;
+    } else if (!EMAIL_FORMAT_REGEX.test(rawEmail)) {
+      errors.email =
+        lang === 'bn'
+          ? 'সঠিক ইমেইল ঠিকানা লিখুন।'
+          : 'Enter a valid email address.';
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { valid: false, errors };
+  }
+
+  const rawPlaceId =
+    typeof input.placeId === 'string' ? input.placeId.trim() : '';
+  const placeId =
+    rawPlaceId && PLACE_DATE_TIME_ID_REGEX.test(rawPlaceId)
+      ? rawPlaceId
+      : undefined;
+
+  const role = sanitizeOptionalText(input.role, PERSON_ROLE_MAX_LENGTH);
+  const placeName = sanitizeOptionalText(
+    input.placeName,
+    PERSON_PLACE_NAME_MAX_LENGTH
+  );
+  const phone = sanitizeOptionalText(input.phone, PERSON_PHONE_MAX_LENGTH);
+  const email = rawEmail ? rawEmail.slice(0, PERSON_EMAIL_MAX_LENGTH) : undefined;
+  const notes = sanitizeOptionalText(input.notes, PERSON_NOTES_MAX_LENGTH);
+
+  return {
+    valid: true,
+    errors: {},
+    normalized: {
+      name: name.slice(0, PERSON_NAME_MAX_LENGTH),
+      ...(role ? { role } : {}),
+      relation: input.relation,
+      ...(placeId ? { placeId } : {}),
+      ...(placeName ? { placeName } : {}),
+      ...(phone ? { phone } : {}),
+      ...(email ? { email } : {}),
+      ...(notes ? { notes } : {}),
+    },
+  };
+}
+
+export function filterPeople(
+  people: ReadonlyArray<JourneyPerson>,
+  filters: JourneyPersonFilters
+): JourneyPerson[] {
+  const q = filters.searchQuery.trim().toLowerCase();
+  return people
+    .filter((person) => {
+      if (filters.relation !== 'all' && person.relation !== filters.relation) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [
+        person.name,
+        person.role ?? '',
+        person.placeName ?? '',
+        person.notes ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getVisitsForPerson(
+  visits: ReadonlyArray<JourneyVisit>,
+  personId: string
+): JourneyVisit[] {
+  const cleanId = personId.trim();
+  if (!cleanId) return [];
+  return [...visits]
+    .filter((v) => v.personId === cleanId)
+    .sort(compareVisitsReverseChronological);
+}
+
+export function getPeopleForPlace(
+  people: ReadonlyArray<JourneyPerson>,
+  placeId: string
+): JourneyPerson[] {
+  const cleanId = placeId.trim();
+  if (!cleanId) return [];
+  return [...people]
+    .filter((p) => p.placeId === cleanId)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function isPersonNameAlreadySaved(
+  people: ReadonlyArray<JourneyPerson>,
+  name: string
+): boolean {
+  const clean = name.trim().toLowerCase();
+  if (!clean) return false;
+  return people.some((p) => p.name.trim().toLowerCase() === clean);
+}
+
+export function sanitizePhoneForHref(phone: string): string {
+  const cleaned = phone.trim().replace(/[^\d+]/g, '');
+  return cleaned || phone.trim();
 }

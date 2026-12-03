@@ -112,12 +112,16 @@ export interface JourneyCopy {
     dismiss: string;
   };
   tabs: {
+    dashboard: string;
     timeline: string;
+    overview: string;
     places: string;
     visits: string;
+    people: string;
   };
   placeTypes: Record<import('./types').JourneyPlaceType, string>;
   visitOutcomes: Record<import('./types').JourneyVisitOutcome, string>;
+  personRelations: Record<import('./types').JourneyPersonRelation, string>;
   places: {
     addPlace: string;
     addFirstPlace: string;
@@ -217,6 +221,120 @@ export interface JourneyCopy {
     markActivityDoneDoneLabel: string;
     createFollowUpFromNextAction: string;
     postSaveClose: string;
+  };
+  people: {
+    addPerson: string;
+    addFirstPerson: string;
+    searchPlaceholder: string;
+    allRelations: string;
+    meetingsCountLabel: string;
+    emptyTitle: string;
+    emptyBody: string;
+    noMatchesTitle: string;
+    noMatchesBody: string;
+    loading: string;
+    formCreateTitle: string;
+    formEditTitle: string;
+    nameLabel: string;
+    namePlaceholder: string;
+    relationLabel: string;
+    roleLabel: string;
+    rolePlaceholder: string;
+    placePickerLabel: string;
+    noLinkedPlaceOption: string;
+    customPlaceNameLabel: string;
+    customPlaceNamePlaceholder: string;
+    phoneLabel: string;
+    phonePlaceholder: string;
+    emailLabel: string;
+    emailPlaceholder: string;
+    notesLabel: string;
+    notesPlaceholder: string;
+    saveCreate: string;
+    saveEdit: string;
+    callAction: string;
+    emailAction: string;
+    detailRole: string;
+    detailLinkedPlace: string;
+    detailPhone: string;
+    detailEmail: string;
+    detailNotes: string;
+    detailMeetingsHeading: string;
+    detailNoMeetings: string;
+    recordVisitWithPerson: string;
+    deleteConfirmTitle: string;
+    deleteConfirmBody: string;
+    confirmDelete: string;
+    placePeopleHeading: string;
+    placeNoPeople: string;
+    visitPersonPickerLabel: string;
+    visitTypeNameOption: string;
+    savePersonToContacts: string;
+    savedPersonLinkedHint: string;
+  };
+  dashboard: {
+    greeting: string;
+    todayDatePrefix: string;
+    quickActionsLabel: string;
+    needsAttentionTitle: string;
+    needsAttentionSubtitle: string;
+    allCaughtUp: string;
+    markDoneAction: string;
+    openAction: string;
+    todayTitle: string;
+    todayEmpty: string;
+    next7DaysTitle: string;
+    next7DaysEmpty: string;
+    nextCriticalTitle: string;
+    nextCriticalEmpty: string;
+    recentVisitsTitle: string;
+    recentVisitsEmpty: string;
+    viewVisitHistory: string;
+    pendingNextActionsTitle: string;
+    pendingNextActionsEmpty: string;
+    createFollowUpAction: string;
+    fromVisitOn: string;
+    startJourneyTitle: string;
+    startJourneyBody: string;
+    countdownToday: string;
+    countdownTomorrow: string;
+    countdownInDaysPrefix: string;
+    countdownInDaysSuffix: string;
+  };
+  overview: {
+    title: string;
+    subtitle: string;
+    thisWeek: string;
+    thisMonth: string;
+    previousPeriod: string;
+    nextPeriod: string;
+    todayButton: string;
+    weekStartsNote: string;
+    summaryTotalActivities: string;
+    summaryCompleted: string;
+    summaryPending: string;
+    summaryMissed: string;
+    summaryCancelled: string;
+    summaryCompletionRate: string;
+    summaryVisits: string;
+    summaryDistinctPlaces: string;
+    summaryPeopleMet: string;
+    completionProgressLabel: string;
+    dailyChartTitle: string;
+    dailyChartSubtitle: string;
+    breakdownByType: string;
+    breakdownByOutcome: string;
+    topPlacesTitle: string;
+    topPeopleTitle: string;
+    completedListTitle: string;
+    pendingListTitle: string;
+    upcomingListTitle: string;
+    visitedLocationsTitle: string;
+    noItemsInList: string;
+    emptyPeriodTitle: string;
+    emptyPeriodBody: string;
+    visitsUnit: string;
+    activitiesUnit: string;
   };
 }
 
@@ -355,9 +473,12 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       dismiss: 'Dismiss',
     },
     tabs: {
+      dashboard: 'Dashboard',
       timeline: 'Timeline',
+      overview: 'Overview',
       places: 'Places',
       visits: 'Visit History',
+      people: 'People',
     },
     placeTypes: {
       court: 'Court',
@@ -476,6 +597,133 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       markActivityDoneDoneLabel: 'Activity marked as done',
       createFollowUpFromNextAction: 'Create follow-up activity from this',
       postSaveClose: 'Done',
+    },
+    personRelations: {
+      official: 'Labour / Govt. Official',
+      lawyer: 'Lawyer / Advocate',
+      employer_side: 'Employer / HR',
+      colleague: 'Co-worker / Witness',
+      legal_aid: 'Legal Aid / NGO',
+      other: 'Other',
+    },
+    people: {
+      addPerson: 'Add Person',
+      addFirstPerson: 'Add your first contact',
+      searchPlaceholder: 'Search by name, role, or place...',
+      allRelations: 'All relations',
+      meetingsCountLabel: 'meetings',
+      emptyTitle: 'No saved contacts yet',
+      emptyBody:
+        'Keep phone numbers, roles, and meeting notes for labour inspectors, lawyers, legal aid officers, HR contacts, and witnesses.',
+      noMatchesTitle: 'No matching contacts found',
+      noMatchesBody: 'Try adjusting your search or relation filter.',
+      loading: 'Loading your contacts...',
+      formCreateTitle: 'Add Person',
+      formEditTitle: 'Edit Person',
+      nameLabel: 'Full Name',
+      namePlaceholder: 'e.g., Md. Rafiqul Islam',
+      relationLabel: 'Relation / Category',
+      roleLabel: 'Role / Designation (optional)',
+      rolePlaceholder: 'e.g., Labour Inspector / Legal Aid Counsel',
+      placePickerLabel: 'Linked Place (optional)',
+      noLinkedPlaceOption: 'No saved place / enter custom place',
+      customPlaceNameLabel: 'Office / Place Name (optional)',
+      customPlaceNamePlaceholder: 'e.g., DIFE Regional Office, Dhaka',
+      phoneLabel: 'Phone Number (optional)',
+      phonePlaceholder: 'e.g., +88017XXXXXXXX',
+      emailLabel: 'Email Address (optional)',
+      emailPlaceholder: 'e.g., officer@example.gov.bd',
+      notesLabel: 'Notes (optional)',
+      notesPlaceholder: 'e.g., Best reached between 10 AM and 1 PM',
+      saveCreate: 'Save Person',
+      saveEdit: 'Update Person',
+      callAction: 'Call',
+      emailAction: 'Email',
+      detailRole: 'Role / Designation',
+      detailLinkedPlace: 'Linked Place',
+      detailPhone: 'Phone',
+      detailEmail: 'Email',
+      detailNotes: 'Notes',
+      detailMeetingsHeading: 'Meeting History',
+      detailNoMeetings: 'No visits recorded with this person yet.',
+      recordVisitWithPerson: 'Record visit with this person',
+      deleteConfirmTitle: 'Delete this contact?',
+      deleteConfirmBody:
+        'Deleting this person will NOT delete your recorded Visit History. Past visits will keep the name and role snapshot.',
+      confirmDelete: 'Yes, Delete Contact',
+      placePeopleHeading: 'People Here',
+      placeNoPeople: 'No contacts linked to this place yet.',
+      visitPersonPickerLabel: 'Person Met (Saved Contact)',
+      visitTypeNameOption: 'Type a name instead',
+      savePersonToContacts: 'Save this person to my contacts',
+      savedPersonLinkedHint:
+        'Picking a saved contact fills name and role below and links this visit to their meeting history.',
+    },
+    dashboard: {
+      greeting: 'Welcome back to your Legal Journey',
+      todayDatePrefix: 'Today',
+      quickActionsLabel: 'Quick actions',
+      needsAttentionTitle: 'Needs attention',
+      needsAttentionSubtitle: 'Overdue planned or in-progress steps',
+      allCaughtUp: 'No overdue activities right now.',
+      markDoneAction: 'Mark done',
+      openAction: 'Open',
+      todayTitle: 'Today',
+      todayEmpty: 'Nothing scheduled for today.',
+      next7DaysTitle: 'Next 7 days',
+      next7DaysEmpty: 'No upcoming activities in the next 7 days.',
+      nextCriticalTitle: 'Next hearing / deadline',
+      nextCriticalEmpty: 'No upcoming hearing or deadline scheduled.',
+      recentVisitsTitle: 'Recent visits',
+      recentVisitsEmpty: 'No visits recorded yet.',
+      viewVisitHistory: 'View all visits',
+      pendingNextActionsTitle: 'Pending next actions',
+      pendingNextActionsEmpty: 'No unscheduled follow-up actions from visits.',
+      createFollowUpAction: 'Create follow-up',
+      fromVisitOn: 'Visit on',
+      startJourneyTitle: 'Start your legal journey',
+      startJourneyBody:
+        'Add your first hearing, office visit, or personal legal goal, save courts or labour offices you visit, and keep contacts and visit notes organized in one private place.',
+      countdownToday: 'today',
+      countdownTomorrow: 'tomorrow',
+      countdownInDaysPrefix: 'in',
+      countdownInDaysSuffix: 'days',
+    },
+    overview: {
+      title: 'Weekly & Monthly Overview',
+      subtitle: 'Review your activities, visits, places, and completion progress.',
+      thisWeek: 'This week',
+      thisMonth: 'This month',
+      previousPeriod: 'Previous period',
+      nextPeriod: 'Next period',
+      todayButton: 'Today',
+      weekStartsNote: 'Week starts on Saturday',
+      summaryTotalActivities: 'Total activities',
+      summaryCompleted: 'Completed',
+      summaryPending: 'Pending',
+      summaryMissed: 'Missed',
+      summaryCancelled: 'Cancelled',
+      summaryCompletionRate: 'Completion rate',
+      summaryVisits: 'Visits recorded',
+      summaryDistinctPlaces: 'Places visited',
+      summaryPeopleMet: 'People met',
+      completionProgressLabel: 'Activity completion rate',
+      dailyChartTitle: 'Activities per day',
+      dailyChartSubtitle: 'Daily scheduled vs completed count',
+      breakdownByType: 'Activities by type',
+      breakdownByOutcome: 'Visits by outcome',
+      topPlacesTitle: 'Most visited places',
+      topPeopleTitle: 'People met',
+      completedListTitle: 'Completed activities',
+      pendingListTitle: 'Still pending',
+      upcomingListTitle: 'Upcoming appointments',
+      visitedLocationsTitle: 'Visited locations',
+      noItemsInList: 'None in this period.',
+      emptyPeriodTitle: 'No activity or visits in this period',
+      emptyPeriodBody:
+        'Try switching to another week or month, or add an activity or visit record for these dates.',
+      visitsUnit: 'visits',
+      activitiesUnit: 'activities',
     },
   },
   bn: {
@@ -612,9 +860,12 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       dismiss: 'বন্ধ করুন',
     },
     tabs: {
+      dashboard: 'ড্যাশবোর্ড',
       timeline: 'টাইমলাইন',
+      overview: 'সংক্ষিপ্ত চিত্র',
       places: 'স্থানসমূহ',
       visits: 'পরিদর্শন ইতিহাস',
+      people: 'যোগাযোগ ও ব্যক্তি',
     },
     placeTypes: {
       court: 'আদালত',
@@ -733,6 +984,133 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       markActivityDoneDoneLabel: 'কার্যক্রমটি সম্পন্ন হয়েছে',
       createFollowUpFromNextAction: 'এখান থেকে ফলো-আপ কার্যক্রম তৈরি করুন',
       postSaveClose: 'ঠিক আছে',
+    },
+    personRelations: {
+      official: 'সরকারি / শ্রম কর্মকর্তা',
+      lawyer: 'আইনজীবী',
+      employer_side: 'মালিকপক্ষ / এইচআর',
+      colleague: 'সহকর্মী / সাক্ষী',
+      legal_aid: 'লিগ্যাল এইড / এনজিও',
+      other: 'অন্যান্য',
+    },
+    people: {
+      addPerson: 'ব্যক্তি যোগ করুন',
+      addFirstPerson: 'প্রথম যোগাযোগ যোগ করুন',
+      searchPlaceholder: 'নাম, পদবি বা স্থান দিয়ে খুঁজুন...',
+      allRelations: 'সব ধরন',
+      meetingsCountLabel: 'বার সাক্ষাৎ',
+      emptyTitle: 'এখনো কোনো যোগাযোগ সংরক্ষিত নেই',
+      emptyBody:
+        'শ্রম পরিদর্শক, আইনজীবী, লিগ্যাল এইড কর্মকর্তা, এইচআর বা সাক্ষীদের ফোন নম্বর, পদবি ও সাক্ষাতের ইতিহাস এখানে সংরক্ষণ করুন।',
+      noMatchesTitle: 'মিলে যায় এমন কোনো ব্যক্তি পাওয়া যায়নি',
+      noMatchesBody: 'অনুসন্ধান বা সম্পর্কের ফিল্টার পরিবর্তন করে দেখুন।',
+      loading: 'সংরক্ষিত যোগাযোগ লোড হচ্ছে...',
+      formCreateTitle: 'নতুন ব্যক্তি যোগ করুন',
+      formEditTitle: 'ব্যক্তির তথ্য সম্পাদনা',
+      nameLabel: 'পূর্ণ নাম',
+      namePlaceholder: 'যেমন: মো. রফিকুল ইসলাম',
+      relationLabel: 'সম্পর্ক / শ্রেণি',
+      roleLabel: 'পদবি / ভূমিকা (ঐচ্ছিক)',
+      rolePlaceholder: 'যেমন: শ্রম পরিদর্শক / লিগ্যাল এইড আইনজীবী',
+      placePickerLabel: 'সংশ্লিষ্ট স্থান (ঐচ্ছিক)',
+      noLinkedPlaceOption: 'সংরক্ষিত স্থান নেই / নিজে লিখুন',
+      customPlaceNameLabel: 'অফিস / স্থানের নাম (ঐচ্ছিক)',
+      customPlaceNamePlaceholder: 'যেমন: ডাইফ আঞ্চলিক অফিস, ঢাকা',
+      phoneLabel: 'ফোন নম্বর (ঐচ্ছিক)',
+      phonePlaceholder: 'যেমন: +88017XXXXXXXX',
+      emailLabel: 'ইমেইল (ঐচ্ছিক)',
+      emailPlaceholder: 'যেমন: officer@example.gov.bd',
+      notesLabel: 'নোট (ঐচ্ছিক)',
+      notesPlaceholder: 'যেমন: সকাল ১০টা থেকে দুপুর ১টার মধ্যে যোগাযোগ করা ভালো',
+      saveCreate: 'ব্যক্তি সংরক্ষণ করুন',
+      saveEdit: 'পরিবর্তন সংরক্ষণ করুন',
+      callAction: 'কল করুন',
+      emailAction: 'ইমেইল',
+      detailRole: 'পদবি / ভূমিকা',
+      detailLinkedPlace: 'সংশ্লিষ্ট স্থান',
+      detailPhone: 'ফোন নম্বর',
+      detailEmail: 'ইমেইল',
+      detailNotes: 'নোট',
+      detailMeetingsHeading: 'সাক্ষাতের ইতিহাস',
+      detailNoMeetings: 'এই ব্যক্তির সাথে এখনো কোনো পরিদর্শন নথিভুক্ত হয়নি।',
+      recordVisitWithPerson: 'এই ব্যক্তির সাথে পরিদর্শন যোগ করুন',
+      deleteConfirmTitle: 'এই যোগাযোগটি মুছে ফেলবেন?',
+      deleteConfirmBody:
+        'এই ব্যক্তিকে মুছে ফেললেও আপনার পরিদর্শনের ইতিহাস মুছবে না। পূর্বের পরিদর্শনগুলোতে নাম ও পদবি সংরক্ষিত থাকবে।',
+      confirmDelete: 'হ্যাঁ, যোগাযোগ মুছুন',
+      placePeopleHeading: 'এখানকার সংশ্লিষ্ট ব্যক্তিবর্গ',
+      placeNoPeople: 'এই স্থানের সাথে এখনো কোনো ব্যক্তি যুক্ত নেই।',
+      visitPersonPickerLabel: 'সাক্ষাৎকৃত ব্যক্তি (সংরক্ষিত যোগাযোগ)',
+      visitTypeNameOption: 'নিজে নাম লিখুন',
+      savePersonToContacts: 'এই ব্যক্তিকে যোগাযোগে সংরক্ষণ করুন',
+      savedPersonLinkedHint:
+        'সংরক্ষিত ব্যক্তি বেছে নিলে নিচের নাম ও পদবি পূরণ হবে এবং পরিদর্শনটি তাঁর সাক্ষাতের ইতিহাসে যুক্ত হবে।',
+    },
+    dashboard: {
+      greeting: 'আপনার আইনি যাত্রায় স্বাগতম',
+      todayDatePrefix: 'আজ',
+      quickActionsLabel: 'দ্রুত কাজ',
+      needsAttentionTitle: 'জরুরি মনোযোগ প্রয়োজন',
+      needsAttentionSubtitle: 'মেয়াদোত্তীর্ণ পরিকল্পিত বা চলমান কাজ',
+      allCaughtUp: 'এই মুহূর্তে কোনো মেয়াদোত্তীর্ণ কাজ নেই।',
+      markDoneAction: 'সম্পন্ন করুন',
+      openAction: 'খুলুন',
+      todayTitle: 'আজকের কাজ',
+      todayEmpty: 'আজকের জন্য কোনো কার্যক্রম নির্ধারিত নেই।',
+      next7DaysTitle: 'আগামী ৭ দিন',
+      next7DaysEmpty: 'আগামী ৭ দিনে কোনো আসন্ন কার্যক্রম নেই।',
+      nextCriticalTitle: 'পরবর্তী শুনানি / শেষ সময়সীমা',
+      nextCriticalEmpty: 'আসন্ন কোনো শুনানি বা শেষ সময়সীমা নির্ধারিত নেই।',
+      recentVisitsTitle: 'সাম্প্রতিক পরিদর্শন',
+      recentVisitsEmpty: 'এখনো কোনো পরিদর্শন নথিভুক্ত হয়নি।',
+      viewVisitHistory: 'সব পরিদর্শন দেখুন',
+      pendingNextActionsTitle: 'অপেক্ষমাণ পরবর্তী করণীয়',
+      pendingNextActionsEmpty: 'পরিদর্শন থেকে কোনো অসমাপ্ত করণীয় নেই।',
+      createFollowUpAction: 'ফলো-আপ তৈরি করুন',
+      fromVisitOn: 'পরিদর্শনের তারিখ',
+      startJourneyTitle: 'আপনার আইনি যাত্রা শুরু করুন',
+      startJourneyBody:
+        'আপনার প্রথম শুনানি, অফিস পরিদর্শন বা লক্ষ্য যোগ করুন। আদালত, শ্রম অফিস ও পরিচিতজনদের তথ্য গুছিয়ে রাখুন।',
+      countdownToday: 'আজ',
+      countdownTomorrow: 'আগামীকাল',
+      countdownInDaysPrefix: '',
+      countdownInDaysSuffix: 'দিন বাকি',
+    },
+    overview: {
+      title: 'সাপ্তাহিক ও মাসিক সংক্ষিপ্ত চিত্র',
+      subtitle: 'নির্বাচিত সময়ের কার্যক্রম, পরিদর্শন, স্থান ও অগ্রগতি দেখুন।',
+      thisWeek: 'এই সপ্তাহ',
+      thisMonth: 'এই মাস',
+      previousPeriod: 'পূর্ববর্তী সময়',
+      nextPeriod: 'পরবর্তী সময়',
+      todayButton: 'আজ',
+      weekStartsNote: 'সপ্তাহ শুরু: শনিবার',
+      summaryTotalActivities: 'মোট কার্যক্রম',
+      summaryCompleted: 'সম্পন্ন',
+      summaryPending: 'অপেক্ষমাণ',
+      summaryMissed: 'বাদ পড়েছে',
+      summaryCancelled: 'বাতিল',
+      summaryCompletionRate: 'সম্পন্নের হার',
+      summaryVisits: 'মোট পরিদর্শন',
+      summaryDistinctPlaces: 'পরিদর্শিত স্থান',
+      summaryPeopleMet: 'সাক্ষাৎকৃত ব্যক্তি',
+      completionProgressLabel: 'কার্যক্রম সম্পন্নের হার',
+      dailyChartTitle: 'দৈনিক কার্যক্রম',
+      dailyChartSubtitle: 'প্রতিদিনের নির্ধারিত বনাম সম্পন্ন কাজ',
+      breakdownByType: 'ধরন অনুযায়ী কার্যক্রম',
+      breakdownByOutcome: 'ফলাফল অনুযায়ী পরিদর্শন',
+      topPlacesTitle: 'সবচেয়ে বেশি পরিদর্শিত স্থান',
+      topPeopleTitle: 'সাক্ষাৎকৃত ব্যক্তিবর্গ',
+      completedListTitle: 'সম্পন্ন কার্যক্রমসমূহ',
+      pendingListTitle: 'এখনো অপেক্ষমাণ',
+      upcomingListTitle: 'আসন্ন অ্যাপয়েন্টমেন্ট',
+      visitedLocationsTitle: 'পরিদর্শিত স্থানসমূহ',
+      noItemsInList: 'এই সময়ে কোনো তথ্য নেই।',
+      emptyPeriodTitle: 'এই সময়ে কোনো কার্যক্রম বা পরিদর্শন নেই',
+      emptyPeriodBody:
+        'অন্য সপ্তাহ বা মাস নির্বাচন করুন, অথবা এই সময়ের জন্য নতুন কার্যক্রম বা পরিদর্শন যোগ করুন।',
+      visitsUnit: 'টি পরিদর্শন',
+      activitiesUnit: 'টি কার্যক্রম',
     },
   },
 };

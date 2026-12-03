@@ -4,33 +4,43 @@ import {
   buildPrefillActivityFromVisit,
   computeDashboardCounts,
   filterActivities,
+  filterPeople,
   filterPlaces,
   filterVisits,
   formatDisplayTime,
+  getPeopleForPlace,
+  getVisitsForPerson,
   getVisitsForPlace,
   groupActivitiesForTimeline,
   groupVisitsByMonth,
   isActivityOverdue,
+  isPersonNameAlreadySaved,
   isValidIsoDateString,
   sanitizeDocumentList,
+  sanitizePhoneForHref,
   validateActivityInput,
+  validatePersonInput,
   validatePlaceInput,
   validateVisitInput,
 } from './journeyUtils';
 import {
   buildCreateActivityPayload,
+  buildCreatePersonPayload,
   buildCreatePlacePayload,
   buildCreateVisitPayload,
   buildUpdateActivityPayload,
+  buildUpdatePersonPayload,
   buildUpdatePlacePayload,
   buildUpdateVisitPayload,
   mapJourneyActivityDoc,
+  mapJourneyPersonDoc,
   mapJourneyPlaceDoc,
   mapJourneyVisitDoc,
 } from './service';
 import type {
   JourneyActivity,
   JourneyFilters,
+  JourneyPerson,
   JourneyPlace,
   JourneyVisit,
 } from './types';
@@ -572,4 +582,281 @@ test('place and visit service payload builders & mappers sanitize fields and del
   assert.deepEqual(mappedVisit.documentsSubmitted, ['Copy 1']);
   assert.deepEqual(mappedVisit.documentsReceived, []);
 });
+
+// =============================================================================
+// Phase 3 Tests: People (Contacts) & Meeting History
+// =============================================================================
+
+const SAMPLE_PEOPLE: JourneyPerson[] = [
+  {
+    id: 'person-rahman',
+    name: 'Adv. Rahman',
+    role: 'Legal Aid Counsel',
+    relation: 'legal_aid',
+    placeId: 'place-court-1',
+    placeName: 'First Labour Court, Dhaka',
+    phone: '+880 1711-000111',
+    email: 'rahman@legalaid.org.bd',
+    notes: 'Handles unpaid wage cases on Mondays.',
+  },
+  {
+    id: 'person-karim',
+    name: 'Md. Karim',
+    role: 'Labour Inspector',
+    relation: 'official',
+    placeId: 'place-dife-1',
+    placeName: 'DIFE Regional Office',
+  },
+  {
+    id: 'person-anika',
+    name: 'Anika Chowdhury',
+    role: 'HR Manager',
+    relation: 'employer_side',
+    notes: 'Employer representative at conciliation.',
+  },
+];
+
+const SAMPLE_PERSON_VISITS: JourneyVisit[] = [
+  {
+    id: 'pv-1',
+    placeId: 'place-court-1',
+    placeName: 'First Labour Court, Dhaka',
+    visitDate: '2026-05-01',
+    visitTime: '11:00',
+    personId: 'person-rahman',
+    personMet: 'Adv. Rahman',
+    personRole: 'Legal Aid Counsel',
+    documentsSubmitted: [],
+    documentsReceived: [],
+    outcome: 'partial',
+  },
+  {
+    id: 'pv-2',
+    placeId: 'place-court-1',
+    placeName: 'First Labour Court, Dhaka',
+    visitDate: '2026-05-12',
+    visitTime: '10:00',
+    personId: 'person-rahman',
+    personMet: 'Adv. Rahman',
+    personRole: 'Legal Aid Counsel',
+    documentsSubmitted: ['Salary slip'],
+    documentsReceived: ['Case receipt'],
+    outcome: 'completed',
+  },
+  {
+    id: 'pv-3',
+    placeId: 'place-court-1',
+    placeName: 'First Labour Court, Dhaka',
+    visitDate: '2026-05-15',
+    personMet: 'Adv. Rahman', // unlinked legacy visit without personId
+    documentsSubmitted: [],
+    documentsReceived: [],
+    outcome: 'completed',
+  },
+  {
+    id: 'pv-4',
+    placeId: 'place-dife-1',
+    placeName: 'DIFE Regional Office',
+    visitDate: '2026-05-08',
+    personId: 'person-karim',
+    personMet: 'Md. Karim',
+    documentsSubmitted: [],
+    documentsReceived: [],
+    outcome: 'rescheduled',
+  },
+];
+
+test('validatePersonInput validates name, relation, email and omits blank optionals', () => {
+  const invalid = validatePersonInput(
+    {
+      name: '   ',
+      relation: 'invalid_rel' as JourneyPerson['relation'],
+      email: 'not-an-email',
+    },
+    'bn'
+  );
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.errors.name);
+  assert.ok(invalid.errors.relation);
+  assert.ok(invalid.errors.email);
+
+  const valid = validatePersonInput(
+    {
+      name: '  Adv. Farhana  ',
+      role: '  Panel Lawyer ',
+      relation: 'lawyer',
+      placeId: 'place-court-1',
+      placeName: '  First Labour Court  ',
+      phone: '  +880 1811 223344 ',
+      email: '  farhana@example.com  ',
+      notes: '   ',
+    },
+    'en'
+  );
+  assert.equal(valid.valid, true);
+  assert.equal(valid.normalized?.name, 'Adv. Farhana');
+  assert.equal(valid.normalized?.role, 'Panel Lawyer');
+  assert.equal(valid.normalized?.relation, 'lawyer');
+  assert.equal(valid.normalized?.placeId, 'place-court-1');
+  assert.equal(valid.normalized?.placeName, 'First Labour Court');
+  assert.equal(valid.normalized?.phone, '+880 1811 223344');
+  assert.equal(valid.normalized?.email, 'farhana@example.com');
+  assert.equal('notes' in (valid.normalized ?? {}), false);
+});
+
+test('validateVisitInput supports optional personId and stays backward-compatible without it', () => {
+  const withPerson = validateVisitInput(
+    {
+      placeName: 'First Labour Court',
+      visitDate: '2026-05-12',
+      personId: '  person-rahman ',
+      personMet: '  Adv. Rahman ',
+      outcome: 'completed',
+    },
+    'en'
+  );
+  assert.equal(withPerson.valid, true);
+  assert.equal(withPerson.normalized?.personId, 'person-rahman');
+  assert.equal(withPerson.normalized?.personMet, 'Adv. Rahman');
+
+  const withoutPerson = validateVisitInput(
+    {
+      placeName: 'DIFE Office',
+      visitDate: '2026-05-12',
+      personId: 'invalid id with spaces',
+      outcome: 'partial',
+    },
+    'en'
+  );
+  assert.equal(withoutPerson.valid, true);
+  assert.equal('personId' in (withoutPerson.normalized ?? {}), false);
+});
+
+test('filterPeople, getVisitsForPerson, getPeopleForPlace, isPersonNameAlreadySaved, and sanitizePhoneForHref work accurately', () => {
+  const officialResults = filterPeople(SAMPLE_PEOPLE, {
+    searchQuery: 'dife',
+    relation: 'official',
+  });
+  assert.deepEqual(
+    officialResults.map((p) => p.id),
+    ['person-karim']
+  );
+
+  const allSorted = filterPeople(SAMPLE_PEOPLE, {
+    searchQuery: '',
+    relation: 'all',
+  });
+  assert.deepEqual(
+    allSorted.map((p) => p.id),
+    ['person-rahman', 'person-anika', 'person-karim']
+  );
+
+  // Only visits linked by personId, newest-first
+  const rahmanVisits = getVisitsForPerson(SAMPLE_PERSON_VISITS, 'person-rahman');
+  assert.deepEqual(
+    rahmanVisits.map((v) => v.id),
+    ['pv-2', 'pv-1']
+  );
+  assert.deepEqual(getVisitsForPerson(SAMPLE_PERSON_VISITS, '   '), []);
+
+  // Only people linked to the specified place
+  const courtPeople = getPeopleForPlace(SAMPLE_PEOPLE, 'place-court-1');
+  assert.deepEqual(
+    courtPeople.map((p) => p.id),
+    ['person-rahman']
+  );
+  assert.deepEqual(getPeopleForPlace(SAMPLE_PEOPLE, ''), []);
+
+  assert.equal(isPersonNameAlreadySaved(SAMPLE_PEOPLE, '  adv. rahman '), true);
+  assert.equal(isPersonNameAlreadySaved(SAMPLE_PEOPLE, 'New Clerk'), false);
+
+  assert.equal(sanitizePhoneForHref('+880 1711-000111'), '+8801711000111');
+  assert.equal(sanitizePhoneForHref('01812 345 678'), '01812345678');
+});
+
+test('person and visit personId service payload builders & mappers omit blanks, deleteField on clear, and map safely', () => {
+  const createPersonPayload = buildCreatePersonPayload({
+    name: '  Adv. Selim ',
+    role: ' ',
+    relation: 'lawyer',
+    placeId: 'place-court-1',
+    placeName: 'First Labour Court',
+    phone: '',
+    email: 'selim@example.com',
+    notes: '',
+  });
+  assert.equal(createPersonPayload.name, 'Adv. Selim');
+  assert.equal('role' in createPersonPayload, false);
+  assert.equal('phone' in createPersonPayload, false);
+  assert.equal('notes' in createPersonPayload, false);
+  assert.equal(createPersonPayload.placeId, 'place-court-1');
+  assert.ok('createdAt' in createPersonPayload);
+  assert.ok('updatedAt' in createPersonPayload);
+
+  const updatePersonPayload = buildUpdatePersonPayload({
+    name: 'Adv. Selim Hossain',
+    placeId: '',
+    placeName: '',
+    email: '',
+    notes: 'Updated notes',
+  });
+  assert.equal(updatePersonPayload.name, 'Adv. Selim Hossain');
+  assert.ok('placeId' in updatePersonPayload); // deleteField()
+  assert.ok('placeName' in updatePersonPayload); // deleteField()
+  assert.ok('email' in updatePersonPayload); // deleteField()
+  assert.equal(updatePersonPayload.notes, 'Updated notes');
+
+  assert.throws(() => buildUpdatePersonPayload({ name: '  ' }));
+  assert.throws(() => buildUpdatePersonPayload({ email: 'bad-email' }));
+  assert.throws(() => buildUpdatePersonPayload({ placeId: 'bad id' }));
+
+  const mappedPerson = mapJourneyPersonDoc('per-1', {
+    name: 'Inspector',
+    relation: 'unknown_relation',
+    phone: '  ',
+    email: 'insp@dife.gov.bd',
+  });
+  assert.equal(mappedPerson.id, 'per-1');
+  assert.equal(mappedPerson.relation, 'other');
+  assert.equal('phone' in mappedPerson, false);
+  assert.equal(mappedPerson.email, 'insp@dife.gov.bd');
+
+  const visitWithPersonPayload = buildCreateVisitPayload({
+    placeName: 'First Labour Court',
+    visitDate: '2026-05-14',
+    personId: 'person-rahman',
+    personMet: 'Adv. Rahman',
+    outcome: 'completed',
+  });
+  assert.equal(visitWithPersonPayload.personId, 'person-rahman');
+
+  const visitWithoutPersonPayload = buildCreateVisitPayload({
+    placeName: 'First Labour Court',
+    visitDate: '2026-05-14',
+    personId: '',
+    outcome: 'completed',
+  });
+  assert.equal('personId' in visitWithoutPersonPayload, false);
+
+  const visitClearPersonUpdate = buildUpdateVisitPayload({
+    personId: '',
+  });
+  assert.ok('personId' in visitClearPersonUpdate); // deleteField()
+
+  const mappedVisitWithPerson = mapJourneyVisitDoc('v-p1', {
+    placeName: 'Court',
+    visitDate: '2026-05-14',
+    personId: 'person-rahman',
+    outcome: 'completed',
+  });
+  assert.equal(mappedVisitWithPerson.personId, 'person-rahman');
+
+  const mappedLegacyVisit = mapJourneyVisitDoc('v-legacy', {
+    placeName: 'Court',
+    visitDate: '2026-05-14',
+    outcome: 'completed',
+  });
+  assert.equal('personId' in mappedLegacyVisit, false);
+});
+
 

@@ -2,6 +2,7 @@ import { AlertCircle, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { Language } from '../../../types/legal';
 import { useJourneyActivities } from '../hooks/useJourneyActivities';
+import { useJourneyPeople } from '../hooks/useJourneyPeople';
 import { useJourneyPlaces } from '../hooks/useJourneyPlaces';
 import { useJourneyVisits } from '../hooks/useJourneyVisits';
 import { JOURNEY_COPY } from '../i18n';
@@ -9,16 +10,20 @@ import {
   buildPrefillActivityFromVisit,
   computeDashboardCounts,
   filterActivities,
+  filterPeople,
   filterPlaces,
   filterVisits,
   getLocalTodayDateString,
 } from '../journeyUtils';
 import type {
   CreateJourneyActivityInput,
+  CreateJourneyPersonInput,
   CreateJourneyPlaceInput,
   CreateJourneyVisitInput,
   JourneyActivity,
   JourneyFilters,
+  JourneyPerson,
+  JourneyPersonFilters,
   JourneyPlace,
   JourneyPlaceFilters,
   JourneyTab,
@@ -27,15 +32,24 @@ import type {
 } from '../types';
 import { ActivityDetailModal } from './ActivityDetailModal';
 import { ActivityFormModal } from './ActivityFormModal';
+import { DashboardView } from './DashboardView';
 import { JourneyFiltersBar } from './JourneyFiltersBar';
 import { JourneyHeader } from './JourneyHeader';
 import { JourneySignInPrompt } from './JourneySignInPrompt';
 import { JourneyTimeline } from './JourneyTimeline';
+import { OverviewView } from './OverviewView';
+import { PeopleView } from './PeopleView';
+import { PersonDetailModal } from './PersonDetailModal';
+import { PersonFormModal, type PersonPrefillDraft } from './PersonFormModal';
 import { PlaceDetailModal } from './PlaceDetailModal';
 import { PlaceFormModal } from './PlaceFormModal';
 import { PlacesView } from './PlacesView';
 import { VisitDetailModal } from './VisitDetailModal';
-import { VisitFormModal, type VisitPrefillDraft } from './VisitFormModal';
+import {
+  VisitFormModal,
+  type SavePersonFromVisitDraft,
+  type VisitPrefillDraft,
+} from './VisitFormModal';
 import { VisitHistoryView } from './VisitHistoryView';
 import {
   VisitPostSaveModal,
@@ -68,6 +82,11 @@ const DEFAULT_VISIT_FILTERS: JourneyVisitFilters = {
   outcome: 'all',
   dateFrom: '',
   dateTo: '',
+};
+
+const DEFAULT_PERSON_FILTERS: JourneyPersonFilters = {
+  searchQuery: '',
+  relation: 'all',
 };
 
 export function LegalJourneyPage({
@@ -112,7 +131,18 @@ export function LegalJourneyPage({
     remove: removeVisit,
   } = useJourneyVisits(uid, isAuthenticated);
 
-  const [activeTab, setActiveTab] = useState<JourneyTab>('timeline');
+  const {
+    people,
+    loading: peopleLoading,
+    mutating: peopleMutating,
+    error: peopleError,
+    clearError: clearPeopleError,
+    create: createPerson,
+    update: updatePerson,
+    remove: removePerson,
+  } = useJourneyPeople(uid, isAuthenticated);
+
+  const [activeTab, setActiveTab] = useState<JourneyTab>('dashboard');
 
   const [activityFilters, setActivityFilters] = useState<JourneyFilters>(
     DEFAULT_ACTIVITY_FILTERS
@@ -122,6 +152,9 @@ export function LegalJourneyPage({
   );
   const [visitFilters, setVisitFilters] = useState<JourneyVisitFilters>(
     DEFAULT_VISIT_FILTERS
+  );
+  const [peopleFilters, setPeopleFilters] = useState<JourneyPersonFilters>(
+    DEFAULT_PERSON_FILTERS
   );
 
   // Activity modals
@@ -147,6 +180,21 @@ export function LegalJourneyPage({
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
   const [postSavePrompt, setPostSavePrompt] =
     useState<PostSavePromptState | null>(null);
+  const [linkedPersonOverride, setLinkedPersonOverride] = useState<{
+    personId: string;
+    name: string;
+    role?: string;
+  } | null>(null);
+
+  // Person modals
+  const [personFormOpen, setPersonFormOpen] = useState(false);
+  const [editingPerson, setEditingPerson] = useState<JourneyPerson | null>(
+    null
+  );
+  const [personPrefillDraft, setPersonPrefillDraft] =
+    useState<PersonPrefillDraft | null>(null);
+  const [savingPersonFromVisit, setSavingPersonFromVisit] = useState(false);
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
 
   const todayDate = getLocalTodayDateString();
 
@@ -170,6 +218,11 @@ export function LegalJourneyPage({
     [visits, visitFilters]
   );
 
+  const filteredPeople = useMemo(
+    () => filterPeople(people, peopleFilters),
+    [people, peopleFilters]
+  );
+
   const selectedActivity = useMemo(
     () => activities.find((item) => item.id === selectedActivityId) ?? null,
     [activities, selectedActivityId]
@@ -185,6 +238,11 @@ export function LegalJourneyPage({
     [visits, selectedVisitId]
   );
 
+  const selectedPerson = useMemo(
+    () => people.find((item) => item.id === selectedPersonId) ?? null,
+    [people, selectedPersonId]
+  );
+
   if (!isAuthenticated || !uid) {
     return (
       <JourneySignInPrompt
@@ -194,11 +252,13 @@ export function LegalJourneyPage({
     );
   }
 
-  const combinedError = activitiesError || placesError || visitsError;
+  const combinedError =
+    activitiesError || placesError || visitsError || peopleError;
   const clearAllErrors = () => {
     clearActivitiesError();
     clearPlacesError();
     clearVisitsError();
+    clearPeopleError();
   };
 
   // Activity handlers
@@ -245,15 +305,62 @@ export function LegalJourneyPage({
     }
   };
 
+  // Person handlers
+  const openCreatePersonModal = (prefill?: PersonPrefillDraft) => {
+    setEditingPerson(null);
+    setPersonPrefillDraft(prefill ?? null);
+    setSavingPersonFromVisit(false);
+    setPersonFormOpen(true);
+  };
+
+  const openEditPersonModal = (person: JourneyPerson) => {
+    setSelectedPersonId(null);
+    setPersonPrefillDraft(null);
+    setSavingPersonFromVisit(false);
+    setEditingPerson(person);
+    setPersonFormOpen(true);
+  };
+
+  const handleSavePersonFromVisit = (draft: SavePersonFromVisitDraft) => {
+    setEditingPerson(null);
+    setPersonPrefillDraft({
+      name: draft.name,
+      role: draft.role,
+      placeId: draft.placeId,
+      placeName: draft.placeName,
+    });
+    setSavingPersonFromVisit(true);
+    setPersonFormOpen(true);
+  };
+
+  const handlePersonFormSubmit = async (input: CreateJourneyPersonInput) => {
+    if (editingPerson) {
+      await updatePerson(editingPerson.id, input);
+      return;
+    }
+
+    const newPersonId = await createPerson(input);
+    if (savingPersonFromVisit) {
+      setLinkedPersonOverride({
+        personId: newPersonId,
+        name: input.name.trim(),
+        role: input.role?.trim() || undefined,
+      });
+      setSavingPersonFromVisit(false);
+    }
+  };
+
   // Visit handlers
   const openCreateVisitModal = (prefill?: VisitPrefillDraft) => {
     setEditingVisit(null);
+    setLinkedPersonOverride(null);
     setVisitPrefillDraft(prefill ?? null);
     setVisitFormOpen(true);
   };
 
   const openEditVisitModal = (visit: JourneyVisit) => {
     setSelectedVisitId(null);
+    setLinkedPersonOverride(null);
     setVisitPrefillDraft(null);
     setEditingVisit(visit);
     setVisitFormOpen(true);
@@ -275,6 +382,18 @@ export function LegalJourneyPage({
       placeId: place.id,
       placeName: place.name,
       visitDate: todayDate,
+    });
+  };
+
+  const handleRecordVisitWithPerson = (person: JourneyPerson) => {
+    setSelectedPersonId(null);
+    openCreateVisitModal({
+      placeId: person.placeId,
+      placeName: person.placeName ?? '',
+      visitDate: todayDate,
+      personId: person.id,
+      personMet: person.name,
+      personRole: person.role,
     });
   };
 
@@ -326,11 +445,13 @@ export function LegalJourneyPage({
           counts={counts}
           placesCount={places.length}
           visitsCount={visits.length}
+          peopleCount={people.length}
           onTabChange={setActiveTab}
           onLanguageChange={onLanguageChange}
           onAddActivity={openCreateActivityModal}
           onAddPlace={openCreatePlaceModal}
           onRecordVisit={() => openCreateVisitModal()}
+          onAddPerson={() => openCreatePersonModal()}
         />
 
         {combinedError && (
@@ -357,6 +478,47 @@ export function LegalJourneyPage({
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
+        )}
+
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            language={language}
+            loading={
+              activitiesLoading || visitsLoading || placesLoading || peopleLoading
+            }
+            mutating={activitiesMutating}
+            todayDate={todayDate}
+            activities={activities}
+            places={places}
+            visits={visits}
+            people={people}
+            onAddActivity={openCreateActivityModal}
+            onRecordVisit={() => openCreateVisitModal()}
+            onAddPlace={openCreatePlaceModal}
+            onAddPerson={() => openCreatePersonModal()}
+            onSelectActivity={(act) => setSelectedActivityId(act.id)}
+            onMarkActivityDone={(activityId) =>
+              updateActivityStatus(activityId, 'done')
+            }
+            onSelectVisit={(visit) => setSelectedVisitId(visit.id)}
+            onOpenVisitsTab={() => setActiveTab('visits')}
+            onCreateFollowUpFromVisit={handleCreateFollowUpFromVisit}
+          />
+        )}
+
+        {activeTab === 'overview' && (
+          <OverviewView
+            language={language}
+            loading={activitiesLoading || visitsLoading}
+            todayDate={todayDate}
+            activities={activities}
+            visits={visits}
+            places={places}
+            onSelectActivity={(act) => setSelectedActivityId(act.id)}
+            onSelectPlace={(place) => setSelectedPlaceId(place.id)}
+            onAddActivity={openCreateActivityModal}
+            onRecordVisit={() => openCreateVisitModal()}
+          />
         )}
 
         {activeTab === 'timeline' && (
@@ -423,6 +585,21 @@ export function LegalJourneyPage({
             onSelectVisit={(visit) => setSelectedVisitId(visit.id)}
           />
         )}
+
+        {activeTab === 'people' && (
+          <PeopleView
+            language={language}
+            loading={peopleLoading}
+            people={people}
+            filteredPeople={filteredPeople}
+            visits={visits}
+            filters={peopleFilters}
+            onFiltersChange={setPeopleFilters}
+            onResetFilters={() => setPeopleFilters(DEFAULT_PERSON_FILTERS)}
+            onAddPerson={() => openCreatePersonModal()}
+            onSelectPerson={(person) => setSelectedPersonId(person.id)}
+          />
+        )}
       </div>
 
       <ActivityFormModal
@@ -463,6 +640,7 @@ export function LegalJourneyPage({
       <PlaceDetailModal
         place={selectedPlace}
         visits={visits}
+        people={people}
         language={language}
         mutating={placesMutating}
         onClose={() => setSelectedPlaceId(null)}
@@ -473,20 +651,29 @@ export function LegalJourneyPage({
           setSelectedPlaceId(null);
           setSelectedVisitId(visit.id);
         }}
+        onSelectPerson={(person) => {
+          setSelectedPlaceId(null);
+          setSelectedPersonId(person.id);
+        }}
       />
 
       <VisitFormModal
         open={visitFormOpen}
         language={language}
         places={places}
+        people={people}
         initialVisit={editingVisit}
         prefillDraft={visitPrefillDraft}
+        linkedPersonOverride={linkedPersonOverride}
+        pauseEscape={personFormOpen}
         submitting={visitsMutating}
         onClose={() => {
           setVisitFormOpen(false);
           setVisitPrefillDraft(null);
+          setLinkedPersonOverride(null);
         }}
         onSubmit={handleVisitFormSubmit}
+        onSavePersonFromVisit={handleSavePersonFromVisit}
       />
 
       <VisitDetailModal
@@ -497,6 +684,36 @@ export function LegalJourneyPage({
         onEdit={openEditVisitModal}
         onDelete={removeVisit}
         onCreateFollowUpFromVisit={handleCreateFollowUpFromVisit}
+      />
+
+      <PersonFormModal
+        open={personFormOpen}
+        language={language}
+        places={places}
+        initialPerson={editingPerson}
+        prefillDraft={personPrefillDraft}
+        submitting={peopleMutating}
+        onClose={() => {
+          setPersonFormOpen(false);
+          setPersonPrefillDraft(null);
+          setSavingPersonFromVisit(false);
+        }}
+        onSubmit={handlePersonFormSubmit}
+      />
+
+      <PersonDetailModal
+        person={selectedPerson}
+        visits={visits}
+        language={language}
+        mutating={peopleMutating}
+        onClose={() => setSelectedPersonId(null)}
+        onEdit={openEditPersonModal}
+        onDelete={removePerson}
+        onRecordVisitWithPerson={handleRecordVisitWithPerson}
+        onSelectVisit={(visit) => {
+          setSelectedPersonId(null);
+          setSelectedVisitId(visit.id);
+        }}
       />
 
       {postSavePrompt && (

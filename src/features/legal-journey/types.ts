@@ -103,7 +103,13 @@ export const JOURNEY_STATUSES: readonly JourneyStatus[] = [
   'cancelled',
 ] as const;
 
-export type JourneyTab = 'timeline' | 'places' | 'visits';
+export type JourneyTab =
+  | 'dashboard'
+  | 'timeline'
+  | 'overview'
+  | 'places'
+  | 'visits'
+  | 'people';
 
 export type JourneyPlaceType =
   | 'court'
@@ -168,6 +174,7 @@ export interface JourneyVisit {
   activityId?: string;
   visitDate: string; // YYYY-MM-DD
   visitTime?: string; // HH:mm
+  personId?: string;
   personMet?: string;
   personRole?: string;
   purpose?: string;
@@ -186,6 +193,7 @@ export interface CreateJourneyVisitInput {
   activityId?: string;
   visitDate: string;
   visitTime?: string;
+  personId?: string;
   personMet?: string;
   personRole?: string;
   purpose?: string;
@@ -209,4 +217,53 @@ export interface JourneyVisitFilters {
 export interface JourneyVisitMonthGroup {
   monthKey: string; // YYYY-MM
   visits: JourneyVisit[];
+}
+
+export type JourneyPersonRelation =
+  | 'official'
+  | 'lawyer'
+  | 'employer_side'
+  | 'colleague'
+  | 'legal_aid'
+  | 'other';
+
+export const JOURNEY_PERSON_RELATIONS: readonly JourneyPersonRelation[] = [
+  'official',
+  'lawyer',
+  'employer_side',
+  'colleague',
+  'legal_aid',
+  'other',
+] as const;
+
+export interface JourneyPerson {
+  id: string;
+  name: string;
+  role?: string;
+  relation: JourneyPersonRelation;
+  placeId?: string;
+  placeName?: string;
+  phone?: string;
+  email?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CreateJourneyPersonInput {
+  name: string;
+  role?: string;
+  relation: JourneyPersonRelation;
+  placeId?: string;
+  placeName?: string;
+  phone?: string;
+  email?: string;
+  notes?: string;
+}
+
+export type UpdateJourneyPersonInput = Partial<CreateJourneyPersonInput>;
+
+export interface JourneyPersonFilters {
+  searchQuery: string;
+  relation: JourneyPersonRelation | 'all';
 }

@@ -17,6 +17,12 @@ import {
   INSTRUCTIONS_MAX_LENGTH,
   LOCATION_ADDRESS_MAX_LENGTH,
   LOCATION_NAME_MAX_LENGTH,
+  PERSON_EMAIL_MAX_LENGTH,
+  PERSON_NAME_MAX_LENGTH,
+  PERSON_NOTES_MAX_LENGTH,
+  PERSON_PHONE_MAX_LENGTH,
+  PERSON_PLACE_NAME_MAX_LENGTH,
+  PERSON_ROLE_MAX_LENGTH,
   PLACE_ADDRESS_MAX_LENGTH,
   PLACE_INSTRUCTIONS_MAX_LENGTH,
   PLACE_NAME_MAX_LENGTH,
@@ -31,20 +37,25 @@ import {
   isValidIsoDateString,
   sanitizeDocumentList,
   validateActivityInput,
+  validatePersonInput,
   validatePlaceInput,
   validateVisitInput,
 } from './journeyUtils';
 import {
   JOURNEY_ACTIVITY_TYPES,
+  JOURNEY_PERSON_RELATIONS,
   JOURNEY_PLACE_TYPES,
   JOURNEY_PRIORITIES,
   JOURNEY_STATUSES,
   JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyActivityInput,
+  type CreateJourneyPersonInput,
   type CreateJourneyPlaceInput,
   type CreateJourneyVisitInput,
   type JourneyActivity,
   type JourneyActivityType,
+  type JourneyPerson,
+  type JourneyPersonRelation,
   type JourneyPlace,
   type JourneyPlaceType,
   type JourneyPriority,
@@ -52,6 +63,7 @@ import {
   type JourneyVisit,
   type JourneyVisitOutcome,
   type UpdateJourneyActivityInput,
+  type UpdateJourneyPersonInput,
   type UpdateJourneyPlaceInput,
   type UpdateJourneyVisitInput,
 } from './types';
@@ -595,6 +607,8 @@ export function mapJourneyVisitDoc(
     typeof data.activityId === 'string' ? data.activityId.trim() : '';
   const rawTime =
     typeof data.visitTime === 'string' ? data.visitTime.trim() : '';
+  const rawPersonId =
+    typeof data.personId === 'string' ? data.personId.trim() : '';
   const rawPersonMet =
     typeof data.personMet === 'string' ? data.personMet.trim() : '';
   const rawPersonRole =
@@ -613,6 +627,7 @@ export function mapJourneyVisitDoc(
     ...(rawActivityId ? { activityId: rawActivityId } : {}),
     visitDate: String(data.visitDate ?? ''),
     ...(rawTime ? { visitTime: rawTime } : {}),
+    ...(rawPersonId ? { personId: rawPersonId } : {}),
     ...(rawPersonMet ? { personMet: rawPersonMet } : {}),
     ...(rawPersonRole ? { personRole: rawPersonRole } : {}),
     ...(rawPurpose ? { purpose: rawPurpose } : {}),
@@ -683,7 +698,7 @@ export function buildUpdateVisitPayload(
   }
 
   const applyOptionalId = (
-    field: 'placeId' | 'activityId',
+    field: 'placeId' | 'activityId' | 'personId',
     raw: string | undefined
   ) => {
     if (raw === undefined) return;
@@ -700,6 +715,7 @@ export function buildUpdateVisitPayload(
 
   applyOptionalId('placeId', updates.placeId);
   applyOptionalId('activityId', updates.activityId);
+  applyOptionalId('personId', updates.personId);
 
   const applyOptionalString = (
     field:
@@ -837,3 +853,234 @@ export function subscribeToVisits(
     }
   );
 }
+
+// =============================================================================
+// Phase 3: People (Contacts) Service (users/{uid}/journeyPeople)
+// =============================================================================
+
+function journeyPeopleCollectionPath(uid: string): string {
+  return `users/${uid}/journeyPeople`;
+}
+
+function assertValidPersonId(
+  uid: string,
+  personId: string,
+  op: OperationType
+): string {
+  const clean = typeof personId === 'string' ? personId.trim() : '';
+  if (!clean || !/^[a-zA-Z0-9_\-]{1,128}$/.test(clean)) {
+    handleFirestoreError(
+      new Error('Invalid journey person ID.'),
+      op,
+      `${journeyPeopleCollectionPath(uid)}/${clean}`
+    );
+  }
+  return clean;
+}
+
+export function mapJourneyPersonDoc(
+  id: string,
+  data: Record<string, unknown>
+): JourneyPerson {
+  const rawRelation = data.relation as JourneyPersonRelation;
+  const relation: JourneyPersonRelation = JOURNEY_PERSON_RELATIONS.includes(
+    rawRelation
+  )
+    ? rawRelation
+    : 'other';
+
+  const rawRole = typeof data.role === 'string' ? data.role.trim() : '';
+  const rawPlaceId =
+    typeof data.placeId === 'string' ? data.placeId.trim() : '';
+  const rawPlaceName =
+    typeof data.placeName === 'string' ? data.placeName.trim() : '';
+  const rawPhone = typeof data.phone === 'string' ? data.phone.trim() : '';
+  const rawEmail = typeof data.email === 'string' ? data.email.trim() : '';
+  const rawNotes = typeof data.notes === 'string' ? data.notes.trim() : '';
+
+  return {
+    id,
+    name: String(data.name ?? ''),
+    ...(rawRole ? { role: rawRole } : {}),
+    relation,
+    ...(rawPlaceId ? { placeId: rawPlaceId } : {}),
+    ...(rawPlaceName ? { placeName: rawPlaceName } : {}),
+    ...(rawPhone ? { phone: rawPhone } : {}),
+    ...(rawEmail ? { email: rawEmail } : {}),
+    ...(rawNotes ? { notes: rawNotes } : {}),
+    createdAt: formatTimestampField(data.createdAt),
+    updatedAt: formatTimestampField(data.updatedAt),
+  };
+}
+
+export function buildCreatePersonPayload(
+  input: CreateJourneyPersonInput
+): Record<string, unknown> {
+  const validation = validatePersonInput(input, 'en');
+  if (!validation.valid || !validation.normalized) {
+    const firstMsg =
+      Object.values(validation.errors).find(Boolean) ||
+      'Invalid person payload.';
+    throw new Error(firstMsg);
+  }
+
+  return {
+    ...validation.normalized,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export function buildUpdatePersonPayload(
+  updates: UpdateJourneyPersonInput
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.name !== undefined) {
+    const cleanName = updates.name.trim();
+    if (!cleanName || cleanName.length > PERSON_NAME_MAX_LENGTH) {
+      throw new Error(
+        `Person name must be between 1 and ${PERSON_NAME_MAX_LENGTH} characters.`
+      );
+    }
+    payload.name = cleanName;
+  }
+
+  if (updates.relation !== undefined) {
+    if (!JOURNEY_PERSON_RELATIONS.includes(updates.relation)) {
+      throw new Error('Invalid person relation.');
+    }
+    payload.relation = updates.relation;
+  }
+
+  if (updates.placeId !== undefined) {
+    const cleanPlaceId = updates.placeId.trim();
+    if (!cleanPlaceId) {
+      payload.placeId = deleteField();
+    } else if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(cleanPlaceId)) {
+      throw new Error('Invalid placeId.');
+    } else {
+      payload.placeId = cleanPlaceId;
+    }
+  }
+
+  const applyOptionalString = (
+    field: 'role' | 'placeName' | 'phone' | 'email' | 'notes',
+    raw: string | undefined,
+    maxLen: number
+  ) => {
+    if (raw === undefined) return;
+    const cleaned = raw.trim();
+    if (!cleaned) {
+      payload[field] = deleteField();
+      return;
+    }
+    if (
+      field === 'email' &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)
+    ) {
+      throw new Error('Invalid email address.');
+    }
+    payload[field] = cleaned.slice(0, maxLen);
+  };
+
+  applyOptionalString('role', updates.role, PERSON_ROLE_MAX_LENGTH);
+  applyOptionalString(
+    'placeName',
+    updates.placeName,
+    PERSON_PLACE_NAME_MAX_LENGTH
+  );
+  applyOptionalString('phone', updates.phone, PERSON_PHONE_MAX_LENGTH);
+  applyOptionalString('email', updates.email, PERSON_EMAIL_MAX_LENGTH);
+  applyOptionalString('notes', updates.notes, PERSON_NOTES_MAX_LENGTH);
+
+  return payload;
+}
+
+/**
+ * Plain Firestore service function: independent of UI for future adapters.
+ */
+export async function createPerson(
+  uid: string,
+  input: CreateJourneyPersonInput
+): Promise<string> {
+  const safeUid = assertValidUid(uid, OperationType.CREATE);
+  const path = journeyPeopleCollectionPath(safeUid);
+  const payload = buildCreatePersonPayload(input);
+
+  try {
+    const colRef = collection(db, 'users', safeUid, 'journeyPeople');
+    const created = await addDoc(colRef, payload);
+    return created.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePerson(
+  uid: string,
+  personId: string,
+  updates: UpdateJourneyPersonInput
+): Promise<void> {
+  const safeUid = assertValidUid(uid, OperationType.UPDATE);
+  const safeId = assertValidPersonId(safeUid, personId, OperationType.UPDATE);
+  const path = `${journeyPeopleCollectionPath(safeUid)}/${safeId}`;
+  const payload = buildUpdatePersonPayload(updates);
+
+  try {
+    const docRef = doc(db, 'users', safeUid, 'journeyPeople', safeId);
+    await updateDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePerson(uid: string, personId: string): Promise<void> {
+  const safeUid = assertValidUid(uid, OperationType.DELETE);
+  const safeId = assertValidPersonId(safeUid, personId, OperationType.DELETE);
+  const path = `${journeyPeopleCollectionPath(safeUid)}/${safeId}`;
+
+  try {
+    const docRef = doc(db, 'users', safeUid, 'journeyPeople', safeId);
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPeople(
+  uid: string,
+  onData: (people: JourneyPerson[]) => void,
+  onError: (error: Error) => void
+): Unsubscribe {
+  const safeUid = assertValidUid(uid, OperationType.LIST);
+  const path = journeyPeopleCollectionPath(safeUid);
+  const q = query(
+    collection(db, 'users', safeUid, 'journeyPeople'),
+    orderBy('name', 'asc')
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) =>
+        mapJourneyPersonDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedError) {
+        onError(
+          wrappedError instanceof Error
+            ? wrappedError
+            : new Error('Failed to load contacts.')
+        );
+      }
+    }
+  );
+}
+

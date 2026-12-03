@@ -6,6 +6,7 @@ import {
   MapPin,
   Plus,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -14,15 +15,17 @@ import { JOURNEY_COPY } from '../i18n';
 import {
   formatDisplayDate,
   formatDisplayTime,
+  getPeopleForPlace,
   getVisitsForPlace,
 } from '../journeyUtils';
-import type { JourneyPlace, JourneyVisit } from '../types';
+import type { JourneyPerson, JourneyPlace, JourneyVisit } from '../types';
 import { PlaceTypeIcon } from './PlacesView';
 import { getVisitOutcomeBadgeClasses } from './VisitHistoryView';
 
 interface PlaceDetailModalProps {
   place: JourneyPlace | null;
   visits: ReadonlyArray<JourneyVisit>;
+  people?: ReadonlyArray<JourneyPerson>;
   language: Language;
   mutating: boolean;
   onClose: () => void;
@@ -30,11 +33,13 @@ interface PlaceDetailModalProps {
   onDelete: (placeId: string) => Promise<void>;
   onRecordVisitHere: (place: JourneyPlace) => void;
   onSelectVisit: (visit: JourneyVisit) => void;
+  onSelectPerson?: (person: JourneyPerson) => void;
 }
 
 export function PlaceDetailModal({
   place,
   visits,
+  people = [],
   language,
   mutating,
   onClose,
@@ -42,6 +47,7 @@ export function PlaceDetailModal({
   onDelete,
   onRecordVisitHere,
   onSelectVisit,
+  onSelectPerson,
 }: PlaceDetailModalProps) {
   const copy = JOURNEY_COPY[language];
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -66,6 +72,7 @@ export function PlaceDetailModal({
   if (!place) return null;
 
   const placeVisits = getVisitsForPlace(visits, place);
+  const placePeople = getPeopleForPlace(people, place.id);
 
   const handleConfirmDelete = async () => {
     setActionError(null);
@@ -158,6 +165,45 @@ export function PlaceDetailModal({
               </p>
             </div>
           )}
+
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-navy-900">
+              <Users className="h-4 w-4 text-navy-700" aria-hidden="true" />
+              <span>
+                {copy.people.placePeopleHeading} ({placePeople.length})
+              </span>
+            </h3>
+            {placePeople.length === 0 ? (
+              <p className="mt-2.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 text-xs text-slate-600">
+                {copy.people.placeNoPeople}
+              </p>
+            ) : (
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {placePeople.map((person) => (
+                  <button
+                    key={person.id}
+                    type="button"
+                    onClick={() => onSelectPerson?.(person)}
+                    className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-left hover:border-slate-300 hover:bg-slate-50"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-navy-900">
+                        {person.name}
+                      </p>
+                      <p className="truncate text-xs text-slate-500">
+                        {copy.personRelations[person.relation]}
+                        {person.role ? ` · ${person.role}` : ''}
+                      </p>
+                    </div>
+                    <ChevronRight
+                      className="h-4 w-4 shrink-0 text-slate-400"
+                      aria-hidden="true"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="border-t border-slate-200 pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

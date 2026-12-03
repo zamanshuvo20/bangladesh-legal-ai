@@ -1,12 +1,15 @@
 import {
   AlertTriangle,
+  BarChart3,
   Calendar,
   CalendarCheck,
   CheckCircle2,
   Clock,
+  LayoutDashboard,
   ListTodo,
   MapPin,
   Plus,
+  Users,
 } from 'lucide-react';
 import type { Language } from '../../../types/legal';
 import { JOURNEY_COPY } from '../i18n';
@@ -18,11 +21,13 @@ interface JourneyHeaderProps {
   counts: JourneyDashboardCounts;
   placesCount: number;
   visitsCount: number;
+  peopleCount: number;
   onTabChange: (tab: JourneyTab) => void;
   onLanguageChange: (lang: Language) => void;
   onAddActivity: () => void;
   onAddPlace: () => void;
   onRecordVisit: () => void;
+  onAddPerson: () => void;
 }
 
 export function JourneyHeader({
@@ -31,11 +36,13 @@ export function JourneyHeader({
   counts,
   placesCount,
   visitsCount,
+  peopleCount,
   onTabChange,
   onLanguageChange,
   onAddActivity,
   onAddPlace,
   onRecordVisit,
+  onAddPerson,
 }: JourneyHeaderProps) {
   const copy = JOURNEY_COPY[language];
 
@@ -44,6 +51,8 @@ export function JourneyHeader({
       ? { label: copy.places.addPlace, onClick: onAddPlace }
       : activeTab === 'visits'
       ? { label: copy.visits.recordVisit, onClick: onRecordVisit }
+      : activeTab === 'people'
+      ? { label: copy.people.addPerson, onClick: onAddPerson }
       : { label: copy.addActivity, onClick: onAddActivity };
 
   const tabs: Array<{
@@ -52,7 +61,9 @@ export function JourneyHeader({
     count?: number;
     icon: typeof ListTodo;
   }> = [
+    { key: 'dashboard', label: copy.tabs.dashboard, icon: LayoutDashboard },
     { key: 'timeline', label: copy.tabs.timeline, icon: ListTodo },
+    { key: 'overview', label: copy.tabs.overview, icon: BarChart3 },
     {
       key: 'places',
       label: copy.tabs.places,
@@ -64,6 +75,12 @@ export function JourneyHeader({
       label: copy.tabs.visits,
       count: visitsCount,
       icon: CalendarCheck,
+    },
+    {
+      key: 'people',
+      label: copy.tabs.people,
+      count: peopleCount,
+      icon: Users,
     },
   ];
 
@@ -136,7 +153,7 @@ export function JourneyHeader({
               role="tab"
               aria-selected={active}
               onClick={() => onTabChange(key)}
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
                 active
                   ? 'border-navy-900 bg-navy-900 text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'

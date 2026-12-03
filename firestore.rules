@@ -422,7 +422,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'placeId', 'placeName', 'activityId', 'visitDate', 'visitTime',
-          'personMet', 'personRole', 'purpose', 'discussion',
+          'personId', 'personMet', 'personRole', 'purpose', 'discussion',
           'documentsSubmitted', 'documentsReceived', 'nextAction',
           'outcome', 'createdAt', 'updatedAt'
         ])
@@ -432,6 +432,7 @@ service cloud.firestore {
         && data.visitDate is string
         && data.visitDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && (!('visitTime' in data) || (data.visitTime is string && data.visitTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))
+        && (!('personId' in data) || isValidId(data.personId))
         && (!('personMet' in data) || isStringBounded(data.personMet, 1, 200))
         && (!('personRole' in data) || isStringBounded(data.personRole, 1, 200))
         && (!('purpose' in data) || isStringBounded(data.purpose, 1, 300))
@@ -444,6 +445,24 @@ service cloud.firestore {
         && (data.documentsReceived.size() == 0 || isStringBounded(data.documentsReceived[0], 1, 200))
         && (!('nextAction' in data) || isStringBounded(data.nextAction, 1, 1000))
         && data.outcome in ['completed', 'partial', 'rescheduled', 'not_met']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJourneyPerson(data) {
+      return data.keys().hasAll(['name', 'relation', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'role', 'relation', 'placeId', 'placeName',
+          'phone', 'email', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.name, 1, 200)
+        && (!('role' in data) || isStringBounded(data.role, 1, 200))
+        && data.relation in ['official', 'lawyer', 'employer_side', 'colleague', 'legal_aid', 'other']
+        && (!('placeId' in data) || isValidId(data.placeId))
+        && (!('placeName' in data) || isStringBounded(data.placeName, 1, 200))
+        && (!('phone' in data) || isStringBounded(data.phone, 1, 40))
+        && (!('email' in data) || isStringBounded(data.email, 1, 200))
+        && (!('notes' in data) || isStringBounded(data.notes, 1, 2000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -531,6 +550,27 @@ service cloud.firestore {
         && isValidId(uid)
         && isValidId(id)
         && isValidJourneyVisit(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+    }
+
+    // 1e. Personal Legal Journey people/contacts subcollection (Strictly owner-only, NO admin access)
+    match /users/{uid}/journeyPeople/{id} {
+      allow get: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+      allow list: if isSignedIn() && request.auth.uid == uid && isValidId(uid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyPerson(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyPerson(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
