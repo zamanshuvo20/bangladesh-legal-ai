@@ -35,9 +35,11 @@ import type {
   JourneyVisit,
 } from '../types';
 import { ActivityTypeIcon, getStatusBadgeClasses } from './JourneyTimeline';
+import { ReminderBanner } from './ReminderBanner';
 import { getVisitOutcomeBadgeClasses } from './VisitHistoryView';
 
 interface DashboardViewProps {
+  uid: string;
   language: Language;
   loading: boolean;
   mutating: boolean;
@@ -60,6 +62,7 @@ interface DashboardViewProps {
 }
 
 export function DashboardView({
+  uid,
   language,
   loading,
   mutating,
@@ -112,6 +115,15 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
+      <ReminderBanner
+        uid={uid}
+        activities={activities}
+        language={language}
+        mutating={mutating}
+        onMarkDone={onMarkActivityDone}
+        onOpenActivity={onSelectActivity}
+      />
+
       {/* Greeting + Quick Actions */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

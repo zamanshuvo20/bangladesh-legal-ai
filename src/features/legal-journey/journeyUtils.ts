@@ -4,6 +4,7 @@ import {
   JOURNEY_PERSON_RELATIONS,
   JOURNEY_PLACE_TYPES,
   JOURNEY_PRIORITIES,
+  JOURNEY_REMINDER_OFFSETS,
   JOURNEY_STATUSES,
   JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyActivityInput,
@@ -189,6 +190,7 @@ export interface ActivityValidationResult {
     type?: string;
     priority?: string;
     status?: string;
+    reminderOffset?: string;
     description?: string;
   };
   normalized?: {
@@ -198,6 +200,7 @@ export interface ActivityValidationResult {
     isGoal: boolean;
     date: string;
     time?: string;
+    reminderOffset?: CreateJourneyActivityInput['reminderOffset'];
     locationName?: string;
     locationAddress?: string;
     visitPurpose?: string;
@@ -269,6 +272,27 @@ export function validateActivityInput(
         : 'Select a valid status.';
   }
 
+  const rawReminder =
+    typeof input.reminderOffset === 'string'
+      ? input.reminderOffset.trim()
+      : '';
+  let validReminderOffset: CreateJourneyActivityInput['reminderOffset'];
+  if (rawReminder) {
+    if (
+      JOURNEY_REMINDER_OFFSETS.includes(
+        rawReminder as NonNullable<CreateJourneyActivityInput['reminderOffset']>
+      )
+    ) {
+      validReminderOffset =
+        rawReminder as NonNullable<CreateJourneyActivityInput['reminderOffset']>;
+    } else {
+      errors.reminderOffset =
+        lang === 'bn'
+          ? 'সঠিক রিমাইন্ডার সময় নির্বাচন করুন।'
+          : 'Select a valid reminder option.';
+    }
+  }
+
   const description =
     typeof input.description === 'string'
       ? input.description.trim().slice(0, DESCRIPTION_MAX_LENGTH)
@@ -294,6 +318,7 @@ export function validateActivityInput(
       isGoal: Boolean(input.isGoal),
       date,
       ...(time ? { time } : {}),
+      ...(validReminderOffset ? { reminderOffset: validReminderOffset } : {}),
       ...(trimOptional(input.locationName, LOCATION_NAME_MAX_LENGTH)
         ? { locationName: trimOptional(input.locationName, LOCATION_NAME_MAX_LENGTH) }
         : {}),

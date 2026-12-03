@@ -336,6 +336,37 @@ export interface JourneyCopy {
     visitsUnit: string;
     activitiesUnit: string;
   };
+  reminders: {
+    fieldLabel: string;
+    noReminderOption: string;
+    options: Record<import('./types').ReminderOffset, string>;
+    badgeLabels: Record<import('./types').ReminderOffset, string>;
+    defaultTimeHelper: string;
+    bannerTitle: string;
+    bannerAriaLabel: string;
+    dueSoonLabel: string;
+    dueNowLabel: string;
+    overdueByPrefix: string;
+    overdueBySuffix: string;
+    dayShort: string;
+    daysShort: string;
+    hourShort: string;
+    hoursShort: string;
+    minuteShort: string;
+    minutesShort: string;
+    openAction: string;
+    markDoneAction: string;
+    snoozeAction: string;
+    dismissAction: string;
+    snoozeDialogTitle: string;
+    snooze1Hour: string;
+    snoozeTomorrow9Am: string;
+    snoozeCancel: string;
+    showMorePrefix: string;
+    showMoreSuffix: string;
+    showLess: string;
+    dhakaTimeSuffix: string;
+  };
 }
 
 export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
@@ -725,6 +756,47 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       visitsUnit: 'visits',
       activitiesUnit: 'activities',
     },
+    reminders: {
+      fieldLabel: 'Reminder (optional)',
+      noReminderOption: 'No reminder',
+      options: {
+        atTime: 'At activity time',
+        '1h': '1 hour before',
+        '1d': '1 day before',
+        '2d': '2 days before',
+      },
+      badgeLabels: {
+        atTime: 'At time',
+        '1h': '1h before',
+        '1d': '1d before',
+        '2d': '2d before',
+      },
+      defaultTimeHelper: 'No time set: reminder is based on 9:00 AM (Dhaka).',
+      bannerTitle: 'Reminders',
+      bannerAriaLabel: 'Active legal journey reminders',
+      dueSoonLabel: 'Due soon',
+      dueNowLabel: 'Due now',
+      overdueByPrefix: 'Overdue by',
+      overdueBySuffix: '',
+      dayShort: 'day',
+      daysShort: 'days',
+      hourShort: 'hr',
+      hoursShort: 'hrs',
+      minuteShort: 'min',
+      minutesShort: 'min',
+      openAction: 'Open',
+      markDoneAction: 'Mark done',
+      snoozeAction: 'Snooze',
+      dismissAction: 'Dismiss',
+      snoozeDialogTitle: 'Snooze reminder for:',
+      snooze1Hour: '1 hour',
+      snoozeTomorrow9Am: 'Tomorrow 9:00 AM (Dhaka)',
+      snoozeCancel: 'Cancel',
+      showMorePrefix: '+',
+      showMoreSuffix: 'more',
+      showLess: 'Show fewer',
+      dhakaTimeSuffix: 'Dhaka',
+    },
   },
   bn: {
     pageTitle: 'আমার আইনি যাত্রা',
@@ -1111,6 +1183,48 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
         'অন্য সপ্তাহ বা মাস নির্বাচন করুন, অথবা এই সময়ের জন্য নতুন কার্যক্রম বা পরিদর্শন যোগ করুন।',
       visitsUnit: 'টি পরিদর্শন',
       activitiesUnit: 'টি কার্যক্রম',
+    },
+    reminders: {
+      fieldLabel: 'রিমাইন্ডার (ঐচ্ছিক)',
+      noReminderOption: 'কোনো রিমাইন্ডার নেই',
+      options: {
+        atTime: 'ঠিক নির্ধারিত সময়ে',
+        '1h': '১ ঘণ্টা আগে',
+        '1d': '১ দিন আগে',
+        '2d': '২ দিন আগে',
+      },
+      badgeLabels: {
+        atTime: 'ঠিক সময়ে',
+        '1h': '১ ঘণ্টা আগে',
+        '1d': '১ দিন আগে',
+        '2d': '২ দিন আগে',
+      },
+      defaultTimeHelper:
+        'নির্দিষ্ট সময় না থাকায় ঢাকা সময় সকাল ৯:০০টা ধরে রিমাইন্ডার কাজ করবে।',
+      bannerTitle: 'রিমাইন্ডারসমূহ',
+      bannerAriaLabel: 'সক্রিয় আইনি যাত্রার রিমাইন্ডার',
+      dueSoonLabel: 'শীঘ্রই সময় হচ্ছে',
+      dueNowLabel: 'এখনই সময়',
+      overdueByPrefix: '',
+      overdueBySuffix: 'পার হয়েছে',
+      dayShort: 'দিন',
+      daysShort: 'দিন',
+      hourShort: 'ঘণ্টা',
+      hoursShort: 'ঘণ্টা',
+      minuteShort: 'মিনিট',
+      minutesShort: 'মিনিট',
+      openAction: 'খুলুন',
+      markDoneAction: 'সম্পন্ন করুন',
+      snoozeAction: 'পরে মনে করান',
+      dismissAction: 'বন্ধ করুন',
+      snoozeDialogTitle: 'রিমাইন্ডার স্থগিত করুন:',
+      snooze1Hour: '১ ঘণ্টা পর',
+      snoozeTomorrow9Am: 'আগামীকাল সকাল ৯:০০টা (ঢাকা)',
+      snoozeCancel: 'বাতিল',
+      showMorePrefix: 'আরও',
+      showMoreSuffix: 'টি',
+      showLess: 'কম দেখান',
+      dhakaTimeSuffix: 'ঢাকা',
     },
   },
 };

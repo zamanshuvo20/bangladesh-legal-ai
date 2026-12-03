@@ -46,6 +46,7 @@ import {
   JOURNEY_PERSON_RELATIONS,
   JOURNEY_PLACE_TYPES,
   JOURNEY_PRIORITIES,
+  JOURNEY_REMINDER_OFFSETS,
   JOURNEY_STATUSES,
   JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyActivityInput,
@@ -62,6 +63,7 @@ import {
   type JourneyStatus,
   type JourneyVisit,
   type JourneyVisitOutcome,
+  type ReminderOffset,
   type UpdateJourneyActivityInput,
   type UpdateJourneyPersonInput,
   type UpdateJourneyPlaceInput,
@@ -124,6 +126,9 @@ export function mapJourneyActivityDoc(
     : 'planned';
 
   const rawTime = typeof data.time === 'string' ? data.time.trim() : '';
+  const rawReminder = data.reminderOffset as ReminderOffset;
+  const reminderOffset: ReminderOffset | undefined =
+    JOURNEY_REMINDER_OFFSETS.includes(rawReminder) ? rawReminder : undefined;
   const rawLocName =
     typeof data.locationName === 'string' ? data.locationName.trim() : '';
   const rawLocAddr =
@@ -141,6 +146,7 @@ export function mapJourneyActivityDoc(
     isGoal: Boolean(data.isGoal),
     date: String(data.date ?? ''),
     ...(rawTime ? { time: rawTime } : {}),
+    ...(reminderOffset ? { reminderOffset } : {}),
     ...(rawLocName ? { locationName: rawLocName } : {}),
     ...(rawLocAddr ? { locationAddress: rawLocAddr } : {}),
     ...(rawPurpose ? { visitPurpose: rawPurpose } : {}),
@@ -222,6 +228,15 @@ export function buildUpdateActivityPayload(
       throw new Error('Invalid status.');
     }
     payload.status = updates.status;
+  }
+
+  if (updates.reminderOffset === null) {
+    payload.reminderOffset = deleteField();
+  } else if (updates.reminderOffset !== undefined) {
+    if (!JOURNEY_REMINDER_OFFSETS.includes(updates.reminderOffset)) {
+      throw new Error('Invalid reminder offset.');
+    }
+    payload.reminderOffset = updates.reminderOffset;
   }
 
   const applyOptionalString = (

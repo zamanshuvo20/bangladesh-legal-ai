@@ -29,6 +29,7 @@ import type {
   JourneyTab,
   JourneyVisit,
   JourneyVisitFilters,
+  UpdateJourneyActivityInput,
 } from '../types';
 import { ActivityDetailModal } from './ActivityDetailModal';
 import { ActivityFormModal } from './ActivityFormModal';
@@ -276,12 +277,15 @@ export function LegalJourneyPage({
   };
 
   const handleActivityFormSubmit = async (
-    input: CreateJourneyActivityInput
+    input: CreateJourneyActivityInput | UpdateJourneyActivityInput
   ) => {
     if (editingActivity) {
-      await updateActivity(editingActivity.id, input);
+      await updateActivity(
+        editingActivity.id,
+        input as UpdateJourneyActivityInput
+      );
     } else {
-      await createActivity(input);
+      await createActivity(input as CreateJourneyActivityInput);
     }
   };
 
@@ -482,6 +486,7 @@ export function LegalJourneyPage({
 
         {activeTab === 'dashboard' && (
           <DashboardView
+            uid={uid}
             language={language}
             loading={
               activitiesLoading || visitsLoading || placesLoading || peopleLoading

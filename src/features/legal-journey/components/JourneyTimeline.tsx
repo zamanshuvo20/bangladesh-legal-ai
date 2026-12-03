@@ -1,6 +1,7 @@
 import {
   AlarmClock,
   AlertTriangle,
+  Bell,
   Building2,
   CalendarDays,
   ChevronRight,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { Language } from '../../../types/legal';
 import { JOURNEY_COPY } from '../i18n';
+import { isEligibleReminderStatus } from '../journeyReminders';
 import {
   formatDisplayDate,
   formatDisplayTime,
@@ -284,6 +286,23 @@ export function JourneyTimeline({
                                 >
                                   {copy.statuses[activity.status]}
                                 </span>
+
+                                {activity.reminderOffset &&
+                                  isEligibleReminderStatus(activity.status) && (
+                                    <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
+                                      <Bell
+                                        className="h-3 w-3 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {
+                                          copy.reminders.badgeLabels[
+                                            activity.reminderOffset
+                                          ]
+                                        }
+                                      </span>
+                                    </span>
+                                  )}
                               </div>
                             </div>
                           </div>

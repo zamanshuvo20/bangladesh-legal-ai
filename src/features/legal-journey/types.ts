@@ -16,6 +16,8 @@ export type JourneyStatus =
   | 'missed'
   | 'cancelled';
 
+export type ReminderOffset = 'atTime' | '1h' | '1d' | '2d';
+
 export interface JourneyActivity {
   id: string;
   title: string;
@@ -24,6 +26,7 @@ export interface JourneyActivity {
   isGoal: boolean;
   date: string; // YYYY-MM-DD
   time?: string; // HH:mm
+  reminderOffset?: ReminderOffset;
   locationName?: string;
   locationAddress?: string;
   visitPurpose?: string;
@@ -41,6 +44,7 @@ export interface CreateJourneyActivityInput {
   isGoal: boolean;
   date: string;
   time?: string;
+  reminderOffset?: ReminderOffset;
   locationName?: string;
   locationAddress?: string;
   visitPurpose?: string;
@@ -49,7 +53,12 @@ export interface CreateJourneyActivityInput {
   status?: JourneyStatus;
 }
 
-export type UpdateJourneyActivityInput = Partial<CreateJourneyActivityInput>;
+export type UpdateJourneyActivityInput = Omit<
+  Partial<CreateJourneyActivityInput>,
+  'reminderOffset'
+> & {
+  reminderOffset?: ReminderOffset | null;
+};
 
 export interface JourneyFilters {
   searchQuery: string;
@@ -101,6 +110,13 @@ export const JOURNEY_STATUSES: readonly JourneyStatus[] = [
   'done',
   'missed',
   'cancelled',
+] as const;
+
+export const JOURNEY_REMINDER_OFFSETS: readonly ReminderOffset[] = [
+  'atTime',
+  '1h',
+  '1d',
+  '2d',
 ] as const;
 
 export type JourneyTab =

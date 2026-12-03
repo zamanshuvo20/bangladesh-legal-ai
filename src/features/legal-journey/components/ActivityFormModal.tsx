@@ -16,6 +16,7 @@ import {
 import {
   JOURNEY_ACTIVITY_TYPES,
   JOURNEY_PRIORITIES,
+  JOURNEY_REMINDER_OFFSETS,
   JOURNEY_STATUSES,
   type CreateJourneyActivityInput,
   type JourneyActivity,
@@ -23,6 +24,8 @@ import {
   type JourneyPlace,
   type JourneyPriority,
   type JourneyStatus,
+  type ReminderOffset,
+  type UpdateJourneyActivityInput,
 } from '../types';
 
 interface ActivityFormModalProps {
@@ -33,7 +36,9 @@ interface ActivityFormModalProps {
   places?: ReadonlyArray<JourneyPlace>;
   submitting: boolean;
   onClose: () => void;
-  onSubmit: (input: CreateJourneyActivityInput) => Promise<void>;
+  onSubmit: (
+    input: CreateJourneyActivityInput | UpdateJourneyActivityInput
+  ) => Promise<void>;
 }
 
 const MANUAL_PLACE_OPTION = '__manual__';
@@ -58,6 +63,7 @@ export function ActivityFormModal({
   const [time, setTime] = useState('');
   const [priority, setPriority] = useState<JourneyPriority>('medium');
   const [status, setStatus] = useState<JourneyStatus>('planned');
+  const [reminderOffset, setReminderOffset] = useState<ReminderOffset | ''>('');
   const [selectedPlaceId, setSelectedPlaceId] = useState(MANUAL_PLACE_OPTION);
   const [locationName, setLocationName] = useState('');
   const [locationAddress, setLocationAddress] = useState('');
@@ -77,6 +83,7 @@ export function ActivityFormModal({
       setTime(initialActivity.time ?? '');
       setPriority(initialActivity.priority);
       setStatus(initialActivity.status);
+      setReminderOffset(initialActivity.reminderOffset ?? '');
       setLocationName(initialActivity.locationName ?? '');
       setLocationAddress(initialActivity.locationAddress ?? '');
       setVisitPurpose(initialActivity.visitPurpose ?? '');
@@ -98,6 +105,7 @@ export function ActivityFormModal({
       setTime(prefillDraft.time ?? '');
       setPriority(prefillDraft.priority ?? 'medium');
       setStatus(prefillDraft.status ?? 'planned');
+      setReminderOffset(prefillDraft.reminderOffset ?? '');
       const matched = prefillDraft.locationName
         ? places.find(
             (p) =>
@@ -123,6 +131,7 @@ export function ActivityFormModal({
       setTime('');
       setPriority('medium');
       setStatus('planned');
+      setReminderOffset('');
       setSelectedPlaceId(MANUAL_PLACE_OPTION);
       setLocationName('');
       setLocationAddress('');
@@ -164,6 +173,7 @@ export function ActivityFormModal({
       instructions,
       priority,
       status,
+      ...(reminderOffset ? { reminderOffset } : {}),
     };
 
     const validation = validateActivityInput(candidate, language);
@@ -172,8 +182,13 @@ export function ActivityFormModal({
       return;
     }
 
+    const payload: CreateJourneyActivityInput | UpdateJourneyActivityInput =
+      isEditing && !reminderOffset && initialActivity?.reminderOffset
+        ? { ...candidate, reminderOffset: null }
+        : candidate;
+
     try {
-      await onSubmit(candidate);
+      await onSubmit(payload);
       onClose();
     } catch (err) {
       setSubmitError(
@@ -408,6 +423,35 @@ export function ActivityFormModal({
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="journey-form-reminder"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                {copy.reminders.fieldLabel}
+              </label>
+              <select
+                id="journey-form-reminder"
+                value={reminderOffset}
+                onChange={(e) =>
+                  setReminderOffset(e.target.value as ReminderOffset | '')
+                }
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              >
+                <option value="">{copy.reminders.noReminderOption}</option>
+                {JOURNEY_REMINDER_OFFSETS.map((offset) => (
+                  <option key={offset} value={offset}>
+                    {copy.reminders.options[offset]}
+                  </option>
+                ))}
+              </select>
+              {!time.trim() && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {copy.reminders.defaultTimeHelper}
+                </p>
+              )}
             </div>
 
             {places.length > 0 && (
