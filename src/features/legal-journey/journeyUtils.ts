@@ -1,14 +1,23 @@
 import type { Language } from '../../types/legal';
 import {
   JOURNEY_ACTIVITY_TYPES,
+  JOURNEY_PLACE_TYPES,
   JOURNEY_PRIORITIES,
   JOURNEY_STATUSES,
+  JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyActivityInput,
+  type CreateJourneyPlaceInput,
+  type CreateJourneyVisitInput,
   type JourneyActivity,
   type JourneyDashboardCounts,
   type JourneyDateGroup,
   type JourneyFilters,
+  type JourneyPlace,
+  type JourneyPlaceFilters,
   type JourneyTimelineSections,
+  type JourneyVisit,
+  type JourneyVisitFilters,
+  type JourneyVisitMonthGroup,
 } from './types';
 
 export const TITLE_MAX_LENGTH = 200;
@@ -328,4 +337,406 @@ export function formatDisplayTime(timeStr?: string): string {
   const suffix = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return `${h12}:${mStr} ${suffix}`;
+}
+
+// =============================================================================
+// Phase 2: Places + Visit History Pure Logic
+// =============================================================================
+
+export const PLACE_NAME_MAX_LENGTH = 200;
+export const PLACE_ADDRESS_MAX_LENGTH = 400;
+export const PLACE_INSTRUCTIONS_MAX_LENGTH = 2000;
+export const PLACE_NOTES_MAX_LENGTH = 2000;
+
+export const VISIT_PLACE_NAME_MAX_LENGTH = 200;
+export const VISIT_PERSON_NAME_MAX_LENGTH = 200;
+export const VISIT_PERSON_ROLE_MAX_LENGTH = 200;
+export const VISIT_DISCUSSION_MAX_LENGTH = 3000;
+export const VISIT_NEXT_ACTION_MAX_LENGTH = 1000;
+export const VISIT_DOC_LIST_MAX_ITEMS = 20;
+export const VISIT_DOC_ITEM_MAX_LENGTH = 200;
+
+const PLACE_DATE_TIME_ID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
+
+export function sanitizeOptionalText(
+  val: unknown,
+  maxLen: number
+): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const cleaned = val.trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+export function sanitizeDocumentList(items: unknown): string[] {
+  if (!Array.isArray(items)) return [];
+  const cleaned: string[] = [];
+  for (const raw of items) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim().slice(0, VISIT_DOC_ITEM_MAX_LENGTH);
+    if (!trimmed) continue;
+    cleaned.push(trimmed);
+    if (cleaned.length >= VISIT_DOC_LIST_MAX_ITEMS) break;
+  }
+  return cleaned;
+}
+
+export interface PlaceValidationResult {
+  valid: boolean;
+  errors: {
+    name?: string;
+    type?: string;
+  };
+  normalized?: {
+    name: string;
+    type: CreateJourneyPlaceInput['type'];
+    address?: string;
+    instructions?: string;
+    notes?: string;
+  };
+}
+
+export function validatePlaceInput(
+  input: CreateJourneyPlaceInput,
+  lang: Language = 'en'
+): PlaceValidationResult {
+  const errors: PlaceValidationResult['errors'] = {};
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+
+  if (!name) {
+    errors.name =
+      lang === 'bn'
+        ? 'স্থানের নাম অবশ্যই লিখতে হবে।'
+        : 'Place name is required.';
+  } else if (name.length > PLACE_NAME_MAX_LENGTH) {
+    errors.name =
+      lang === 'bn'
+        ? `স্থানের নাম ${PLACE_NAME_MAX_LENGTH} অক্ষরের মধ্যে হতে হবে।`
+        : `Place name must be ${PLACE_NAME_MAX_LENGTH} characters or fewer.`;
+  }
+
+  if (!JOURNEY_PLACE_TYPES.includes(input.type)) {
+    errors.type =
+      lang === 'bn'
+        ? 'সঠিক স্থানের ধরন নির্বাচন করুন।'
+        : 'Select a valid place type.';
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { valid: false, errors };
+  }
+
+  const address = sanitizeOptionalText(input.address, PLACE_ADDRESS_MAX_LENGTH);
+  const instructions = sanitizeOptionalText(
+    input.instructions,
+    PLACE_INSTRUCTIONS_MAX_LENGTH
+  );
+  const notes = sanitizeOptionalText(input.notes, PLACE_NOTES_MAX_LENGTH);
+
+  return {
+    valid: true,
+    errors: {},
+    normalized: {
+      name: name.slice(0, PLACE_NAME_MAX_LENGTH),
+      type: input.type,
+      ...(address ? { address } : {}),
+      ...(instructions ? { instructions } : {}),
+      ...(notes ? { notes } : {}),
+    },
+  };
+}
+
+export interface VisitValidationResult {
+  valid: boolean;
+  errors: {
+    placeName?: string;
+    visitDate?: string;
+    visitTime?: string;
+    outcome?: string;
+  };
+  normalized?: {
+    placeId?: string;
+    placeName: string;
+    activityId?: string;
+    visitDate: string;
+    visitTime?: string;
+    personMet?: string;
+    personRole?: string;
+    purpose?: string;
+    discussion?: string;
+    documentsSubmitted: string[];
+    documentsReceived: string[];
+    nextAction?: string;
+    outcome: CreateJourneyVisitInput['outcome'];
+  };
+}
+
+export function validateVisitInput(
+  input: CreateJourneyVisitInput,
+  lang: Language = 'en'
+): VisitValidationResult {
+  const errors: VisitValidationResult['errors'] = {};
+
+  const placeName =
+    typeof input.placeName === 'string' ? input.placeName.trim() : '';
+  if (!placeName) {
+    errors.placeName =
+      lang === 'bn'
+        ? 'স্থানের নাম অবশ্যই লিখতে হবে।'
+        : 'Place name is required.';
+  } else if (placeName.length > VISIT_PLACE_NAME_MAX_LENGTH) {
+    errors.placeName =
+      lang === 'bn'
+        ? `স্থানের নাম ${VISIT_PLACE_NAME_MAX_LENGTH} অক্ষরের মধ্যে হতে হবে।`
+        : `Place name must be ${VISIT_PLACE_NAME_MAX_LENGTH} characters or fewer.`;
+  }
+
+  const visitDate =
+    typeof input.visitDate === 'string' ? input.visitDate.trim() : '';
+  if (!visitDate) {
+    errors.visitDate =
+      lang === 'bn'
+        ? 'পরিদর্শনের তারিখ অবশ্যই দিতে হবে।'
+        : 'Visit date is required.';
+  } else if (!isValidIsoDateString(visitDate)) {
+    errors.visitDate =
+      lang === 'bn'
+        ? 'সঠিক তারিখ (YYYY-MM-DD) দিন।'
+        : 'Enter a valid visit date in YYYY-MM-DD format.';
+  }
+
+  const visitTime =
+    typeof input.visitTime === 'string' ? input.visitTime.trim() : '';
+  if (visitTime && !TIME_REGEX.test(visitTime)) {
+    errors.visitTime =
+      lang === 'bn'
+        ? 'সময় HH:mm ফরম্যাটে হতে হবে।'
+        : 'Time must be in HH:mm format.';
+  }
+
+  if (!JOURNEY_VISIT_OUTCOMES.includes(input.outcome)) {
+    errors.outcome =
+      lang === 'bn'
+        ? 'সঠিক ফলাফল নির্বাচন করুন।'
+        : 'Select a valid outcome.';
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { valid: false, errors };
+  }
+
+  const rawPlaceId =
+    typeof input.placeId === 'string' ? input.placeId.trim() : '';
+  const placeId =
+    rawPlaceId && PLACE_DATE_TIME_ID_REGEX.test(rawPlaceId)
+      ? rawPlaceId
+      : undefined;
+
+  const rawActivityId =
+    typeof input.activityId === 'string' ? input.activityId.trim() : '';
+  const activityId =
+    rawActivityId && PLACE_DATE_TIME_ID_REGEX.test(rawActivityId)
+      ? rawActivityId
+      : undefined;
+
+  const personMet = sanitizeOptionalText(
+    input.personMet,
+    VISIT_PERSON_NAME_MAX_LENGTH
+  );
+  const personRole = sanitizeOptionalText(
+    input.personRole,
+    VISIT_PERSON_ROLE_MAX_LENGTH
+  );
+  const purpose = sanitizeOptionalText(input.purpose, VISIT_PURPOSE_MAX_LENGTH);
+  const discussion = sanitizeOptionalText(
+    input.discussion,
+    VISIT_DISCUSSION_MAX_LENGTH
+  );
+  const nextAction = sanitizeOptionalText(
+    input.nextAction,
+    VISIT_NEXT_ACTION_MAX_LENGTH
+  );
+
+  return {
+    valid: true,
+    errors: {},
+    normalized: {
+      ...(placeId ? { placeId } : {}),
+      placeName: placeName.slice(0, VISIT_PLACE_NAME_MAX_LENGTH),
+      ...(activityId ? { activityId } : {}),
+      visitDate,
+      ...(visitTime ? { visitTime } : {}),
+      ...(personMet ? { personMet } : {}),
+      ...(personRole ? { personRole } : {}),
+      ...(purpose ? { purpose } : {}),
+      ...(discussion ? { discussion } : {}),
+      documentsSubmitted: sanitizeDocumentList(input.documentsSubmitted),
+      documentsReceived: sanitizeDocumentList(input.documentsReceived),
+      ...(nextAction ? { nextAction } : {}),
+      outcome: input.outcome,
+    },
+  };
+}
+
+export function filterPlaces(
+  places: ReadonlyArray<JourneyPlace>,
+  filters: JourneyPlaceFilters
+): JourneyPlace[] {
+  const q = filters.searchQuery.trim().toLowerCase();
+  return places
+    .filter((place) => {
+      if (filters.type !== 'all' && place.type !== filters.type) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [
+        place.name,
+        place.address ?? '',
+        place.instructions ?? '',
+        place.notes ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function filterVisits(
+  visits: ReadonlyArray<JourneyVisit>,
+  filters: JourneyVisitFilters
+): JourneyVisit[] {
+  const q = filters.searchQuery.trim().toLowerCase();
+
+  return visits.filter((visit) => {
+    if (filters.outcome !== 'all' && visit.outcome !== filters.outcome) {
+      return false;
+    }
+
+    if (filters.placeFilter && filters.placeFilter !== 'all') {
+      if (filters.placeFilter.startsWith('id:')) {
+        const targetId = filters.placeFilter.slice(3);
+        if (visit.placeId !== targetId) return false;
+      } else if (filters.placeFilter.startsWith('name:')) {
+        const targetName = filters.placeFilter.slice(5).trim().toLowerCase();
+        if (visit.placeName.trim().toLowerCase() !== targetName) return false;
+      }
+    }
+
+    if (filters.dateFrom && visit.visitDate < filters.dateFrom) {
+      return false;
+    }
+    if (filters.dateTo && visit.visitDate > filters.dateTo) {
+      return false;
+    }
+
+    if (q) {
+      const haystack = [
+        visit.placeName,
+        visit.personMet ?? '',
+        visit.personRole ?? '',
+        visit.purpose ?? '',
+        visit.discussion ?? '',
+        visit.nextAction ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+
+    return true;
+  });
+}
+
+function compareVisitsReverseChronological(
+  a: JourneyVisit,
+  b: JourneyVisit
+): number {
+  if (a.visitDate !== b.visitDate) {
+    return a.visitDate > b.visitDate ? -1 : 1;
+  }
+  const timeA = a.visitTime?.trim() || '00:00';
+  const timeB = b.visitTime?.trim() || '00:00';
+  if (timeA !== timeB) {
+    return timeA > timeB ? -1 : 1;
+  }
+  return a.placeName.localeCompare(b.placeName);
+}
+
+export function groupVisitsByMonth(
+  visits: ReadonlyArray<JourneyVisit>
+): JourneyVisitMonthGroup[] {
+  const sorted = [...visits].sort(compareVisitsReverseChronological);
+  const groups: JourneyVisitMonthGroup[] = [];
+
+  for (const visit of sorted) {
+    const monthKey =
+      visit.visitDate && visit.visitDate.length >= 7
+        ? visit.visitDate.slice(0, 7)
+        : 'unknown';
+    const last = groups[groups.length - 1];
+    if (last && last.monthKey === monthKey) {
+      last.visits.push(visit);
+    } else {
+      groups.push({ monthKey, visits: [visit] });
+    }
+  }
+
+  return groups;
+}
+
+export function formatMonthYearLabel(
+  monthKey: string,
+  lang: Language
+): string {
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return monthKey;
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const dt = new Date(Date.UTC(y, m - 1, 1));
+  try {
+    return new Intl.DateTimeFormat(lang === 'bn' ? 'bn-BD' : 'en-GB', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(dt);
+  } catch {
+    return monthKey;
+  }
+}
+
+export function getVisitsForPlace(
+  visits: ReadonlyArray<JourneyVisit>,
+  place: Pick<JourneyPlace, 'id' | 'name'>
+): JourneyVisit[] {
+  const normalizedName = place.name.trim().toLowerCase();
+  return [...visits]
+    .filter((v) => {
+      if (v.placeId) {
+        return v.placeId === place.id;
+      }
+      return v.placeName.trim().toLowerCase() === normalizedName;
+    })
+    .sort(compareVisitsReverseChronological);
+}
+
+export function buildPrefillActivityFromVisit(
+  visit: Pick<JourneyVisit, 'placeName' | 'nextAction' | 'visitDate'>,
+  todayDate: string = getLocalTodayDateString()
+): CreateJourneyActivityInput {
+  const action = (visit.nextAction ?? '').trim();
+  const title = action.slice(0, TITLE_MAX_LENGTH) || `Follow-up: ${visit.placeName}`.slice(0, TITLE_MAX_LENGTH);
+  const defaultDate =
+    visit.visitDate && visit.visitDate > todayDate ? visit.visitDate : todayDate;
+
+  return {
+    title,
+    type: 'follow_up',
+    isGoal: false,
+    date: defaultDate,
+    locationName: visit.placeName,
+    visitPurpose: action.slice(0, VISIT_PURPOSE_MAX_LENGTH),
+    description: action,
+    priority: 'medium',
+    status: 'planned',
+  };
 }

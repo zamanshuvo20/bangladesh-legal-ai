@@ -102,3 +102,111 @@ export const JOURNEY_STATUSES: readonly JourneyStatus[] = [
   'missed',
   'cancelled',
 ] as const;
+
+export type JourneyTab = 'timeline' | 'places' | 'visits';
+
+export type JourneyPlaceType =
+  | 'court'
+  | 'labour_office'
+  | 'government_office'
+  | 'legal_aid'
+  | 'police_station'
+  | 'other';
+
+export const JOURNEY_PLACE_TYPES: readonly JourneyPlaceType[] = [
+  'court',
+  'labour_office',
+  'government_office',
+  'legal_aid',
+  'police_station',
+  'other',
+] as const;
+
+export interface JourneyPlace {
+  id: string;
+  name: string;
+  type: JourneyPlaceType;
+  address?: string;
+  instructions?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CreateJourneyPlaceInput {
+  name: string;
+  type: JourneyPlaceType;
+  address?: string;
+  instructions?: string;
+  notes?: string;
+}
+
+export type UpdateJourneyPlaceInput = Partial<CreateJourneyPlaceInput>;
+
+export interface JourneyPlaceFilters {
+  searchQuery: string;
+  type: JourneyPlaceType | 'all';
+}
+
+export type JourneyVisitOutcome =
+  | 'completed'
+  | 'partial'
+  | 'rescheduled'
+  | 'not_met';
+
+export const JOURNEY_VISIT_OUTCOMES: readonly JourneyVisitOutcome[] = [
+  'completed',
+  'partial',
+  'rescheduled',
+  'not_met',
+] as const;
+
+export interface JourneyVisit {
+  id: string;
+  placeId?: string;
+  placeName: string;
+  activityId?: string;
+  visitDate: string; // YYYY-MM-DD
+  visitTime?: string; // HH:mm
+  personMet?: string;
+  personRole?: string;
+  purpose?: string;
+  discussion?: string;
+  documentsSubmitted: string[];
+  documentsReceived: string[];
+  nextAction?: string;
+  outcome: JourneyVisitOutcome;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CreateJourneyVisitInput {
+  placeId?: string;
+  placeName: string;
+  activityId?: string;
+  visitDate: string;
+  visitTime?: string;
+  personMet?: string;
+  personRole?: string;
+  purpose?: string;
+  discussion?: string;
+  documentsSubmitted?: string[];
+  documentsReceived?: string[];
+  nextAction?: string;
+  outcome: JourneyVisitOutcome;
+}
+
+export type UpdateJourneyVisitInput = Partial<CreateJourneyVisitInput>;
+
+export interface JourneyVisitFilters {
+  searchQuery: string;
+  placeFilter: string; // 'all' | 'id:<placeId>' | 'name:<placeName>'
+  outcome: JourneyVisitOutcome | 'all';
+  dateFrom: string;
+  dateTo: string;
+}
+
+export interface JourneyVisitMonthGroup {
+  monthKey: string; // YYYY-MM
+  visits: JourneyVisit[];
+}

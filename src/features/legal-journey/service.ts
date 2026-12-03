@@ -17,21 +17,43 @@ import {
   INSTRUCTIONS_MAX_LENGTH,
   LOCATION_ADDRESS_MAX_LENGTH,
   LOCATION_NAME_MAX_LENGTH,
+  PLACE_ADDRESS_MAX_LENGTH,
+  PLACE_INSTRUCTIONS_MAX_LENGTH,
+  PLACE_NAME_MAX_LENGTH,
+  PLACE_NOTES_MAX_LENGTH,
   TITLE_MAX_LENGTH,
+  VISIT_DISCUSSION_MAX_LENGTH,
+  VISIT_NEXT_ACTION_MAX_LENGTH,
+  VISIT_PERSON_NAME_MAX_LENGTH,
+  VISIT_PERSON_ROLE_MAX_LENGTH,
+  VISIT_PLACE_NAME_MAX_LENGTH,
   VISIT_PURPOSE_MAX_LENGTH,
   isValidIsoDateString,
+  sanitizeDocumentList,
   validateActivityInput,
+  validatePlaceInput,
+  validateVisitInput,
 } from './journeyUtils';
 import {
   JOURNEY_ACTIVITY_TYPES,
+  JOURNEY_PLACE_TYPES,
   JOURNEY_PRIORITIES,
   JOURNEY_STATUSES,
+  JOURNEY_VISIT_OUTCOMES,
   type CreateJourneyActivityInput,
+  type CreateJourneyPlaceInput,
+  type CreateJourneyVisitInput,
   type JourneyActivity,
   type JourneyActivityType,
+  type JourneyPlace,
+  type JourneyPlaceType,
   type JourneyPriority,
   type JourneyStatus,
+  type JourneyVisit,
+  type JourneyVisitOutcome,
   type UpdateJourneyActivityInput,
+  type UpdateJourneyPlaceInput,
+  type UpdateJourneyVisitInput,
 } from './types';
 
 function journeyActivitiesCollectionPath(uid: string): string {
@@ -323,6 +345,493 @@ export function subscribeToActivities(
           wrappedError instanceof Error
             ? wrappedError
             : new Error('Failed to load legal journey activities.')
+        );
+      }
+    }
+  );
+}
+
+// =============================================================================
+// Phase 2: Places Service (users/{uid}/journeyPlaces)
+// =============================================================================
+
+function journeyPlacesCollectionPath(uid: string): string {
+  return `users/${uid}/journeyPlaces`;
+}
+
+function assertValidPlaceId(
+  uid: string,
+  placeId: string,
+  op: OperationType
+): string {
+  const clean = typeof placeId === 'string' ? placeId.trim() : '';
+  if (!clean || !/^[a-zA-Z0-9_\-]{1,128}$/.test(clean)) {
+    handleFirestoreError(
+      new Error('Invalid journey place ID.'),
+      op,
+      `${journeyPlacesCollectionPath(uid)}/${clean}`
+    );
+  }
+  return clean;
+}
+
+export function mapJourneyPlaceDoc(
+  id: string,
+  data: Record<string, unknown>
+): JourneyPlace {
+  const rawType = data.type as JourneyPlaceType;
+  const type: JourneyPlaceType = JOURNEY_PLACE_TYPES.includes(rawType)
+    ? rawType
+    : 'other';
+
+  const rawAddress =
+    typeof data.address === 'string' ? data.address.trim() : '';
+  const rawInstructions =
+    typeof data.instructions === 'string' ? data.instructions.trim() : '';
+  const rawNotes = typeof data.notes === 'string' ? data.notes.trim() : '';
+
+  return {
+    id,
+    name: String(data.name ?? ''),
+    type,
+    ...(rawAddress ? { address: rawAddress } : {}),
+    ...(rawInstructions ? { instructions: rawInstructions } : {}),
+    ...(rawNotes ? { notes: rawNotes } : {}),
+    createdAt: formatTimestampField(data.createdAt),
+    updatedAt: formatTimestampField(data.updatedAt),
+  };
+}
+
+export function buildCreatePlacePayload(
+  input: CreateJourneyPlaceInput
+): Record<string, unknown> {
+  const validation = validatePlaceInput(input, 'en');
+  if (!validation.valid || !validation.normalized) {
+    const firstMsg =
+      Object.values(validation.errors).find(Boolean) ||
+      'Invalid place payload.';
+    throw new Error(firstMsg);
+  }
+
+  return {
+    ...validation.normalized,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export function buildUpdatePlacePayload(
+  updates: UpdateJourneyPlaceInput
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.name !== undefined) {
+    const cleanName = updates.name.trim();
+    if (!cleanName || cleanName.length > PLACE_NAME_MAX_LENGTH) {
+      throw new Error(
+        `Place name must be between 1 and ${PLACE_NAME_MAX_LENGTH} characters.`
+      );
+    }
+    payload.name = cleanName;
+  }
+
+  if (updates.type !== undefined) {
+    if (!JOURNEY_PLACE_TYPES.includes(updates.type)) {
+      throw new Error('Invalid place type.');
+    }
+    payload.type = updates.type;
+  }
+
+  const applyOptional = (
+    field: 'address' | 'instructions' | 'notes',
+    raw: string | undefined,
+    maxLen: number
+  ) => {
+    if (raw === undefined) return;
+    const cleaned = raw.trim();
+    if (!cleaned) {
+      payload[field] = deleteField();
+      return;
+    }
+    payload[field] = cleaned.slice(0, maxLen);
+  };
+
+  applyOptional('address', updates.address, PLACE_ADDRESS_MAX_LENGTH);
+  applyOptional(
+    'instructions',
+    updates.instructions,
+    PLACE_INSTRUCTIONS_MAX_LENGTH
+  );
+  applyOptional('notes', updates.notes, PLACE_NOTES_MAX_LENGTH);
+
+  return payload;
+}
+
+/**
+ * Plain Firestore service function: independent of UI for future adapters.
+ */
+export async function createPlace(
+  uid: string,
+  input: CreateJourneyPlaceInput
+): Promise<string> {
+  const safeUid = assertValidUid(uid, OperationType.CREATE);
+  const path = journeyPlacesCollectionPath(safeUid);
+  const payload = buildCreatePlacePayload(input);
+
+  try {
+    const colRef = collection(db, 'users', safeUid, 'journeyPlaces');
+    const created = await addDoc(colRef, payload);
+    return created.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePlace(
+  uid: string,
+  placeId: string,
+  updates: UpdateJourneyPlaceInput
+): Promise<void> {
+  const safeUid = assertValidUid(uid, OperationType.UPDATE);
+  const safeId = assertValidPlaceId(safeUid, placeId, OperationType.UPDATE);
+  const path = `${journeyPlacesCollectionPath(safeUid)}/${safeId}`;
+  const payload = buildUpdatePlacePayload(updates);
+
+  try {
+    const docRef = doc(db, 'users', safeUid, 'journeyPlaces', safeId);
+    await updateDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePlace(uid: string, placeId: string): Promise<void> {
+  const safeUid = assertValidUid(uid, OperationType.DELETE);
+  const safeId = assertValidPlaceId(safeUid, placeId, OperationType.DELETE);
+  const path = `${journeyPlacesCollectionPath(safeUid)}/${safeId}`;
+
+  try {
+    const docRef = doc(db, 'users', safeUid, 'journeyPlaces', safeId);
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToPlaces(
+  uid: string,
+  onData: (places: JourneyPlace[]) => void,
+  onError: (error: Error) => void
+): Unsubscribe {
+  const safeUid = assertValidUid(uid, OperationType.LIST);
+  const path = journeyPlacesCollectionPath(safeUid);
+  const q = query(
+    collection(db, 'users', safeUid, 'journeyPlaces'),
+    orderBy('name', 'asc')
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) =>
+        mapJourneyPlaceDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedError) {
+        onError(
+          wrappedError instanceof Error
+            ? wrappedError
+            : new Error('Failed to load saved places.')
+        );
+      }
+    }
+  );
+}
+
+// =============================================================================
+// Phase 2: Visit History Service (users/{uid}/journeyVisits)
+// =============================================================================
+
+function journeyVisitsCollectionPath(uid: string): string {
+  return `users/${uid}/journeyVisits`;
+}
+
+function assertValidVisitId(
+  uid: string,
+  visitId: string,
+  op: OperationType
+): string {
+  const clean = typeof visitId === 'string' ? visitId.trim() : '';
+  if (!clean || !/^[a-zA-Z0-9_\-]{1,128}$/.test(clean)) {
+    handleFirestoreError(
+      new Error('Invalid journey visit ID.'),
+      op,
+      `${journeyVisitsCollectionPath(uid)}/${clean}`
+    );
+  }
+  return clean;
+}
+
+export function mapJourneyVisitDoc(
+  id: string,
+  data: Record<string, unknown>
+): JourneyVisit {
+  const rawOutcome = data.outcome as JourneyVisitOutcome;
+  const outcome: JourneyVisitOutcome = JOURNEY_VISIT_OUTCOMES.includes(
+    rawOutcome
+  )
+    ? rawOutcome
+    : 'completed';
+
+  const rawPlaceId =
+    typeof data.placeId === 'string' ? data.placeId.trim() : '';
+  const rawActivityId =
+    typeof data.activityId === 'string' ? data.activityId.trim() : '';
+  const rawTime =
+    typeof data.visitTime === 'string' ? data.visitTime.trim() : '';
+  const rawPersonMet =
+    typeof data.personMet === 'string' ? data.personMet.trim() : '';
+  const rawPersonRole =
+    typeof data.personRole === 'string' ? data.personRole.trim() : '';
+  const rawPurpose =
+    typeof data.purpose === 'string' ? data.purpose.trim() : '';
+  const rawDiscussion =
+    typeof data.discussion === 'string' ? data.discussion.trim() : '';
+  const rawNextAction =
+    typeof data.nextAction === 'string' ? data.nextAction.trim() : '';
+
+  return {
+    id,
+    ...(rawPlaceId ? { placeId: rawPlaceId } : {}),
+    placeName: String(data.placeName ?? ''),
+    ...(rawActivityId ? { activityId: rawActivityId } : {}),
+    visitDate: String(data.visitDate ?? ''),
+    ...(rawTime ? { visitTime: rawTime } : {}),
+    ...(rawPersonMet ? { personMet: rawPersonMet } : {}),
+    ...(rawPersonRole ? { personRole: rawPersonRole } : {}),
+    ...(rawPurpose ? { purpose: rawPurpose } : {}),
+    ...(rawDiscussion ? { discussion: rawDiscussion } : {}),
+    documentsSubmitted: sanitizeDocumentList(data.documentsSubmitted),
+    documentsReceived: sanitizeDocumentList(data.documentsReceived),
+    ...(rawNextAction ? { nextAction: rawNextAction } : {}),
+    outcome,
+    createdAt: formatTimestampField(data.createdAt),
+    updatedAt: formatTimestampField(data.updatedAt),
+  };
+}
+
+export function buildCreateVisitPayload(
+  input: CreateJourneyVisitInput
+): Record<string, unknown> {
+  const validation = validateVisitInput(input, 'en');
+  if (!validation.valid || !validation.normalized) {
+    const firstMsg =
+      Object.values(validation.errors).find(Boolean) || 'Invalid visit payload.';
+    throw new Error(firstMsg);
+  }
+
+  return {
+    ...validation.normalized,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export function buildUpdateVisitPayload(
+  updates: UpdateJourneyVisitInput
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.placeName !== undefined) {
+    const cleanPlaceName = updates.placeName.trim();
+    if (!cleanPlaceName || cleanPlaceName.length > VISIT_PLACE_NAME_MAX_LENGTH) {
+      throw new Error(
+        `Place name must be between 1 and ${VISIT_PLACE_NAME_MAX_LENGTH} characters.`
+      );
+    }
+    payload.placeName = cleanPlaceName;
+  }
+
+  if (updates.visitDate !== undefined) {
+    const cleanDate = updates.visitDate.trim();
+    if (!isValidIsoDateString(cleanDate)) {
+      throw new Error('Visit date must be a valid YYYY-MM-DD value.');
+    }
+    payload.visitDate = cleanDate;
+  }
+
+  if (updates.outcome !== undefined) {
+    if (!JOURNEY_VISIT_OUTCOMES.includes(updates.outcome)) {
+      throw new Error('Invalid visit outcome.');
+    }
+    payload.outcome = updates.outcome;
+  }
+
+  if (updates.documentsSubmitted !== undefined) {
+    payload.documentsSubmitted = sanitizeDocumentList(updates.documentsSubmitted);
+  }
+  if (updates.documentsReceived !== undefined) {
+    payload.documentsReceived = sanitizeDocumentList(updates.documentsReceived);
+  }
+
+  const applyOptionalId = (
+    field: 'placeId' | 'activityId',
+    raw: string | undefined
+  ) => {
+    if (raw === undefined) return;
+    const cleaned = raw.trim();
+    if (!cleaned) {
+      payload[field] = deleteField();
+      return;
+    }
+    if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(cleaned)) {
+      throw new Error(`Invalid ${field}.`);
+    }
+    payload[field] = cleaned;
+  };
+
+  applyOptionalId('placeId', updates.placeId);
+  applyOptionalId('activityId', updates.activityId);
+
+  const applyOptionalString = (
+    field:
+      | 'visitTime'
+      | 'personMet'
+      | 'personRole'
+      | 'purpose'
+      | 'discussion'
+      | 'nextAction',
+    raw: string | undefined,
+    maxLen: number
+  ) => {
+    if (raw === undefined) return;
+    const cleaned = raw.trim();
+    if (!cleaned) {
+      payload[field] = deleteField();
+      return;
+    }
+    if (
+      field === 'visitTime' &&
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(cleaned)
+    ) {
+      throw new Error('Visit time must be in HH:mm format.');
+    }
+    payload[field] = cleaned.slice(0, maxLen);
+  };
+
+  applyOptionalString('visitTime', updates.visitTime, 5);
+  applyOptionalString(
+    'personMet',
+    updates.personMet,
+    VISIT_PERSON_NAME_MAX_LENGTH
+  );
+  applyOptionalString(
+    'personRole',
+    updates.personRole,
+    VISIT_PERSON_ROLE_MAX_LENGTH
+  );
+  applyOptionalString('purpose', updates.purpose, VISIT_PURPOSE_MAX_LENGTH);
+  applyOptionalString(
+    'discussion',
+    updates.discussion,
+    VISIT_DISCUSSION_MAX_LENGTH
+  );
+  applyOptionalString(
+    'nextAction',
+    updates.nextAction,
+    VISIT_NEXT_ACTION_MAX_LENGTH
+  );
+
+  return payload;
+}
+
+/**
+ * Plain Firestore service function: independent of UI for future adapters.
+ */
+export async function createVisit(
+  uid: string,
+  input: CreateJourneyVisitInput
+): Promise<string> {
+  const safeUid = assertValidUid(uid, OperationType.CREATE);
+  const path = journeyVisitsCollectionPath(safeUid);
+  const payload = buildCreateVisitPayload(input);
+
+  try {
+    const colRef = collection(db, 'users', safeUid, 'journeyVisits');
+    const created = await addDoc(colRef, payload);
+    return created.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateVisit(
+  uid: string,
+  visitId: string,
+  updates: UpdateJourneyVisitInput
+): Promise<void> {
+  const safeUid = assertValidUid(uid, OperationType.UPDATE);
+  const safeId = assertValidVisitId(safeUid, visitId, OperationType.UPDATE);
+  const path = `${journeyVisitsCollectionPath(safeUid)}/${safeId}`;
+  const payload = buildUpdateVisitPayload(updates);
+
+  try {
+    const docRef = doc(db, 'users', safeUid, 'journeyVisits', safeId);
+    await updateDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteVisit(uid: string, visitId: string): Promise<void> {
+  const safeUid = assertValidUid(uid, OperationType.DELETE);
+  const safeId = assertValidVisitId(safeUid, visitId, OperationType.DELETE);
+  const path = `${journeyVisitsCollectionPath(safeUid)}/${safeId}`;
+
+  try {
+    const docRef = doc(db, 'users', safeUid, 'journeyVisits', safeId);
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToVisits(
+  uid: string,
+  onData: (visits: JourneyVisit[]) => void,
+  onError: (error: Error) => void
+): Unsubscribe {
+  const safeUid = assertValidUid(uid, OperationType.LIST);
+  const path = journeyVisitsCollectionPath(safeUid);
+  const q = query(
+    collection(db, 'users', safeUid, 'journeyVisits'),
+    orderBy('visitDate', 'desc')
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) =>
+        mapJourneyVisitDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrappedError) {
+        onError(
+          wrappedError instanceof Error
+            ? wrappedError
+            : new Error('Failed to load visit history.')
         );
       }
     }

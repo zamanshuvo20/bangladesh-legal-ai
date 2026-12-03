@@ -20,6 +20,7 @@ import {
   type CreateJourneyActivityInput,
   type JourneyActivity,
   type JourneyActivityType,
+  type JourneyPlace,
   type JourneyPriority,
   type JourneyStatus,
 } from '../types';
@@ -28,15 +29,21 @@ interface ActivityFormModalProps {
   open: boolean;
   language: Language;
   initialActivity: JourneyActivity | null;
+  prefillDraft?: CreateJourneyActivityInput | null;
+  places?: ReadonlyArray<JourneyPlace>;
   submitting: boolean;
   onClose: () => void;
   onSubmit: (input: CreateJourneyActivityInput) => Promise<void>;
 }
 
+const MANUAL_PLACE_OPTION = '__manual__';
+
 export function ActivityFormModal({
   open,
   language,
   initialActivity,
+  prefillDraft,
+  places = [],
   submitting,
   onClose,
   onSubmit,
@@ -51,6 +58,7 @@ export function ActivityFormModal({
   const [time, setTime] = useState('');
   const [priority, setPriority] = useState<JourneyPriority>('medium');
   const [status, setStatus] = useState<JourneyStatus>('planned');
+  const [selectedPlaceId, setSelectedPlaceId] = useState(MANUAL_PLACE_OPTION);
   const [locationName, setLocationName] = useState('');
   const [locationAddress, setLocationAddress] = useState('');
   const [visitPurpose, setVisitPurpose] = useState('');
@@ -74,6 +82,39 @@ export function ActivityFormModal({
       setVisitPurpose(initialActivity.visitPurpose ?? '');
       setInstructions(initialActivity.instructions ?? '');
       setDescription(initialActivity.description ?? '');
+      const matched = initialActivity.locationName
+        ? places.find(
+            (p) =>
+              p.name.trim().toLowerCase() ===
+              initialActivity.locationName!.trim().toLowerCase()
+          )
+        : undefined;
+      setSelectedPlaceId(matched ? matched.id : MANUAL_PLACE_OPTION);
+    } else if (prefillDraft) {
+      setTitle(prefillDraft.title ?? '');
+      setIsGoal(Boolean(prefillDraft.isGoal));
+      setType(prefillDraft.type ?? 'hearing');
+      setDate(prefillDraft.date || getLocalTodayDateString());
+      setTime(prefillDraft.time ?? '');
+      setPriority(prefillDraft.priority ?? 'medium');
+      setStatus(prefillDraft.status ?? 'planned');
+      const matched = prefillDraft.locationName
+        ? places.find(
+            (p) =>
+              p.name.trim().toLowerCase() ===
+              prefillDraft.locationName!.trim().toLowerCase()
+          )
+        : undefined;
+      setSelectedPlaceId(matched ? matched.id : MANUAL_PLACE_OPTION);
+      setLocationName(prefillDraft.locationName ?? '');
+      setLocationAddress(
+        prefillDraft.locationAddress ?? matched?.address ?? ''
+      );
+      setVisitPurpose(prefillDraft.visitPurpose ?? '');
+      setInstructions(
+        prefillDraft.instructions ?? matched?.instructions ?? ''
+      );
+      setDescription(prefillDraft.description ?? '');
     } else {
       setTitle('');
       setIsGoal(false);
@@ -82,6 +123,7 @@ export function ActivityFormModal({
       setTime('');
       setPriority('medium');
       setStatus('planned');
+      setSelectedPlaceId(MANUAL_PLACE_OPTION);
       setLocationName('');
       setLocationAddress('');
       setVisitPurpose('');
@@ -90,7 +132,7 @@ export function ActivityFormModal({
     }
     setErrors({});
     setSubmitError(null);
-  }, [open, initialActivity]);
+  }, [open, initialActivity, prefillDraft, places]);
 
   useEffect(() => {
     if (!open) return;
@@ -368,6 +410,47 @@ export function ActivityFormModal({
               </div>
             </div>
 
+            {places.length > 0 && (
+              <div>
+                <label
+                  htmlFor="journey-form-saved-place"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  {copy.places.savedPlacePickerLabel}
+                </label>
+                <select
+                  id="journey-form-saved-place"
+                  value={selectedPlaceId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedPlaceId(nextId);
+                    if (nextId === MANUAL_PLACE_OPTION) return;
+                    const chosen = places.find((p) => p.id === nextId);
+                    if (chosen) {
+                      setLocationName(chosen.name);
+                      setLocationAddress(chosen.address ?? '');
+                      if (!instructions.trim() && chosen.instructions) {
+                        setInstructions(chosen.instructions);
+                      }
+                    }
+                  }}
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                >
+                  <option value={MANUAL_PLACE_OPTION}>
+                    {copy.places.manualLocationOption}
+                  </option>
+                  {places.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {copy.places.savedPlaceHint}
+                </p>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
                 <label
@@ -381,7 +464,17 @@ export function ActivityFormModal({
                   type="text"
                   maxLength={LOCATION_NAME_MAX_LENGTH}
                   value={locationName}
-                  onChange={(e) => setLocationName(e.target.value)}
+                  onChange={(e) => {
+                    setLocationName(e.target.value);
+                    if (selectedPlaceId !== MANUAL_PLACE_OPTION) {
+                      const chosen = places.find(
+                        (p) => p.id === selectedPlaceId
+                      );
+                      if (chosen && chosen.name !== e.target.value) {
+                        setSelectedPlaceId(MANUAL_PLACE_OPTION);
+                      }
+                    }
+                  }}
                   placeholder={copy.form.locationNamePlaceholder}
                   className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
                 />

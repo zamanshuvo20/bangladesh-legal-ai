@@ -1,20 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPrefillActivityFromVisit,
   computeDashboardCounts,
   filterActivities,
+  filterPlaces,
+  filterVisits,
   formatDisplayTime,
+  getVisitsForPlace,
   groupActivitiesForTimeline,
+  groupVisitsByMonth,
   isActivityOverdue,
   isValidIsoDateString,
+  sanitizeDocumentList,
   validateActivityInput,
+  validatePlaceInput,
+  validateVisitInput,
 } from './journeyUtils';
 import {
   buildCreateActivityPayload,
+  buildCreatePlacePayload,
+  buildCreateVisitPayload,
   buildUpdateActivityPayload,
+  buildUpdatePlacePayload,
+  buildUpdateVisitPayload,
   mapJourneyActivityDoc,
+  mapJourneyPlaceDoc,
+  mapJourneyVisitDoc,
 } from './service';
-import type { JourneyActivity, JourneyFilters } from './types';
+import type {
+  JourneyActivity,
+  JourneyFilters,
+  JourneyPlace,
+  JourneyVisit,
+} from './types';
 
 const SAMPLE_ACTIVITIES: JourneyActivity[] = [
   {
@@ -311,3 +330,246 @@ test('mapJourneyActivityDoc normalizes unknown enum values safely', () => {
   assert.equal(mapped.status, 'planned');
   assert.equal(mapped.isGoal, true);
 });
+
+// =============================================================================
+// Phase 2 Tests: Places & Visit History
+// =============================================================================
+
+const SAMPLE_PLACES: JourneyPlace[] = [
+  {
+    id: 'place-court-1',
+    name: 'First Labour Court, Dhaka',
+    type: 'court',
+    address: 'Kakrail, Dhaka',
+    instructions: '3rd Floor, Room 304',
+    notes: 'Bring 2 copies',
+  },
+  {
+    id: 'place-dife-1',
+    name: 'DIFE Regional Office',
+    type: 'labour_office',
+    address: '196 Shahid Syed Nazrul Islam Sarani',
+  },
+];
+
+const SAMPLE_VISITS: JourneyVisit[] = [
+  {
+    id: 'visit-1',
+    placeId: 'place-court-1',
+    placeName: 'First Labour Court, Dhaka',
+    activityId: 'act-today-1',
+    visitDate: '2026-05-10',
+    visitTime: '10:15',
+    personMet: 'Adv. Rahman',
+    personRole: 'Legal Aid Counsel',
+    purpose: 'File plaint',
+    discussion: 'Accepted filing and issued case number.',
+    documentsSubmitted: ['Plaint copy', 'Salary slips'],
+    documentsReceived: ['Receiving slip #12'],
+    nextAction: 'Collect certified summons copy next week',
+    outcome: 'completed',
+  },
+  {
+    id: 'visit-2',
+    placeId: 'place-deleted-99',
+    placeName: 'Second Labour Court, Dhaka',
+    visitDate: '2026-04-22',
+    personMet: 'Bench Clerk',
+    discussion: 'Judge on leave, new date set.',
+    documentsSubmitted: [],
+    documentsReceived: [],
+    outcome: 'rescheduled',
+  },
+  {
+    id: 'visit-3',
+    placeName: 'First Labour Court, Dhaka',
+    visitDate: '2026-05-02',
+    visitTime: '14:00',
+    purpose: 'Inquiry',
+    documentsSubmitted: [],
+    documentsReceived: [],
+    outcome: 'partial',
+  },
+];
+
+test('sanitizeDocumentList trims blanks, enforces max 20 items and 200-char item limit', () => {
+  const input = [
+    '  NID copy  ',
+    '   ',
+    42,
+    'A'.repeat(250),
+    ...Array.from({ length: 25 }, (_, i) => `Doc ${i + 1}`),
+  ];
+  const result = sanitizeDocumentList(input);
+  assert.equal(result.length, 20);
+  assert.equal(result[0], 'NID copy');
+  assert.equal(result[1].length, 200);
+});
+
+test('validatePlaceInput validates required name and type', () => {
+  const bad = validatePlaceInput({ name: '   ', type: 'court' }, 'en');
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.name);
+
+  const ok = validatePlaceInput(
+    {
+      name: '  DIFE Office  ',
+      type: 'labour_office',
+      address: '  Dhaka  ',
+      instructions: '  Room 12  ',
+      notes: '',
+    },
+    'bn'
+  );
+  assert.equal(ok.valid, true);
+  assert.equal(ok.normalized?.name, 'DIFE Office');
+  assert.equal(ok.normalized?.address, 'Dhaka');
+  assert.equal(ok.normalized?.instructions, 'Room 12');
+  assert.equal(ok.normalized?.notes, undefined);
+});
+
+test('validateVisitInput requires placeName and valid visitDate and normalizes optional fields', () => {
+  const bad = validateVisitInput(
+    {
+      placeName: ' ',
+      visitDate: '2026-99-99',
+      visitTime: '99:00',
+      outcome: 'completed',
+    },
+    'en'
+  );
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.placeName);
+  assert.ok(bad.errors.visitDate);
+  assert.ok(bad.errors.visitTime);
+
+  const ok = validateVisitInput(
+    {
+      placeId: 'place-court-1',
+      placeName: '  First Labour Court  ',
+      activityId: 'act-1',
+      visitDate: '2026-05-10',
+      visitTime: '09:45',
+      personMet: '  Officer A ',
+      documentsSubmitted: ['  Plaint ', ''],
+      documentsReceived: ['Receipt #1'],
+      nextAction: '  Submit rejoinder  ',
+      outcome: 'partial',
+    },
+    'en'
+  );
+  assert.equal(ok.valid, true);
+  assert.equal(ok.normalized?.placeName, 'First Labour Court');
+  assert.deepEqual(ok.normalized?.documentsSubmitted, ['Plaint']);
+  assert.deepEqual(ok.normalized?.documentsReceived, ['Receipt #1']);
+  assert.equal(ok.normalized?.nextAction, 'Submit rejoinder');
+});
+
+test('filterPlaces, filterVisits, groupVisitsByMonth, and getVisitsForPlace work accurately', () => {
+  const labourPlaces = filterPlaces(SAMPLE_PLACES, {
+    searchQuery: '196 shahid',
+    type: 'labour_office',
+  });
+  assert.deepEqual(
+    labourPlaces.map((p) => p.id),
+    ['place-dife-1']
+  );
+
+  // Visits preserved even when referenced placeId no longer exists in places list
+  const deletedPlaceVisits = filterVisits(SAMPLE_VISITS, {
+    searchQuery: '',
+    placeFilter: 'name:Second Labour Court, Dhaka',
+    outcome: 'all',
+    dateFrom: '',
+    dateTo: '',
+  });
+  assert.deepEqual(
+    deletedPlaceVisits.map((v) => v.id),
+    ['visit-2']
+  );
+
+  const grouped = groupVisitsByMonth(SAMPLE_VISITS);
+  assert.deepEqual(
+    grouped.map((g) => g.monthKey),
+    ['2026-05', '2026-04']
+  );
+  assert.deepEqual(
+    grouped[0].visits.map((v) => v.id),
+    ['visit-1', 'visit-3']
+  );
+
+  // Matches both linked placeId and unlinked snapshot matching placeName
+  const courtVisits = getVisitsForPlace(SAMPLE_VISITS, SAMPLE_PLACES[0]);
+  assert.deepEqual(
+    courtVisits.map((v) => v.id),
+    ['visit-1', 'visit-3']
+  );
+});
+
+test('buildPrefillActivityFromVisit creates follow_up activity prefill safely', () => {
+  const prefill = buildPrefillActivityFromVisit(
+    {
+      placeName: 'First Labour Court, Dhaka',
+      nextAction: 'Collect certified summons copy next week',
+      visitDate: '2026-05-10',
+    },
+    '2026-05-12'
+  );
+  assert.equal(prefill.type, 'follow_up');
+  assert.equal(prefill.title, 'Collect certified summons copy next week');
+  assert.equal(prefill.date, '2026-05-12');
+  assert.equal(prefill.locationName, 'First Labour Court, Dhaka');
+  assert.equal(prefill.status, 'planned');
+});
+
+test('place and visit service payload builders & mappers sanitize fields and delete cleared optionals', () => {
+  const placePayload = buildCreatePlacePayload({
+    name: '  Legal Aid Office ',
+    type: 'legal_aid',
+    address: '  ',
+    instructions: 'Ground floor',
+  });
+  assert.equal(placePayload.name, 'Legal Aid Office');
+  assert.equal('address' in placePayload, false);
+  assert.equal(placePayload.instructions, 'Ground floor');
+
+  const placeUpdate = buildUpdatePlacePayload({ address: '' });
+  assert.ok('address' in placeUpdate);
+
+  const mappedPlace = mapJourneyPlaceDoc('p-1', {
+    name: 'Some Court',
+    type: 'unknown_type',
+  });
+  assert.equal(mappedPlace.type, 'other');
+
+  const visitPayload = buildCreateVisitPayload({
+    placeName: 'DIFE Office',
+    visitDate: '2026-05-11',
+    personMet: '',
+    documentsSubmitted: ['Application'],
+    outcome: 'not_met',
+  });
+  assert.equal('personMet' in visitPayload, false);
+  assert.deepEqual(visitPayload.documentsSubmitted, ['Application']);
+  assert.deepEqual(visitPayload.documentsReceived, []);
+
+  const visitUpdate = buildUpdateVisitPayload({
+    placeId: '',
+    nextAction: '',
+    outcome: 'completed',
+  });
+  assert.ok('placeId' in visitUpdate);
+  assert.ok('nextAction' in visitUpdate);
+  assert.equal(visitUpdate.outcome, 'completed');
+
+  const mappedVisit = mapJourneyVisitDoc('v-1', {
+    placeName: 'Court',
+    visitDate: '2026-05-10',
+    outcome: 'weird',
+    documentsSubmitted: ['Copy 1', ''],
+  });
+  assert.equal(mappedVisit.outcome, 'completed');
+  assert.deepEqual(mappedVisit.documentsSubmitted, ['Copy 1']);
+  assert.deepEqual(mappedVisit.documentsReceived, []);
+});
+

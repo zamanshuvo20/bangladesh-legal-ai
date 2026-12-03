@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Calendar,
+  CalendarCheck,
   CheckCircle2,
   ClipboardList,
   Edit3,
@@ -33,6 +34,7 @@ interface ActivityDetailModalProps {
   mutating: boolean;
   onClose: () => void;
   onEdit: (activity: JourneyActivity) => void;
+  onRecordVisit: (activity: JourneyActivity) => void;
   onUpdateStatus: (activityId: string, status: JourneyStatus) => Promise<void>;
   onDelete: (activityId: string) => Promise<void>;
 }
@@ -44,6 +46,7 @@ export function ActivityDetailModal({
   mutating,
   onClose,
   onEdit,
+  onRecordVisit,
   onUpdateStatus,
   onDelete,
 }: ActivityDetailModalProps) {
@@ -336,7 +339,16 @@ export function ActivityDetailModal({
             <span>{copy.detail.delete}</span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={mutating}
+              onClick={() => onRecordVisit(activity)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-blue-700 bg-white px-4 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+            >
+              <CalendarCheck className="h-4 w-4" aria-hidden="true" />
+              <span>{copy.visits.recordVisit}</span>
+            </button>
             <button
               type="button"
               disabled={mutating}

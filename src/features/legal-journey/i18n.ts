@@ -111,6 +111,113 @@ export interface JourneyCopy {
     errorTitle: string;
     dismiss: string;
   };
+  tabs: {
+    timeline: string;
+    places: string;
+    visits: string;
+  };
+  placeTypes: Record<import('./types').JourneyPlaceType, string>;
+  visitOutcomes: Record<import('./types').JourneyVisitOutcome, string>;
+  places: {
+    addPlace: string;
+    addFirstPlace: string;
+    searchPlaceholder: string;
+    allTypes: string;
+    visitsCountLabel: string;
+    emptyTitle: string;
+    emptyBody: string;
+    noMatchesTitle: string;
+    noMatchesBody: string;
+    loading: string;
+    formCreateTitle: string;
+    formEditTitle: string;
+    nameLabel: string;
+    namePlaceholder: string;
+    typeLabel: string;
+    addressLabel: string;
+    addressPlaceholder: string;
+    instructionsLabel: string;
+    instructionsPlaceholder: string;
+    notesLabel: string;
+    notesPlaceholder: string;
+    saveCreate: string;
+    saveEdit: string;
+    detailAddress: string;
+    detailInstructions: string;
+    detailNotes: string;
+    detailVisitsHeading: string;
+    detailNoVisits: string;
+    recordVisitHere: string;
+    deleteConfirmTitle: string;
+    deleteConfirmBody: string;
+    confirmDelete: string;
+    savedPlacePickerLabel: string;
+    manualLocationOption: string;
+    savedPlaceHint: string;
+  };
+  visits: {
+    recordVisit: string;
+    recordFirstVisit: string;
+    searchPlaceholder: string;
+    allPlaces: string;
+    allOutcomes: string;
+    dateFromLabel: string;
+    dateToLabel: string;
+    emptyTitle: string;
+    emptyBody: string;
+    noMatchesTitle: string;
+    noMatchesBody: string;
+    loading: string;
+    formCreateTitle: string;
+    formEditTitle: string;
+    placePickerLabel: string;
+    useNewPlaceOption: string;
+    placeNameLabel: string;
+    placeNamePlaceholder: string;
+    visitDateLabel: string;
+    visitTimeLabel: string;
+    outcomeLabel: string;
+    personMetLabel: string;
+    personMetPlaceholder: string;
+    personRoleLabel: string;
+    personRolePlaceholder: string;
+    purposeLabel: string;
+    purposePlaceholder: string;
+    discussionLabel: string;
+    discussionPlaceholder: string;
+    docsSubmittedLabel: string;
+    docsSubmittedPlaceholder: string;
+    docsReceivedLabel: string;
+    docsReceivedPlaceholder: string;
+    addDocItem: string;
+    removeDocItem: string;
+    docMaxLimitReached: string;
+    nextActionLabel: string;
+    nextActionPlaceholder: string;
+    saveCreate: string;
+    saveEdit: string;
+    detailTitle: string;
+    detailPersonMet: string;
+    detailPurpose: string;
+    detailDiscussion: string;
+    detailNoDiscussion: string;
+    detailDocsSubmitted: string;
+    detailDocsReceived: string;
+    detailNoDocs: string;
+    detailNextAction: string;
+    detailLinkedActivity: string;
+    createFollowUp: string;
+    deleteConfirmTitle: string;
+    deleteConfirmBody: string;
+    confirmDelete: string;
+    postSaveTitle: string;
+    postSaveSubtitle: string;
+    markActivityDoneQuestion: string;
+    markActivityDoneYes: string;
+    markActivityDoneDoneLabel: string;
+    createFollowUpFromNextAction: string;
+    postSaveClose: string;
+  };
 }
 
 export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
@@ -247,6 +354,129 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       errorTitle: 'Could not sync your legal journey',
       dismiss: 'Dismiss',
     },
+    tabs: {
+      timeline: 'Timeline',
+      places: 'Places',
+      visits: 'Visit History',
+    },
+    placeTypes: {
+      court: 'Court',
+      labour_office: 'Labour Office (DIFE / Labour Dept.)',
+      government_office: 'Government Office',
+      legal_aid: 'Legal Aid Office',
+      police_station: 'Police Station',
+      other: 'Other',
+    },
+    visitOutcomes: {
+      completed: 'Completed',
+      partial: 'Partial progress',
+      rescheduled: 'Rescheduled',
+      not_met: 'Could not meet',
+    },
+    places: {
+      addPlace: 'Add Place',
+      addFirstPlace: 'Add your first place',
+      searchPlaceholder: 'Search places, address, or instructions...',
+      allTypes: 'All place types',
+      visitsCountLabel: 'visits',
+      emptyTitle: 'No saved places yet',
+      emptyBody:
+        'Save Labour Courts, DIFE offices, legal aid centres, and counters you visit so instructions and visit records stay organized.',
+      noMatchesTitle: 'No matching places found',
+      noMatchesBody: 'Try adjusting your search or place type filter.',
+      loading: 'Loading saved places...',
+      formCreateTitle: 'Add Place',
+      formEditTitle: 'Edit Place',
+      nameLabel: 'Place / Institution Name',
+      namePlaceholder: 'e.g., First Labour Court, Dhaka',
+      typeLabel: 'Place Type',
+      addressLabel: 'Address (optional)',
+      addressPlaceholder: 'e.g., Kakrail / Segunbagicha, Dhaka',
+      instructionsLabel: 'Directions & Counter Instructions (optional)',
+      instructionsPlaceholder: 'e.g., 3rd floor, Room 304, filing desk opens 10 AM',
+      notesLabel: 'Notes (optional)',
+      notesPlaceholder: 'e.g., Carry two photocopies of every application',
+      saveCreate: 'Save Place',
+      saveEdit: 'Update Place',
+      detailAddress: 'Address',
+      detailInstructions: 'Counter / Floor Instructions',
+      detailNotes: 'Notes',
+      detailVisitsHeading: 'Visit History at This Place',
+      detailNoVisits: 'No visits recorded at this place yet.',
+      recordVisitHere: 'Record visit here',
+      deleteConfirmTitle: 'Delete this place?',
+      deleteConfirmBody:
+        'Deleting this place will NOT delete your recorded Visit History. Past visits will keep the place name snapshot.',
+      confirmDelete: 'Yes, Delete Place',
+      savedPlacePickerLabel: 'Saved Place (optional)',
+      manualLocationOption: 'Enter location manually',
+      savedPlaceHint: 'Picking a saved place fills the location name and address below.',
+    },
+    visits: {
+      recordVisit: 'Record Visit',
+      recordFirstVisit: 'Record your first visit',
+      searchPlaceholder: 'Search by place, person met, or discussion...',
+      allPlaces: 'All places',
+      allOutcomes: 'All outcomes',
+      dateFromLabel: 'From date',
+      dateToLabel: 'To date',
+      emptyTitle: 'No visits recorded yet',
+      emptyBody:
+        'Log what happened during each court appearance or office visit, who you met, documents handed in, and your next step.',
+      noMatchesTitle: 'No matching visits found',
+      noMatchesBody: 'Try adjusting your search, place, outcome, or date filters.',
+      loading: 'Loading visit history...',
+      formCreateTitle: 'Record Visit',
+      formEditTitle: 'Edit Visit Record',
+      placePickerLabel: 'Choose Saved Place',
+      useNewPlaceOption: 'Use a new / custom place',
+      placeNameLabel: 'Place Name',
+      placeNamePlaceholder: 'e.g., DIFE Regional Office, Dhaka',
+      visitDateLabel: 'Visit Date',
+      visitTimeLabel: 'Visit Time (optional)',
+      outcomeLabel: 'Outcome',
+      personMetLabel: 'Person Met (optional)',
+      personMetPlaceholder: 'e.g., Md. Rafiqul Islam',
+      personRoleLabel: 'Role / Designation (optional)',
+      personRolePlaceholder: 'e.g., Labour Inspector / Clerk',
+      purposeLabel: 'Purpose of Visit (optional)',
+      purposePlaceholder: 'e.g., Submit unpaid wage complaint',
+      discussionLabel: 'What Was Discussed / Accomplished (optional)',
+      discussionPlaceholder:
+        'Summarize what the officer said, reference numbers given, or progress made...',
+      docsSubmittedLabel: 'Documents Submitted',
+      docsSubmittedPlaceholder: 'Add document name (e.g., Signed complaint)',
+      docsReceivedLabel: 'Documents Received',
+      docsReceivedPlaceholder: 'Add document name (e.g., Receiving slip #42)',
+      addDocItem: 'Add',
+      removeDocItem: 'Remove',
+      docMaxLimitReached: 'Maximum 20 items reached.',
+      nextActionLabel: 'Next Action (optional)',
+      nextActionPlaceholder: 'e.g., Follow up on inspection date next Tuesday',
+      saveCreate: 'Save Visit',
+      saveEdit: 'Update Visit',
+      detailTitle: 'Visit Record',
+      detailPersonMet: 'Person Met',
+      detailPurpose: 'Purpose',
+      detailDiscussion: 'Discussion & Summary',
+      detailNoDiscussion: 'No discussion notes recorded.',
+      detailDocsSubmitted: 'Documents Submitted',
+      detailDocsReceived: 'Documents Received',
+      detailNoDocs: 'None recorded',
+      detailNextAction: 'Next Action',
+      detailLinkedActivity: 'Linked to scheduled activity',
+      createFollowUp: 'Create follow-up activity from this',
+      deleteConfirmTitle: 'Delete this visit record?',
+      deleteConfirmBody: 'This permanently removes this visit log from your history.',
+      confirmDelete: 'Yes, Delete Visit',
+      postSaveTitle: 'Visit saved',
+      postSaveSubtitle: 'Choose any optional follow-up step below:',
+      markActivityDoneQuestion: 'Mark this activity as done?',
+      markActivityDoneYes: 'Mark activity as done',
+      markActivityDoneDoneLabel: 'Activity marked as done',
+      createFollowUpFromNextAction: 'Create follow-up activity from this',
+      postSaveClose: 'Done',
+    },
   },
   bn: {
     pageTitle: 'আমার আইনি যাত্রা',
@@ -380,6 +610,129 @@ export const JOURNEY_COPY: Record<Language, JourneyCopy> = {
       loading: 'আপনার আইনি যাত্রা লোড হচ্ছে...',
       errorTitle: 'আইনি যাত্রার তথ্য সিঙ্ক করা যায়নি',
       dismiss: 'বন্ধ করুন',
+    },
+    tabs: {
+      timeline: 'টাইমলাইন',
+      places: 'স্থানসমূহ',
+      visits: 'পরিদর্শন ইতিহাস',
+    },
+    placeTypes: {
+      court: 'আদালত',
+      labour_office: 'শ্রম অফিস / ডাইফ (DIFE)',
+      government_office: 'সরকারি অফিস',
+      legal_aid: 'লিগ্যাল এইড অফিস',
+      police_station: 'থানা / পুলিশ স্টেশন',
+      other: 'অন্যান্য',
+    },
+    visitOutcomes: {
+      completed: 'সম্পন্ন হয়েছে',
+      partial: 'আংশিক অগ্রগতি',
+      rescheduled: 'পুনঃনির্ধারিত',
+      not_met: 'সাক্ষাৎ হয়নি',
+    },
+    places: {
+      addPlace: 'স্থান যোগ করুন',
+      addFirstPlace: 'প্রথম স্থান যোগ করুন',
+      searchPlaceholder: 'স্থানের নাম, ঠিকানা বা নির্দেশনা খুঁজুন...',
+      allTypes: 'সব ধরনের স্থান',
+      visitsCountLabel: 'বার পরিদর্শন',
+      emptyTitle: 'এখনো কোনো স্থান সংরক্ষিত নেই',
+      emptyBody:
+        'শ্রম আদালত, ডাইফ অফিস বা লিগ্যাল এইড সেন্টার সংরক্ষণ করুন যাতে ফ্লোর, রুম ও পরিদর্শন ইতিহাস সহজে পাওয়া যায়।',
+      noMatchesTitle: 'মিলে যায় এমন কোনো স্থান পাওয়া যায়নি',
+      noMatchesBody: 'অনুসন্ধান বা স্থানের ধরন পরিবর্তন করে দেখুন।',
+      loading: 'সংরক্ষিত স্থান লোড হচ্ছে...',
+      formCreateTitle: 'নতুন স্থান যোগ করুন',
+      formEditTitle: 'স্থানের তথ্য সম্পাদনা',
+      nameLabel: 'স্থান / প্রতিষ্ঠানের নাম',
+      namePlaceholder: 'যেমন: প্রথম শ্রম আদালত, ঢাকা',
+      typeLabel: 'স্থানের ধরন',
+      addressLabel: 'ঠিকানা (ঐচ্ছিক)',
+      addressPlaceholder: 'যেমন: কাকরাইল / সেগুনবাগিচা, ঢাকা',
+      instructionsLabel: 'ফ্লোর / কাউন্টার নির্দেশনা (ঐচ্ছিক)',
+      instructionsPlaceholder: 'যেমন: ৩য় তলা, কক্ষ ৩০৪, সকাল ১০টায় ফাইলিং ডেস্ক খোলে',
+      notesLabel: 'নোট (ঐচ্ছিক)',
+      notesPlaceholder: 'যেমন: প্রতিটি আবেদনের ২ কপি ফটোকপি সঙ্গে রাখুন',
+      saveCreate: 'স্থান সংরক্ষণ করুন',
+      saveEdit: 'পরিবর্তন সংরক্ষণ করুন',
+      detailAddress: 'ঠিকানা',
+      detailInstructions: 'কাউন্টার ও নির্দেশনা',
+      detailNotes: 'নোট',
+      detailVisitsHeading: 'এই স্থানের পরিদর্শন ইতিহাস',
+      detailNoVisits: 'এই স্থানে এখনো কোনো পরিদর্শন নথিভুক্ত হয়নি।',
+      recordVisitHere: 'এখানে পরিদর্শন যোগ করুন',
+      deleteConfirmTitle: 'এই স্থানটি মুছে ফেলবেন?',
+      deleteConfirmBody:
+        'স্থানটি মুছে ফেললেও আপনার পরিদর্শনের ইতিহাস মুছবে না। পূর্বের পরিদর্শনগুলোতে স্থানের নাম সংরক্ষিত থাকবে।',
+      confirmDelete: 'হ্যাঁ, স্থান মুছুন',
+      savedPlacePickerLabel: 'সংরক্ষিত স্থান (ঐচ্ছিক)',
+      manualLocationOption: 'নিজে ঠিকানা লিখুন',
+      savedPlaceHint: 'সংরক্ষিত স্থান বেছে নিলে নিচের নাম ও ঠিকানা স্বয়ংক্রিয়ভাবে পূরণ হবে।',
+    },
+    visits: {
+      recordVisit: 'পরিদর্শন নথিভুক্ত করুন',
+      recordFirstVisit: 'প্রথম পরিদর্শন নথিভুক্ত করুন',
+      searchPlaceholder: 'স্থান, ব্যক্তির নাম বা আলোচনা খুঁজুন...',
+      allPlaces: 'সব স্থান',
+      allOutcomes: 'সব ফলাফল',
+      dateFromLabel: 'শুরুর তারিখ',
+      dateToLabel: 'শেষ তারিখ',
+      emptyTitle: 'এখনো কোনো পরিদর্শন নথিভুক্ত হয়নি',
+      emptyBody:
+        'প্রতিটি শুনানি বা অফিস পরিদর্শনে কার সাথে কথা হলো, কী কাগজ জমা দিলেন এবং পরবর্তী করণীয় কী—তা লিখে রাখুন।',
+      noMatchesTitle: 'মিলে যায় এমন কোনো পরিদর্শন পাওয়া যায়নি',
+      noMatchesBody: 'অনুসন্ধান, স্থান, ফলাফল বা তারিখ ফিল্টার পরিবর্তন করে দেখুন।',
+      loading: 'পরিদর্শন ইতিহাস লোড হচ্ছে...',
+      formCreateTitle: 'পরিদর্শন নথিভুক্ত করুন',
+      formEditTitle: 'পরিদর্শন তথ্য সম্পাদনা',
+      placePickerLabel: 'সংরক্ষিত স্থান নির্বাচন করুন',
+      useNewPlaceOption: 'নতুন / অন্য স্থান লিখুন',
+      placeNameLabel: 'স্থানের নাম',
+      placeNamePlaceholder: 'যেমন: ডাইফ আঞ্চলিক অফিস, ঢাকা',
+      visitDateLabel: 'পরিদর্শনের তারিখ',
+      visitTimeLabel: 'সময় (ঐচ্ছিক)',
+      outcomeLabel: 'ফলাফল',
+      personMetLabel: 'যার সাথে সাক্ষাৎ হয়েছে (ঐচ্ছিক)',
+      personMetPlaceholder: 'যেমন: মো. রফিকুল ইসলাম',
+      personRoleLabel: 'পদবি / ভূমিকা (ঐচ্ছিক)',
+      personRolePlaceholder: 'যেমন: শ্রম পরিদর্শক / অফিস সহকারী',
+      purposeLabel: 'পরিদর্শনের উদ্দেশ্য (ঐচ্ছিক)',
+      purposePlaceholder: 'যেমন: বকেয়া মজুরির অভিযোগ জমা দেওয়া',
+      discussionLabel: 'কী আলোচনা বা কাজ হয়েছে (ঐচ্ছিক)',
+      discussionPlaceholder:
+        'কর্মকর্তা কী বলেছেন, ডকেট/রেফারেন্স নম্বর বা কাজের অগ্রগতি লিখুন...',
+      docsSubmittedLabel: 'জমাকৃত কাগজপত্র',
+      docsSubmittedPlaceholder: 'কাগজের নাম লিখুন (যেমন: স্বাক্ষরিত অভিযোগপত্র)',
+      docsReceivedLabel: 'প্রাপ্ত কাগজপত্র',
+      docsReceivedPlaceholder: 'কাগজের নাম লিখুন (যেমন: রিসিভ কপি #৪২)',
+      addDocItem: 'যোগ করুন',
+      removeDocItem: 'মুছুন',
+      docMaxLimitReached: 'সর্বোচ্চ ২০টি আইটেম যোগ করা যাবে।',
+      nextActionLabel: 'পরবর্তী করণীয় (ঐচ্ছিক)',
+      nextActionPlaceholder: 'যেমন: আগামী মঙ্গলবার পরিদর্শনের তারিখ জানতে ফলো-আপ করুন',
+      saveCreate: 'পরিদর্শন সংরক্ষণ করুন',
+      saveEdit: 'পরিবর্তন সংরক্ষণ করুন',
+      detailTitle: 'পরিদর্শন বিবরণ',
+      detailPersonMet: 'সাক্ষাৎকৃত ব্যক্তি',
+      detailPurpose: 'উদ্দেশ্য',
+      detailDiscussion: 'আলোচনা ও সারসংক্ষেপ',
+      detailNoDiscussion: 'কোনো আলোচনার নোট লেখা হয়নি।',
+      detailDocsSubmitted: 'জমাকৃত কাগজপত্র',
+      detailDocsReceived: 'প্রাপ্ত কাগজপত্র',
+      detailNoDocs: 'কোনো নথি উল্লেখ নেই',
+      detailNextAction: 'পরবর্তী করণীয়',
+      detailLinkedActivity: 'নির্ধারিত কার্যক্রমের সাথে যুক্ত',
+      createFollowUp: 'এখান থেকে ফলো-আপ কার্যক্রম তৈরি করুন',
+      deleteConfirmTitle: 'এই পরিদর্শন তথ্যটি মুছে ফেলবেন?',
+      deleteConfirmBody: 'এটি আপনার পরিদর্শন ইতিহাস থেকে স্থায়ীভাবে মুছে যাবে।',
+      confirmDelete: 'হ্যাঁ, মুছে ফেলুন',
+      postSaveTitle: 'পরিদর্শন সংরক্ষিত হয়েছে',
+      postSaveSubtitle: 'প্রয়োজন হলে নিচের পরবর্তী ধাপ বেছে নিন:',
+      markActivityDoneQuestion: 'এই কার্যক্রমটি সম্পন্ন হিসেবে চিহ্নিত করবেন?',
+      markActivityDoneYes: 'সম্পন্ন হিসেবে চিহ্নিত করুন',
+      markActivityDoneDoneLabel: 'কার্যক্রমটি সম্পন্ন হয়েছে',
+      createFollowUpFromNextAction: 'এখান থেকে ফলো-আপ কার্যক্রম তৈরি করুন',
+      postSaveClose: 'ঠিক আছে',
     },
   },
 };

@@ -2,16 +2,28 @@ import { AlertCircle, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { Language } from '../../../types/legal';
 import { useJourneyActivities } from '../hooks/useJourneyActivities';
+import { useJourneyPlaces } from '../hooks/useJourneyPlaces';
+import { useJourneyVisits } from '../hooks/useJourneyVisits';
 import { JOURNEY_COPY } from '../i18n';
 import {
+  buildPrefillActivityFromVisit,
   computeDashboardCounts,
   filterActivities,
+  filterPlaces,
+  filterVisits,
   getLocalTodayDateString,
 } from '../journeyUtils';
 import type {
   CreateJourneyActivityInput,
+  CreateJourneyPlaceInput,
+  CreateJourneyVisitInput,
   JourneyActivity,
   JourneyFilters,
+  JourneyPlace,
+  JourneyPlaceFilters,
+  JourneyTab,
+  JourneyVisit,
+  JourneyVisitFilters,
 } from '../types';
 import { ActivityDetailModal } from './ActivityDetailModal';
 import { ActivityFormModal } from './ActivityFormModal';
@@ -19,6 +31,16 @@ import { JourneyFiltersBar } from './JourneyFiltersBar';
 import { JourneyHeader } from './JourneyHeader';
 import { JourneySignInPrompt } from './JourneySignInPrompt';
 import { JourneyTimeline } from './JourneyTimeline';
+import { PlaceDetailModal } from './PlaceDetailModal';
+import { PlaceFormModal } from './PlaceFormModal';
+import { PlacesView } from './PlacesView';
+import { VisitDetailModal } from './VisitDetailModal';
+import { VisitFormModal, type VisitPrefillDraft } from './VisitFormModal';
+import { VisitHistoryView } from './VisitHistoryView';
+import {
+  VisitPostSaveModal,
+  type PostSavePromptState,
+} from './VisitPostSaveModal';
 
 interface LegalJourneyPageProps {
   language: Language;
@@ -27,12 +49,25 @@ interface LegalJourneyPageProps {
   uid: string | null;
 }
 
-const DEFAULT_FILTERS: JourneyFilters = {
+const DEFAULT_ACTIVITY_FILTERS: JourneyFilters = {
   searchQuery: '',
   status: 'all',
   type: 'all',
   priority: 'all',
   goalsOnly: false,
+};
+
+const DEFAULT_PLACE_FILTERS: JourneyPlaceFilters = {
+  searchQuery: '',
+  type: 'all',
+};
+
+const DEFAULT_VISIT_FILTERS: JourneyVisitFilters = {
+  searchQuery: '',
+  placeFilter: 'all',
+  outcome: 'all',
+  dateFrom: '',
+  dateTo: '',
 };
 
 export function LegalJourneyPage({
@@ -42,26 +77,76 @@ export function LegalJourneyPage({
   uid,
 }: LegalJourneyPageProps) {
   const copy = JOURNEY_COPY[language];
+
   const {
     activities,
-    loading,
-    mutating,
-    error,
-    clearError,
-    create,
-    update,
-    updateStatus,
-    remove,
+    loading: activitiesLoading,
+    mutating: activitiesMutating,
+    error: activitiesError,
+    clearError: clearActivitiesError,
+    create: createActivity,
+    update: updateActivity,
+    updateStatus: updateActivityStatus,
+    remove: removeActivity,
   } = useJourneyActivities(uid, isAuthenticated);
 
-  const [filters, setFilters] = useState<JourneyFilters>(DEFAULT_FILTERS);
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingActivity, setEditingActivity] = useState<JourneyActivity | null>(
-    null
+  const {
+    places,
+    loading: placesLoading,
+    mutating: placesMutating,
+    error: placesError,
+    clearError: clearPlacesError,
+    create: createPlace,
+    update: updatePlace,
+    remove: removePlace,
+  } = useJourneyPlaces(uid, isAuthenticated);
+
+  const {
+    visits,
+    loading: visitsLoading,
+    mutating: visitsMutating,
+    error: visitsError,
+    clearError: clearVisitsError,
+    create: createVisit,
+    update: updateVisit,
+    remove: removeVisit,
+  } = useJourneyVisits(uid, isAuthenticated);
+
+  const [activeTab, setActiveTab] = useState<JourneyTab>('timeline');
+
+  const [activityFilters, setActivityFilters] = useState<JourneyFilters>(
+    DEFAULT_ACTIVITY_FILTERS
   );
+  const [placeFilters, setPlaceFilters] = useState<JourneyPlaceFilters>(
+    DEFAULT_PLACE_FILTERS
+  );
+  const [visitFilters, setVisitFilters] = useState<JourneyVisitFilters>(
+    DEFAULT_VISIT_FILTERS
+  );
+
+  // Activity modals
+  const [activityFormOpen, setActivityFormOpen] = useState(false);
+  const [editingActivity, setEditingActivity] =
+    useState<JourneyActivity | null>(null);
+  const [activityPrefillDraft, setActivityPrefillDraft] =
+    useState<CreateJourneyActivityInput | null>(null);
   const [selectedActivityId, setSelectedActivityId] = useState<string | null>(
     null
   );
+
+  // Place modals
+  const [placeFormOpen, setPlaceFormOpen] = useState(false);
+  const [editingPlace, setEditingPlace] = useState<JourneyPlace | null>(null);
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
+
+  // Visit modals
+  const [visitFormOpen, setVisitFormOpen] = useState(false);
+  const [editingVisit, setEditingVisit] = useState<JourneyVisit | null>(null);
+  const [visitPrefillDraft, setVisitPrefillDraft] =
+    useState<VisitPrefillDraft | null>(null);
+  const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
+  const [postSavePrompt, setPostSavePrompt] =
+    useState<PostSavePromptState | null>(null);
 
   const todayDate = getLocalTodayDateString();
 
@@ -71,13 +156,33 @@ export function LegalJourneyPage({
   );
 
   const filteredActivities = useMemo(
-    () => filterActivities(activities, filters),
-    [activities, filters]
+    () => filterActivities(activities, activityFilters),
+    [activities, activityFilters]
+  );
+
+  const filteredPlaces = useMemo(
+    () => filterPlaces(places, placeFilters),
+    [places, placeFilters]
+  );
+
+  const filteredVisits = useMemo(
+    () => filterVisits(visits, visitFilters),
+    [visits, visitFilters]
   );
 
   const selectedActivity = useMemo(
     () => activities.find((item) => item.id === selectedActivityId) ?? null,
     [activities, selectedActivityId]
+  );
+
+  const selectedPlace = useMemo(
+    () => places.find((item) => item.id === selectedPlaceId) ?? null,
+    [places, selectedPlaceId]
+  );
+
+  const selectedVisit = useMemo(
+    () => visits.find((item) => item.id === selectedVisitId) ?? null,
+    [visits, selectedVisitId]
   );
 
   if (!isAuthenticated || !uid) {
@@ -89,23 +194,127 @@ export function LegalJourneyPage({
     );
   }
 
-  const openCreateModal = () => {
+  const combinedError = activitiesError || placesError || visitsError;
+  const clearAllErrors = () => {
+    clearActivitiesError();
+    clearPlacesError();
+    clearVisitsError();
+  };
+
+  // Activity handlers
+  const openCreateActivityModal = () => {
     setEditingActivity(null);
-    setFormOpen(true);
+    setActivityPrefillDraft(null);
+    setActivityFormOpen(true);
   };
 
-  const openEditModal = (activity: JourneyActivity) => {
+  const openEditActivityModal = (activity: JourneyActivity) => {
     setSelectedActivityId(null);
+    setActivityPrefillDraft(null);
     setEditingActivity(activity);
-    setFormOpen(true);
+    setActivityFormOpen(true);
   };
 
-  const handleFormSubmit = async (input: CreateJourneyActivityInput) => {
+  const handleActivityFormSubmit = async (
+    input: CreateJourneyActivityInput
+  ) => {
     if (editingActivity) {
-      await update(editingActivity.id, input);
+      await updateActivity(editingActivity.id, input);
     } else {
-      await create(input);
+      await createActivity(input);
     }
+  };
+
+  // Place handlers
+  const openCreatePlaceModal = () => {
+    setEditingPlace(null);
+    setPlaceFormOpen(true);
+  };
+
+  const openEditPlaceModal = (place: JourneyPlace) => {
+    setSelectedPlaceId(null);
+    setEditingPlace(place);
+    setPlaceFormOpen(true);
+  };
+
+  const handlePlaceFormSubmit = async (input: CreateJourneyPlaceInput) => {
+    if (editingPlace) {
+      await updatePlace(editingPlace.id, input);
+    } else {
+      await createPlace(input);
+    }
+  };
+
+  // Visit handlers
+  const openCreateVisitModal = (prefill?: VisitPrefillDraft) => {
+    setEditingVisit(null);
+    setVisitPrefillDraft(prefill ?? null);
+    setVisitFormOpen(true);
+  };
+
+  const openEditVisitModal = (visit: JourneyVisit) => {
+    setSelectedVisitId(null);
+    setVisitPrefillDraft(null);
+    setEditingVisit(visit);
+    setVisitFormOpen(true);
+  };
+
+  const handleRecordVisitFromActivity = (activity: JourneyActivity) => {
+    setSelectedActivityId(null);
+    openCreateVisitModal({
+      placeName: activity.locationName ?? '',
+      visitDate: activity.date,
+      purpose: activity.visitPurpose ?? activity.title,
+      activityId: activity.id,
+    });
+  };
+
+  const handleRecordVisitFromPlace = (place: JourneyPlace) => {
+    setSelectedPlaceId(null);
+    openCreateVisitModal({
+      placeId: place.id,
+      placeName: place.name,
+      visitDate: todayDate,
+    });
+  };
+
+  const handleVisitFormSubmit = async (input: CreateJourneyVisitInput) => {
+    if (editingVisit) {
+      await updateVisit(editingVisit.id, input);
+      return;
+    }
+
+    await createVisit(input);
+
+    const linkedActivity = input.activityId
+      ? activities.find((a) => a.id === input.activityId)
+      : undefined;
+    const hasMarkDonePrompt =
+      Boolean(linkedActivity) && linkedActivity?.status !== 'done';
+    const hasNextActionPrompt = Boolean(input.nextAction?.trim());
+
+    if (hasMarkDonePrompt || hasNextActionPrompt) {
+      setPostSavePrompt({
+        visit: {
+          placeName: input.placeName.trim(),
+          nextAction: input.nextAction?.trim() || undefined,
+          visitDate: input.visitDate,
+        },
+        activityId: linkedActivity?.id,
+        activityTitle: linkedActivity?.title,
+        activityAlreadyDone: linkedActivity?.status === 'done',
+      });
+    }
+  };
+
+  const handleCreateFollowUpFromVisit = (
+    visit: Pick<JourneyVisit, 'placeName' | 'nextAction' | 'visitDate'>
+  ) => {
+    setSelectedVisitId(null);
+    setPostSavePrompt(null);
+    setEditingActivity(null);
+    setActivityPrefillDraft(buildPrefillActivityFromVisit(visit, todayDate));
+    setActivityFormOpen(true);
   };
 
   return (
@@ -113,12 +322,18 @@ export function LegalJourneyPage({
       <div className="space-y-6">
         <JourneyHeader
           language={language}
+          activeTab={activeTab}
           counts={counts}
+          placesCount={places.length}
+          visitsCount={visits.length}
+          onTabChange={setActiveTab}
           onLanguageChange={onLanguageChange}
-          onAddActivity={openCreateModal}
+          onAddActivity={openCreateActivityModal}
+          onAddPlace={openCreatePlaceModal}
+          onRecordVisit={() => openCreateVisitModal()}
         />
 
-        {error && (
+        {combinedError && (
           <div
             role="alert"
             className="flex items-start justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"
@@ -130,12 +345,12 @@ export function LegalJourneyPage({
               />
               <div>
                 <p className="font-semibold">{copy.states.errorTitle}</p>
-                <p className="mt-0.5 text-xs text-red-800">{error}</p>
+                <p className="mt-0.5 text-xs text-red-800">{combinedError}</p>
               </div>
             </div>
             <button
               type="button"
-              onClick={clearError}
+              onClick={clearAllErrors}
               aria-label={copy.states.dismiss}
               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-red-700 hover:bg-red-100"
             >
@@ -144,57 +359,158 @@ export function LegalJourneyPage({
           </div>
         )}
 
-        <JourneyFiltersBar
-          language={language}
-          filters={filters}
-          onChange={setFilters}
-          onReset={() => setFilters(DEFAULT_FILTERS)}
-        />
+        {activeTab === 'timeline' && (
+          <>
+            <JourneyFiltersBar
+              language={language}
+              filters={activityFilters}
+              onChange={setActivityFilters}
+              onReset={() => setActivityFilters(DEFAULT_ACTIVITY_FILTERS)}
+            />
 
-        {loading && activities.length === 0 ? (
-          <div className="space-y-3" aria-label={copy.states.loading}>
-            <p className="text-sm font-medium text-slate-500">
-              {copy.states.loading}
-            </p>
-            {[0, 1, 2].map((idx) => (
-              <div
-                key={idx}
-                className="h-20 w-full animate-pulse rounded-xl border border-slate-200 bg-slate-100"
+            {activitiesLoading && activities.length === 0 ? (
+              <div className="space-y-3" aria-label={copy.states.loading}>
+                <p className="text-sm font-medium text-slate-500">
+                  {copy.states.loading}
+                </p>
+                {[0, 1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="h-20 w-full animate-pulse rounded-xl border border-slate-200 bg-slate-100"
+                  />
+                ))}
+              </div>
+            ) : (
+              <JourneyTimeline
+                language={language}
+                todayDate={todayDate}
+                totalActivitiesCount={activities.length}
+                filteredActivities={filteredActivities}
+                onSelectActivity={(act) => setSelectedActivityId(act.id)}
+                onAddActivity={openCreateActivityModal}
+                onResetFilters={() => setActivityFilters(DEFAULT_ACTIVITY_FILTERS)}
               />
-            ))}
-          </div>
-        ) : (
-          <JourneyTimeline
+            )}
+          </>
+        )}
+
+        {activeTab === 'places' && (
+          <PlacesView
             language={language}
-            todayDate={todayDate}
-            totalActivitiesCount={activities.length}
-            filteredActivities={filteredActivities}
-            onSelectActivity={(act) => setSelectedActivityId(act.id)}
-            onAddActivity={openCreateModal}
-            onResetFilters={() => setFilters(DEFAULT_FILTERS)}
+            loading={placesLoading}
+            places={places}
+            filteredPlaces={filteredPlaces}
+            visits={visits}
+            filters={placeFilters}
+            onFiltersChange={setPlaceFilters}
+            onResetFilters={() => setPlaceFilters(DEFAULT_PLACE_FILTERS)}
+            onAddPlace={openCreatePlaceModal}
+            onSelectPlace={(place) => setSelectedPlaceId(place.id)}
+          />
+        )}
+
+        {activeTab === 'visits' && (
+          <VisitHistoryView
+            language={language}
+            loading={visitsLoading}
+            visits={visits}
+            filteredVisits={filteredVisits}
+            places={places}
+            filters={visitFilters}
+            onFiltersChange={setVisitFilters}
+            onResetFilters={() => setVisitFilters(DEFAULT_VISIT_FILTERS)}
+            onRecordVisit={() => openCreateVisitModal()}
+            onSelectVisit={(visit) => setSelectedVisitId(visit.id)}
           />
         )}
       </div>
 
       <ActivityFormModal
-        open={formOpen}
+        open={activityFormOpen}
         language={language}
         initialActivity={editingActivity}
-        submitting={mutating}
-        onClose={() => setFormOpen(false)}
-        onSubmit={handleFormSubmit}
+        prefillDraft={activityPrefillDraft}
+        places={places}
+        submitting={activitiesMutating}
+        onClose={() => {
+          setActivityFormOpen(false);
+          setActivityPrefillDraft(null);
+        }}
+        onSubmit={handleActivityFormSubmit}
       />
 
       <ActivityDetailModal
         activity={selectedActivity}
         language={language}
         todayDate={todayDate}
-        mutating={mutating}
+        mutating={activitiesMutating}
         onClose={() => setSelectedActivityId(null)}
-        onEdit={openEditModal}
-        onUpdateStatus={updateStatus}
-        onDelete={remove}
+        onEdit={openEditActivityModal}
+        onRecordVisit={handleRecordVisitFromActivity}
+        onUpdateStatus={updateActivityStatus}
+        onDelete={removeActivity}
       />
+
+      <PlaceFormModal
+        open={placeFormOpen}
+        language={language}
+        initialPlace={editingPlace}
+        submitting={placesMutating}
+        onClose={() => setPlaceFormOpen(false)}
+        onSubmit={handlePlaceFormSubmit}
+      />
+
+      <PlaceDetailModal
+        place={selectedPlace}
+        visits={visits}
+        language={language}
+        mutating={placesMutating}
+        onClose={() => setSelectedPlaceId(null)}
+        onEdit={openEditPlaceModal}
+        onDelete={removePlace}
+        onRecordVisitHere={handleRecordVisitFromPlace}
+        onSelectVisit={(visit) => {
+          setSelectedPlaceId(null);
+          setSelectedVisitId(visit.id);
+        }}
+      />
+
+      <VisitFormModal
+        open={visitFormOpen}
+        language={language}
+        places={places}
+        initialVisit={editingVisit}
+        prefillDraft={visitPrefillDraft}
+        submitting={visitsMutating}
+        onClose={() => {
+          setVisitFormOpen(false);
+          setVisitPrefillDraft(null);
+        }}
+        onSubmit={handleVisitFormSubmit}
+      />
+
+      <VisitDetailModal
+        visit={selectedVisit}
+        language={language}
+        mutating={visitsMutating}
+        onClose={() => setSelectedVisitId(null)}
+        onEdit={openEditVisitModal}
+        onDelete={removeVisit}
+        onCreateFollowUpFromVisit={handleCreateFollowUpFromVisit}
+      />
+
+      {postSavePrompt && (
+        <VisitPostSaveModal
+          state={postSavePrompt}
+          language={language}
+          mutating={activitiesMutating}
+          onClose={() => setPostSavePrompt(null)}
+          onMarkActivityDone={async (actId) => {
+            await updateActivityStatus(actId, 'done');
+          }}
+          onCreateFollowUp={handleCreateFollowUpFromVisit}
+        />
+      )}
     </section>
   );
 }
