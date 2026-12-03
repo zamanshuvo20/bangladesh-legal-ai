@@ -5,12 +5,18 @@ import {
   resendVerificationEmail,
   signOutFirebase,
 } from '../services/authService';
-import type { AppPage, UserProfile } from '../types/legal';
+import type {
+  AppPage,
+  LetterVerificationRequest,
+  UserProfile,
+} from '../types/legal';
+import { MyVerificationRequestsList } from './lawyer/MyVerificationRequestsList';
 
 interface UserProfilePageProps {
   firebaseUser: User | null;
   userProfile: UserProfile | null;
   conversationCount: number;
+  verificationRequests?: LetterVerificationRequest[];
   onSaveProfile: (updates: {
     displayName?: string;
     occupation?: string;
@@ -34,6 +40,7 @@ export function UserProfilePage({
   firebaseUser,
   userProfile,
   conversationCount,
+  verificationRequests = [],
   onSaveProfile,
   onClearAllConversations,
   onNavigate,
@@ -141,6 +148,8 @@ export function UserProfilePage({
                   <span className="rounded bg-slate-100 px-2 py-0.5 font-mono font-semibold text-navy-900">
                     {userProfile.role === 'admin'
                       ? 'Administrator'
+                      : userProfile.role === 'lawyer'
+                      ? 'Approved Lawyer'
                       : 'Standard User'}
                   </span>
                   {firebaseUser.emailVerified ? (
@@ -310,6 +319,9 @@ export function UserProfilePage({
             )}
           </div>
         </div>
+
+        {/* User's Complaint Letter Verification Requests */}
+        <MyVerificationRequestsList requests={verificationRequests} />
       </div>
     </section>
   );

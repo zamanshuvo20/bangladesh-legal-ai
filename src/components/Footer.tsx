@@ -2,10 +2,15 @@ import type { AppPage } from '../types/legal';
 
 interface FooterProps {
   isAdmin: boolean;
+  canAccessLawyerDesk: boolean;
   onNavigate: (page: AppPage) => void;
 }
 
-export function Footer({ isAdmin, onNavigate }: FooterProps) {
+export function Footer({
+  isAdmin,
+  canAccessLawyerDesk,
+  onNavigate,
+}: FooterProps) {
   return (
     <footer className="border-t border-slate-200 bg-white">
       <div className="mx-auto max-w-[1200px] px-4 py-12 sm:px-6 lg:px-8">
@@ -84,6 +89,17 @@ export function Footer({ isAdmin, onNavigate }: FooterProps) {
               <li className="text-xs text-slate-500">
                 Factory Inspection (DIFE) Helpline: 16357
               </li>
+              {canAccessLawyerDesk && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('lawyer-desk')}
+                    className="hover:text-navy-900 hover:underline underline-offset-4"
+                  >
+                    Lawyer Desk
+                  </button>
+                </li>
+              )}
               {isAdmin && (
                 <li>
                   <button

@@ -37,6 +37,8 @@ import type {
   LegalDocumentRecord,
   LegalDocumentType,
   LegalVerificationStatus,
+  LetterVerificationRequest,
+  LetterVerificationStatus,
   OcrProcessingMode,
   PageExtractionMethod,
   PageExtractionSummary,
@@ -89,6 +91,14 @@ import {
   type CandidateStagingPlan,
   type StagedCandidateDraft,
 } from '../utils/ruleCandidateStaging';
+import {
+  normalizeStoredUserRole,
+  sortLawyerDeskQueue,
+  sortLetterVerificationsForUser,
+  validateLawyerReviewInput,
+  validateLetterVerificationInput,
+  type SubmitLetterVerificationInput,
+} from '../utils/lawyerDesk';
 
 function formatTimestamp(ts: unknown): string {
   if (ts instanceof Timestamp) {
@@ -134,7 +144,7 @@ async function ensureUserProfileInternal(
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data();
-      const storedRole = data.role === 'admin' ? 'admin' : 'user';
+      const storedRole = normalizeStoredUserRole(data.role);
 
       const backfill = computeMissingProfileBackfill({
         existingData: data,
@@ -703,7 +713,7 @@ export function subscribeAllUsers(
           email: String(data.email ?? ''),
           displayName: data.displayName ? String(data.displayName) : undefined,
           occupation: data.occupation ? String(data.occupation) : undefined,
-          role: data.role === 'admin' ? 'admin' : 'user',
+          role: normalizeStoredUserRole(data.role),
           createdAt: formatTimestamp(data.createdAt),
           updatedAt: formatTimestamp(data.updatedAt),
         };
@@ -2546,6 +2556,9 @@ export async function updateUserRoleAsAdmin(
   role: UserRole
 ): Promise<void> {
   await requireVerifiedAdminUid();
+  if (role !== 'user' && role !== 'lawyer' && role !== 'admin') {
+    throw new Error('Invalid role specified.');
+  }
   const path = `${FIRESTORE_COLLECTIONS.users}/${targetUid}`;
   try {
     await updateDoc(doc(db, FIRESTORE_COLLECTIONS.users, targetUid), {
@@ -2962,3 +2975,212 @@ export async function revertVerifiedRuleCandidatesInFirestore(params: {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+function mapLetterVerificationDoc(
+  d: QueryDocumentSnapshot
+): LetterVerificationRequest {
+  const data = d.data();
+  const rawStatus = data.status;
+  const status: LetterVerificationStatus =
+    rawStatus === 'Verified' ? 'Verified' : 'Pending';
+  const createdAtMs =
+    data.createdAt instanceof Timestamp
+      ? data.createdAt.toMillis()
+      : undefined;
+
+  return {
+    id: d.id,
+    ownerId: String(data.ownerId ?? ''),
+    title: String(data.title ?? ''),
+    complaintType: String(data.complaintType ?? ''),
+    outputLanguage: data.outputLanguage === 'bn' ? 'bn' : 'en',
+    requesterName: data.requesterName ? String(data.requesterName) : undefined,
+    workplaceName: data.workplaceName ? String(data.workplaceName) : undefined,
+    designation: data.designation ? String(data.designation) : undefined,
+    originalLetter: String(data.originalLetter ?? ''),
+    verifiedLetter: data.verifiedLetter ? String(data.verifiedLetter) : undefined,
+    reviewComments:
+      typeof data.reviewComments === 'string' && data.reviewComments.trim()
+        ? data.reviewComments
+        : undefined,
+    status,
+    reviewedBy: data.reviewedBy ? String(data.reviewedBy) : undefined,
+    createdAt: formatDateTime(data.createdAt),
+    updatedAt: formatDateTime(data.updatedAt),
+    verifiedAt: data.verifiedAt ? formatDateTime(data.verifiedAt) : undefined,
+    createdAtMs,
+  };
+}
+
+async function requireVerifiedLawyerOrAdminUid(): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error(
+      'Authentication required. Please sign in to access Lawyer Desk.'
+    );
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error(
+      'Email verification is required before reviewing or verifying letters.'
+    );
+  }
+
+  await currentUser.getIdToken();
+
+  if (
+    isVerifiedDesignatedAdmin(currentUser.email, currentUser.emailVerified)
+  ) {
+    return currentUser.uid;
+  }
+
+  const userSnap = await getDoc(
+    doc(db, FIRESTORE_COLLECTIONS.users, currentUser.uid)
+  );
+  const storedRole = userSnap.exists()
+    ? normalizeStoredUserRole(userSnap.data()?.role)
+    : 'user';
+
+  if (storedRole !== 'lawyer' && storedRole !== 'admin') {
+    throw new Error(
+      'Authorization denied: Only approved Lawyers or Administrators can review verification requests.'
+    );
+  }
+
+  return currentUser.uid;
+}
+
+export async function submitLetterVerificationRequest(
+  input: SubmitLetterVerificationInput
+): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in to submit a letter for lawyer verification.');
+  }
+
+  const validation = validateLetterVerificationInput(input);
+  if (!validation.valid || !validation.sanitized) {
+    throw new Error(
+      validation.error ?? 'Invalid letter verification submission.'
+    );
+  }
+
+  const requestId = sanitizeId(
+    `lv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const path = `${FIRESTORE_COLLECTIONS.letterVerifications}/${requestId}`;
+  const s = validation.sanitized;
+
+  const payload: Record<string, unknown> = {
+    ownerId: currentUser.uid,
+    title: s.title,
+    complaintType: s.complaintType,
+    outputLanguage: s.outputLanguage,
+    originalLetter: s.originalLetter,
+    status: 'Pending',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (s.requesterName) payload.requesterName = s.requesterName;
+  if (s.workplaceName) payload.workplaceName = s.workplaceName;
+  if (s.designation) payload.designation = s.designation;
+
+  try {
+    await setDoc(
+      doc(db, FIRESTORE_COLLECTIONS.letterVerifications, requestId),
+      payload
+    );
+    return requestId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeUserLetterVerifications(
+  uid: string,
+  onData: (items: LetterVerificationRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, FIRESTORE_COLLECTIONS.letterVerifications),
+    where('ownerId', '==', uid)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = snapshot.docs.map(mapLetterVerificationDoc);
+      onData(sortLetterVerificationsForUser(mapped));
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(
+          error,
+          OperationType.LIST,
+          FIRESTORE_COLLECTIONS.letterVerifications
+        );
+      }
+    }
+  );
+}
+
+export function subscribeLawyerDeskQueue(
+  onData: (items: LetterVerificationRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, FIRESTORE_COLLECTIONS.letterVerifications),
+    (snapshot) => {
+      const mapped = snapshot.docs.map(mapLetterVerificationDoc);
+      onData(sortLawyerDeskQueue(mapped));
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(
+          error,
+          OperationType.LIST,
+          FIRESTORE_COLLECTIONS.letterVerifications
+        );
+      }
+    }
+  );
+}
+
+export async function verifyLetterRequestAsLawyer(params: {
+  requestId: string;
+  verifiedLetter: string;
+  reviewComments?: string;
+}): Promise<void> {
+  const reviewerUid = await requireVerifiedLawyerOrAdminUid();
+  const safeId = sanitizeId(params.requestId);
+  const path = `${FIRESTORE_COLLECTIONS.letterVerifications}/${safeId}`;
+
+  const validation = validateLawyerReviewInput({
+    verifiedLetter: params.verifiedLetter,
+    reviewComments: params.reviewComments,
+  });
+  if (!validation.valid || !validation.sanitized) {
+    throw new Error(validation.error ?? 'Invalid review input.');
+  }
+
+  try {
+    await updateDoc(
+      doc(db, FIRESTORE_COLLECTIONS.letterVerifications, safeId),
+      {
+        verifiedLetter: validation.sanitized.verifiedLetter,
+        reviewComments: validation.sanitized.reviewComments ?? deleteField(),
+        status: 'Verified',
+        reviewedBy: reviewerUid,
+        verifiedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

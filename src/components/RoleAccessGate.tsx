@@ -13,7 +13,7 @@ import type { AppPage, UserRole } from '../types/legal';
 
 interface RoleAccessGateProps {
   targetPage: AppPage;
-  requiredRole: 'user' | 'admin';
+  requiredRole: 'user' | 'lawyer' | 'admin';
   currentRole: UserRole;
   firebaseUser: User | null;
   onActivateDemoRole: (role: UserRole) => void;
@@ -27,6 +27,7 @@ const PAGE_LABELS: Record<AppPage, string> = {
   assistant: 'AI Legal Assistant',
   faq: 'FAQ Library',
   act: 'Labour Act Browser',
+  'lawyer-desk': 'Lawyer Desk',
   profile: 'My Account & Profile',
   admin: 'Admin Console',
 };
@@ -52,6 +53,8 @@ export function RoleAccessGate({
 }: RoleAccessGateProps) {
   const firebaseStatus = getFirebaseIntegrationStatus();
   const isAdminGate = requiredRole === 'admin';
+  const isLawyerGate = requiredRole === 'lawyer';
+  const isPrivilegedGate = isAdminGate || isLawyerGate;
 
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [email, setEmail] = useState('');
@@ -129,7 +132,7 @@ export function RoleAccessGate({
       <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
         <div className="flex items-start gap-4">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-navy-50 text-navy-900">
-            {isAdminGate ? (
+            {isPrivilegedGate ? (
               <Lock className="h-5 w-5" aria-hidden="true" />
             ) : (
               <UserPlus className="h-5 w-5" aria-hidden="true" />
@@ -139,14 +142,18 @@ export function RoleAccessGate({
             <p className="text-xs font-medium text-slate-500">
               {isAdminGate
                 ? 'Administrator Access Required'
+                : isLawyerGate
+                ? 'Approved Lawyer or Administrator Access Required'
                 : 'Free Account Required · Open to All Workers, Employees & Users'}
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-navy-900">
               {isAdminGate
                 ? `${PAGE_LABELS[targetPage]} Requires Administrator Authorization`
+                : isLawyerGate
+                ? `${PAGE_LABELS[targetPage]} Requires Approved Lawyer Access`
                 : `Sign In to Use ${PAGE_LABELS[targetPage]}`}
             </h1>
-            {!isAdminGate && (
+            {!isPrivilegedGate && (
               <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
                 Create a free account or sign in to ask questions in English, বাংলা, or Banglish and keep your personal conversation history private.
               </p>
@@ -174,7 +181,9 @@ export function RoleAccessGate({
             {!firebaseUser.emailVerified && (
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <p className="text-xs text-amber-800">
-                  Admin privileges require a verified email address.
+                  {isLawyerGate
+                    ? 'Lawyer Desk and Administrator privileges require a verified email address.'
+                    : 'Admin privileges require a verified email address.'}
                 </p>
                 <button
                   type="button"
@@ -189,7 +198,10 @@ export function RoleAccessGate({
 
             <p className="mt-3 text-xs leading-relaxed text-slate-600">
               Roles cannot be changed from the client. An authorized Administrator must assign{' '}
-              <code className="font-mono text-navy-900">admin</code> to your UID (
+              <code className="font-mono text-navy-900">
+                {isLawyerGate ? 'lawyer' : 'admin'}
+              </code>{' '}
+              to your UID (
               <code className="font-mono text-xs text-slate-700">
                 {firebaseUser.uid}
               </code>
@@ -376,34 +388,38 @@ export function RoleAccessGate({
           </div>
         )}
 
-        <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-600">
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert
-              className="mt-0.5 h-4 w-4 shrink-0 text-blue-700"
-              aria-hidden="true"
-            />
-            <div>
-              <p className="font-semibold text-slate-900">
-                Project: {firebaseStatus.projectId} · Protected Account Access
-              </p>
-              <p className="mt-1">
-                The UI Preview option below lets you inspect the screen layout only and does not unlock live AI queries or Firestore persistence without signing in.
-              </p>
+        {!isLawyerGate && (
+          <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-600">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert
+                className="mt-0.5 h-4 w-4 shrink-0 text-blue-700"
+                aria-hidden="true"
+              />
+              <div>
+                <p className="font-semibold text-slate-900">
+                  Project: {firebaseStatus.projectId} · Protected Account Access
+                </p>
+                <p className="mt-1">
+                  The UI Preview option below lets you inspect the screen layout only and does not unlock live AI queries or Firestore persistence without signing in.
+                </p>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <button
-            type="button"
-            onClick={() => onActivateDemoRole(requiredRole)}
-            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-navy-900 whitespace-nowrap transition-colors hover:bg-slate-50"
-          >
-            {isAdminGate
-              ? 'UI Preview Only as Admin (Demo)'
-              : 'Preview AI Assistant Layout (Demo Only)'}
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          {!isLawyerGate && (
+            <button
+              type="button"
+              onClick={() => onActivateDemoRole(requiredRole)}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-navy-900 whitespace-nowrap transition-colors hover:bg-slate-50"
+            >
+              {isAdminGate
+                ? 'UI Preview Only as Admin (Demo)'
+                : 'Preview AI Assistant Layout (Demo Only)'}
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"

@@ -8,6 +8,7 @@ export const FIRESTORE_COLLECTIONS = {
   legalChunks: 'legal_chunks',
   aiConversations: 'ai_conversations',
   aiMessages: 'ai_messages',
+  letterVerifications: 'letter_verifications',
 } as const;
 
 export interface FirebaseIntegrationStatus {

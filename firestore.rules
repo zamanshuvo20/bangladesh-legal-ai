@@ -48,6 +48,16 @@ service cloud.firestore {
       );
     }
 
+    function isApprovedLawyer() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'lawyer';
+    }
+
+    function isLawyerOrAdmin() {
+      return isAdmin() || isApprovedLawyer();
+    }
+
     function isStringBounded(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -60,7 +70,7 @@ service cloud.firestore {
         && isStringBounded(data.email, 3, 254)
         && (!('displayName' in data) || isStringBounded(data.displayName, 1, 120))
         && (!('occupation' in data) || isStringBounded(data.occupation, 0, 100))
-        && data.role in ['user', 'worker', 'admin']
+        && data.role in ['user', 'worker', 'lawyer', 'admin']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -381,7 +391,7 @@ service cloud.firestore {
           'title', 'description', 'type', 'isGoal',
           'date', 'time', 'locationName', 'locationAddress',
           'visitPurpose', 'instructions', 'priority', 'status',
-          'createdAt', 'updatedAt'
+          'reminderOffset', 'createdAt', 'updatedAt'
         ])
         && isStringBounded(data.title, 1, 200)
         && isStringBounded(data.description, 0, 2000)
@@ -396,6 +406,7 @@ service cloud.firestore {
         && (!('instructions' in data) || isStringBounded(data.instructions, 1, 2000))
         && data.priority in ['low', 'medium', 'high']
         && data.status in ['planned', 'in_progress', 'done', 'missed', 'cancelled']
+        && (!('reminderOffset' in data) || data.reminderOffset in ['atTime', '1h', '1d', '2d'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -465,6 +476,34 @@ service cloud.firestore {
         && (!('notes' in data) || isStringBounded(data.notes, 1, 2000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidLetterVerification(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'complaintType', 'outputLanguage',
+          'originalLetter', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'complaintType', 'outputLanguage',
+          'requesterName', 'workplaceName', 'designation',
+          'originalLetter', 'verifiedLetter', 'reviewComments',
+          'status', 'reviewedBy', 'createdAt', 'updatedAt', 'verifiedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isStringBounded(data.title, 3, 200)
+        && isStringBounded(data.complaintType, 2, 120)
+        && data.outputLanguage in ['en', 'bn']
+        && (!('requesterName' in data) || isStringBounded(data.requesterName, 1, 200))
+        && (!('workplaceName' in data) || isStringBounded(data.workplaceName, 1, 200))
+        && (!('designation' in data) || isStringBounded(data.designation, 1, 120))
+        && isStringBounded(data.originalLetter, 20, 30000)
+        && (!('verifiedLetter' in data) || isStringBounded(data.verifiedLetter, 20, 30000))
+        && (!('reviewComments' in data) || isStringBounded(data.reviewComments, 0, 2000))
+        && data.status in ['Pending', 'Verified']
+        && (!('reviewedBy' in data) || isValidId(data.reviewedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('verifiedAt' in data) || data.verifiedAt is timestamp);
     }
 
     // 1. users collection (PII isolated, no self role escalation)
@@ -795,6 +834,51 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(messageId) && isOwner(existing().ownerId);
+    }
+
+    // 8. letter_verifications collection (Owner submits/reads own; approved lawyers & admins read queue and verify)
+    match /letter_verifications/{requestId} {
+      allow get: if isSignedIn()
+        && isValidId(requestId)
+        && (resource == null || isOwner(resource.data.ownerId) || isLawyerOrAdmin());
+      allow list: if isSignedIn()
+        && (isOwner(existing().ownerId) || isLawyerOrAdmin());
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidLetterVerification(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'Pending'
+        && !('verifiedLetter' in incoming())
+        && !('reviewComments' in incoming())
+        && !('reviewedBy' in incoming())
+        && !('verifiedAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isLawyerOrAdmin()
+        && isValidLetterVerification(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().title == existing().title
+        && incoming().complaintType == existing().complaintType
+        && incoming().outputLanguage == existing().outputLanguage
+        && incoming().originalLetter == existing().originalLetter
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verifiedLetter',
+          'reviewComments',
+          'status',
+          'reviewedBy',
+          'verifiedAt',
+          'updatedAt'
+        ])
+        && existing().status == 'Pending'
+        && incoming().status == 'Verified'
+        && 'verifiedLetter' in incoming()
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().verifiedAt == request.time;
+      allow delete: if false;
     }
   }
 }

@@ -125,10 +125,16 @@ test('canAccessPage allows public routes for everyone, protected assistant/profi
 
   assert.equal(canAccessPage('user', 'assistant', true), true);
   assert.equal(canAccessPage('user', 'profile', true), true);
+  assert.equal(canAccessPage('user', 'lawyer-desk', true), false);
   assert.equal(canAccessPage('user', 'admin', true), false);
+
+  assert.equal(canAccessPage('lawyer', 'lawyer-desk', false), false);
+  assert.equal(canAccessPage('lawyer', 'lawyer-desk', true), true);
+  assert.equal(canAccessPage('lawyer', 'admin', true), false);
 
   assert.equal(canAccessPage('admin', 'assistant', true), true);
   assert.equal(canAccessPage('admin', 'profile', true), true);
+  assert.equal(canAccessPage('admin', 'lawyer-desk', true), true);
   assert.equal(canAccessPage('admin', 'admin', true), true);
 });
 

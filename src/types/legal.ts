@@ -5,10 +5,11 @@ export type AppPage =
   | 'assistant'
   | 'faq'
   | 'act'
+  | 'lawyer-desk'
   | 'profile'
   | 'admin';
 
-export type UserRole = 'user' | 'admin';
+export type UserRole = 'user' | 'lawyer' | 'admin';
 
 export type Language = 'en' | 'bn';
 
@@ -409,5 +410,27 @@ export interface RuleCandidateConflict {
   existingCandidate: RuleCandidateRecord;
   incomingCandidate: Omit<RuleCandidateRecord, 'createdBy' | 'createdAt' | 'updatedAt'>;
   reason: string;
+}
+
+export type LetterVerificationStatus = 'Pending' | 'Verified';
+
+export interface LetterVerificationRequest {
+  id: string;
+  ownerId: string;
+  title: string;
+  complaintType: string;
+  outputLanguage: Language;
+  requesterName?: string;
+  workplaceName?: string;
+  designation?: string;
+  originalLetter: string;
+  verifiedLetter?: string;
+  reviewComments?: string;
+  status: LetterVerificationStatus;
+  reviewedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  verifiedAt?: string;
+  createdAtMs?: number;
 }
 

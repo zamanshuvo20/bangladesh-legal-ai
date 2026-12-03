@@ -206,6 +206,9 @@ export function canAccessPage(
   if (page === 'assistant' || page === 'profile') {
     return Boolean(isAuthenticated);
   }
+  if (page === 'lawyer-desk') {
+    return Boolean(isAuthenticated) && (role === 'lawyer' || role === 'admin');
+  }
   if (page === 'admin') {
     return role === 'admin';
   }

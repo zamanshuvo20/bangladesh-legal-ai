@@ -30,6 +30,10 @@ export function resolveEffectiveUserRole(params: {
     return 'admin';
   }
 
+  if (params.storedRole === 'lawyer') {
+    return 'lawyer';
+  }
+
   // Normalize any legacy 'worker' or 'legal_professional' stored role to standard 'user'
   return 'user';
 }

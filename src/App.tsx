@@ -9,6 +9,7 @@ import { LandingPage } from './components/LandingPage';
 import { Navbar } from './components/Navbar';
 import { RoleAccessGate } from './components/RoleAccessGate';
 import { UserProfilePage } from './components/UserProfilePage';
+import { LawyerDeskPage } from './components/lawyer/LawyerDeskPage';
 import { ComplaintLetter } from './pages/ComplaintLetter';
 import { LegalJourneyPage } from './features/legal-journey/components/LegalJourneyPage';
 import {
@@ -41,19 +42,23 @@ import {
   seedDemoContentToFirestore,
   setFaqPublishedInFirestore,
   setLegalSectionVerificationStatus,
+  submitLetterVerificationRequest,
   subscribeAllFaqsForAdmin,
   subscribeAllLabourSectionsForAdmin,
   subscribeAllUsers,
+  subscribeLawyerDeskQueue,
   subscribeLegalChunks,
   subscribeLegalDocumentsForAdmin,
   subscribePublicLabourSections,
   subscribePublishedFaqs,
   subscribeUserConversations,
+  subscribeUserLetterVerifications,
   updateFaqInFirestore,
   updateLegalDocumentRecord,
   updateLegalSectionInFirestore,
   updateOwnUserProfile,
   updateUserRoleAsAdmin,
+  verifyLetterRequestAsLawyer,
   verifyRuleCandidateInFirestore,
 } from './services/firestoreService';
 import {
@@ -80,6 +85,7 @@ import type {
   LegalDocumentRecord,
   LegalDocumentType,
   LegalVerificationStatus,
+  LetterVerificationRequest,
   PageExtractionSummary,
   PageReviewAuditEntry,
   RuleCandidateRecord,
@@ -103,6 +109,9 @@ function resolveInitialPageFromUrl(): AppPage {
   }
   if (pathname === '/legal-journey') {
     return 'legal-journey';
+  }
+  if (pathname === '/lawyer-desk') {
+    return 'lawyer-desk';
   }
   return 'landing';
 }
@@ -164,6 +173,12 @@ export default function App() {
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [legalChunks, setLegalChunks] = useState<LegalChunkItem[]>([]);
+  const [userLetterVerifications, setUserLetterVerifications] = useState<
+    LetterVerificationRequest[]
+  >([]);
+  const [lawyerDeskQueue, setLawyerDeskQueue] = useState<
+    LetterVerificationRequest[]
+  >([]);
   const [activityLogs, setActivityLogs] =
     useState<SystemActivityItem[]>(DEMO_ACTIVITY_LOGS);
 
@@ -190,6 +205,11 @@ export default function App() {
       : demoPreviewRole;
 
   const isAdmin = effectiveRole === 'admin';
+  const canAccessLawyerDesk = canAccessPage(
+    effectiveRole,
+    'lawyer-desk',
+    isFirebaseAuthenticated
+  );
   const activeSessions = isFirebaseAuthenticated
     ? userConversations
     : demoChatSessions;
@@ -219,6 +239,8 @@ export default function App() {
         setAdminFirestoreFaqs([]);
         setAdminLegalDocuments([]);
         setAdminLabourSections([]);
+        setUserLetterVerifications([]);
+        setLawyerDeskQueue([]);
         setActiveConversationId(DEMO_CHAT_SESSIONS[0]?.id ?? '');
       }
       setAuthReady(true);
@@ -310,12 +332,34 @@ export default function App() {
       )
     );
 
-    const effectiveAdmin =
-      resolveEffectiveUserRole({
-        email: firebaseUser.email,
-        emailVerified: firebaseUser.emailVerified,
-        storedRole: userProfile.role,
-      }) === 'admin';
+    // Authenticated users read their own letter verification requests
+    unsubs.push(
+      subscribeUserLetterVerifications(
+        firebaseUser.uid,
+        (requests) => setUserLetterVerifications(requests),
+        (err) =>
+          console.warn('letter_verifications user listener notice:', err.message)
+      )
+    );
+
+    const resolvedListenerRole = resolveEffectiveUserRole({
+      email: firebaseUser.email,
+      emailVerified: firebaseUser.emailVerified,
+      storedRole: userProfile.role,
+    });
+    const effectiveAdmin = resolvedListenerRole === 'admin';
+    const effectiveReviewer =
+      resolvedListenerRole === 'lawyer' || resolvedListenerRole === 'admin';
+
+    if (effectiveReviewer && firebaseUser.emailVerified) {
+      unsubs.push(
+        subscribeLawyerDeskQueue(
+          (queue) => setLawyerDeskQueue(queue),
+          (err) =>
+            console.warn('lawyer_desk queue listener notice:', err.message)
+        )
+      );
+    }
 
     if (effectiveAdmin && firebaseUser.emailVerified) {
       unsubs.push(
@@ -490,6 +534,8 @@ export default function App() {
           ? '/complaint-letter'
           : page === 'legal-journey'
           ? '/legal-journey'
+          : page === 'lawyer-desk'
+          ? '/lawyer-desk'
           : '/';
       if (window.location.pathname !== targetPath) {
         window.history.pushState({ page }, '', targetPath);
@@ -970,6 +1016,19 @@ export default function App() {
         <ComplaintLetter
           language={language}
           onLanguageChange={setLanguage}
+          isAuthenticated={isFirebaseAuthenticated}
+          userDisplayName={userProfile?.displayName}
+          verificationRequests={userLetterVerifications}
+          onSubmitVerification={async (input) => {
+            const id = await submitLetterVerificationRequest(input);
+            recordActivity(
+              'Requested lawyer verification',
+              input.complaintType || 'Complaint Letter',
+              'document'
+            );
+            return id;
+          }}
+          onRequireSignIn={() => handleNavigate('profile')}
         />
       );
     }
@@ -1078,6 +1137,37 @@ export default function App() {
       );
     }
 
+    if (activePage === 'lawyer-desk') {
+      if (!canAccessLawyerDesk) {
+        return (
+          <RoleAccessGate
+            targetPage="lawyer-desk"
+            requiredRole="lawyer"
+            currentRole={effectiveRole}
+            firebaseUser={firebaseUser}
+            onActivateDemoRole={() => undefined}
+            onReturnHome={() => handleNavigate('faq')}
+          />
+        );
+      }
+
+      return (
+        <LawyerDeskPage
+          requests={lawyerDeskQueue}
+          reviewerRole={effectiveRole}
+          reviewerEmail={firebaseUser?.email}
+          onVerifyRequest={async (params) => {
+            await verifyLetterRequestAsLawyer(params);
+            recordActivity(
+              'Verified complaint letter',
+              params.requestId,
+              'document'
+            );
+          }}
+        />
+      );
+    }
+
     if (activePage === 'profile') {
       if (!canAccessPage(effectiveRole, 'profile', isFirebaseAuthenticated)) {
         return (
@@ -1100,6 +1190,7 @@ export default function App() {
           firebaseUser={firebaseUser}
           userProfile={userProfile}
           conversationCount={userConversations.length}
+          verificationRequests={userLetterVerifications}
           onSaveProfile={handleSaveUserProfile}
           onClearAllConversations={handleClearAllConversations}
           onNavigate={handleNavigate}
@@ -1196,6 +1287,7 @@ export default function App() {
       <Navbar
         activePage={activePage}
         isAdmin={isAdmin}
+        canAccessLawyerDesk={canAccessLawyerDesk}
         onNavigate={handleNavigate}
       />
 
@@ -1287,7 +1379,11 @@ export default function App() {
 
       <main className="flex-1">{renderPage()}</main>
 
-      <Footer isAdmin={isAdmin} onNavigate={handleNavigate} />
+      <Footer
+        isAdmin={isAdmin}
+        canAccessLawyerDesk={canAccessLawyerDesk}
+        onNavigate={handleNavigate}
+      />
     </div>
   );
 }

@@ -5,10 +5,16 @@ import type { AppPage } from '../types/legal';
 interface NavbarProps {
   activePage: AppPage;
   isAdmin: boolean;
+  canAccessLawyerDesk: boolean;
   onNavigate: (page: AppPage) => void;
 }
 
-export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
+export function Navbar({
+  activePage,
+  isAdmin,
+  canAccessLawyerDesk,
+  onNavigate,
+}: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const navLinks: Array<{
@@ -22,6 +28,9 @@ export function Navbar({ activePage, isAdmin, onNavigate }: NavbarProps) {
     { id: 'assistant', label: 'AI Assistant' },
     { id: 'faq', label: 'FAQ Library' },
     { id: 'act', label: 'Labour Act' },
+    ...(canAccessLawyerDesk
+      ? [{ id: 'lawyer-desk' as AppPage, label: 'Lawyer Desk' }]
+      : []),
     ...(isAdmin ? [{ id: 'admin' as AppPage, label: 'Admin' }] : []),
   ];
 

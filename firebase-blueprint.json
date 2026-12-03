@@ -28,7 +28,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["user", "admin"]
+          "enum": ["user", "lawyer", "admin"]
         },
         "createdAt": {
           "type": "string",
@@ -827,6 +827,94 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LetterVerification": {
+      "title": "LetterVerification",
+      "description": "User-submitted complaint letter verification request reviewed by an approved lawyer or administrator.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "complaintType": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "outputLanguage": {
+          "type": "string",
+          "enum": ["en", "bn"]
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "workplaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "designation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "originalLetter": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 30000
+        },
+        "verifiedLetter": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 30000
+        },
+        "reviewComments": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Verified"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "complaintType",
+        "outputLanguage",
+        "originalLetter",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -865,6 +953,10 @@
     "/ai_messages/{messageId}": {
       "schema": { "$ref": "#/entities/AiMessage" },
       "description": "User-owned AI Legal Assistant messages."
+    },
+    "/letter_verifications/{requestId}": {
+      "schema": { "$ref": "#/entities/LetterVerification" },
+      "description": "Complaint letter lawyer verification queue. Users create and read their own requests; approved lawyers and admins review and verify."
     }
   }
 }

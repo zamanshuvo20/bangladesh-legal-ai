@@ -776,7 +776,7 @@ export function AdminDashboardPage({
                       </label>
                       <select
                         id={`role-${u.uid}`}
-                        value={u.role === 'admin' ? 'admin' : 'user'}
+                        value={u.role}
                         onChange={(e) =>
                           void onUpdateUserRole(
                             u.uid,
@@ -786,6 +786,7 @@ export function AdminDashboardPage({
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-700 focus:outline-none"
                       >
                         <option value="user">user</option>
+                        <option value="lawyer">lawyer</option>
                         <option value="admin">admin</option>
                       </select>
                     </td>

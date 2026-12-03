@@ -8,7 +8,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { ComplaintForm } from '../components/complaint/ComplaintForm';
 import { ComplaintResult } from '../components/complaint/ComplaintResult';
-import type { Language } from '../types/legal';
+import { MyVerificationRequestsList } from '../components/lawyer/MyVerificationRequestsList';
+import type { Language, LetterVerificationRequest } from '../types/legal';
 import { generateComplaintLetter } from '../utils/complaintApi';
 import {
   getComplaintDisclaimer,
@@ -19,15 +20,28 @@ import {
   type ComplaintLanguage,
 } from '../utils/complaintGenerator';
 import { AssistantApiError } from '../utils/geminiReliability';
+import type { SubmitLetterVerificationInput } from '../utils/lawyerDesk';
 
 interface ComplaintLetterPageProps {
   language: Language;
   onLanguageChange: (lang: Language) => void;
+  isAuthenticated?: boolean;
+  userDisplayName?: string;
+  verificationRequests?: LetterVerificationRequest[];
+  onSubmitVerification?: (
+    input: SubmitLetterVerificationInput
+  ) => Promise<string>;
+  onRequireSignIn?: () => void;
 }
 
 export function ComplaintLetter({
   language,
   onLanguageChange,
+  isAuthenticated = false,
+  userDisplayName,
+  verificationRequests = [],
+  onSubmitVerification,
+  onRequireSignIn,
 }: ComplaintLetterPageProps) {
   const isBn = language === 'bn';
 
@@ -285,8 +299,27 @@ export function ComplaintLetter({
               hasVerifiedStatutes={hasVerifiedStatutes}
               usedVerifiedSections={usedVerifiedSections}
               isGenerating={isGenerating}
+              isAuthenticated={isAuthenticated}
               onLetterChange={setGeneratedLetter}
               onRegenerate={() => void runGeneration({ bypassCooldown: true })}
+              onRequireSignIn={onRequireSignIn}
+              onSubmitVerification={
+                onSubmitVerification
+                  ? () =>
+                      onSubmitVerification({
+                        complaintType: formValues.complaintType,
+                        outputLanguage: generatedLanguage,
+                        originalLetter: generatedLetter,
+                        requesterName:
+                          formValues.employeeName.trim() ||
+                          userDisplayName?.trim() ||
+                          undefined,
+                        workplaceName:
+                          formValues.workplaceName.trim() || undefined,
+                        designation: formValues.designation.trim() || undefined,
+                      })
+                  : undefined
+              }
             />
           )}
 
@@ -346,6 +379,15 @@ export function ComplaintLetter({
           )}
         </div>
       </div>
+
+      {isAuthenticated && verificationRequests.length > 0 && (
+        <div className="no-print mt-10">
+          <MyVerificationRequestsList
+            requests={verificationRequests}
+            language={language}
+          />
+        </div>
+      )}
     </section>
   );
 }
