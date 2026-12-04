@@ -70,15 +70,6 @@ export function Navbar({
                   }`}
                 >
                   <span>{link.label}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
-                      isActive
-                        ? 'bg-white text-blue-800'
-                        : 'bg-blue-700 text-white'
-                    }`}
-                  >
-                    NEW
-                  </span>
                 </button>
               );
             }
@@ -147,11 +138,7 @@ export function Navbar({
                   }`}
                 >
                   <span>{link.label}</span>
-                  {link.isFeatured && (
-                    <span className="rounded bg-blue-700 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
-                      NEW
-                    </span>
-                  )}
+
                 </button>
               );
             })}
