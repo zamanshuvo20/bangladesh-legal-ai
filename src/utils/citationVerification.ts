@@ -606,6 +606,10 @@ function buildBasisEntryFromSource(params: {
     sourceType: 'verified_statute',
     quotedText:
       params.quotedText || extractVerbatimSnippet(source, uiLanguage),
+    englishTranslation:
+      source.textEn && source.textEn.trim() && source.textEn !== source.textBn
+        ? source.textEn
+        : undefined,
     relevanceNote: params.relevanceNote || fallbackNote,
   };
 }

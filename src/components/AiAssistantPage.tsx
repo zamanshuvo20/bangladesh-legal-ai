@@ -326,6 +326,12 @@ function ThreeStageAssistantCard({
                   <blockquote className="mt-2 border-l-2 border-blue-700 pl-2.5 font-serif text-xs italic leading-relaxed text-slate-700">
                     &ldquo;{basis.quotedText}&rdquo;
                   </blockquote>
+                  {!isBn && basis.englishTranslation && (
+                    <blockquote className="mt-1.5 border-l-2 border-slate-300 pl-2.5 font-serif text-xs italic leading-relaxed text-slate-600">
+                      <span className="font-semibold text-slate-700 not-italic font-sans">English Translation: </span>
+                      &ldquo;{basis.englishTranslation}&rdquo;
+                    </blockquote>
+                  )}
                   <p className="mt-1.5 text-xs text-slate-700">
                     <span className="font-semibold text-navy-900">
                       {isBn ? 'কেন এটি গুরুত্বপূর্ণ: ' : 'Why this matters: '}

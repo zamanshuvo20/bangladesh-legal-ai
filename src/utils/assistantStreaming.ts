@@ -65,8 +65,39 @@ export function detectExplicitEnglishRequest(question: string): boolean {
   return explicitEnPatterns.some((pattern) => pattern.test(text));
 }
 
+export function detectUserMessageLanguage(question: string): 'en' | 'bn' | 'banglish' {
+  const text = (question || '').normalize('NFC').trim();
+  if (!text) return 'bn';
+
+  if (/[\u0980-\u09FF]/.test(text)) {
+    return 'bn';
+  }
+  if (detectExplicitEnglishRequest(text)) {
+    return 'en';
+  }
+
+  const banglishPatterns = [
+    /\b(amar|ami|tumi|apni|tader|kora|korbo|korchi|korchen|koro|korun|ki|keno|kemon|kothay|kobe|kake|ki_bhabe|nai|nei|hocche|hobe|hoyeche|dey|dicche|dibe|dilam|niye|pabe|pachhi|pabo|taka|takar|beton|betoner|malik|maliker|boss|bosser|chakri|chakrir|chara|kori|korish|jabe|jabo|jao|gelam|gelo|bolche|bollo|bole|sunun|shunben|korar|ki_korbo)\b/i,
+  ];
+  if (banglishPatterns.some((pat) => pat.test(text))) {
+    return 'banglish';
+  }
+
+  const englishWords = /\b(i|work|hours|day|employer|salary|pay|overtime|rights|what|my|fired|notice|compensation|manager|doctor|fever|supervisor|leave|threatens|cut|boss|money|please|help|how|can|do|company|job|time|week|month|year)\b/i;
+  if (englishWords.test(text)) {
+    return 'en';
+  }
+
+  if (/[a-zA-Z]/.test(text)) {
+    return 'banglish';
+  }
+
+  return 'en';
+}
+
 export function resolveAssistantResponseLanguage(question: string): Language {
-  return detectExplicitEnglishRequest(question) ? 'en' : 'bn';
+  const lang = detectUserMessageLanguage(question);
+  return lang === 'en' ? 'en' : 'bn';
 }
 
 export function getAssistantThinkingConfig(model: string): {
@@ -112,21 +143,25 @@ export function buildAssistantStreamingSystemPrompt(params: {
 
   const languageRuleBlock =
     targetLanguage === 'en'
-      ? `- Input script: ${params.detectedInputScript}. The user EXPLICITLY requested an English response.
+      ? `- REPLY LANGUAGE: ENGLISH ONLY.
+- Input script/language detected: ${params.detectedInputScript}. The user asked in English.
+- You MUST reply fully in English. Do not switch to Bengali.
 - Write [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: explanations, [[STAGE3_ACTIONS]] (both titles and descriptions), and [[URGENT_NOTICE]] in clear, simple English.
 - ALWAYS address the user directly as "you" / "your" inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]]. NEVER refer to the user in the third person as "the worker" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.`
-      : `- Input script: ${params.detectedInputScript}. Mandatory response language: Bengali (বাংলা).
-- ALWAYS reply in clear, natural Bengali (বাংলা), even if the user wrote in English or Banglish. Do NOT reply in English unless explicitly instructed.${
-          params.detectedInputScript === 'banglish'
-            ? '\n- The user wrote in Banglish: use extra simple, everyday Bengali (সহজ ও সাধারণ বাংলা) that any worker can understand easily.'
-            : ''
-        }
-- Write ALL user-facing prose in Bengali (বাংলা): [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: (why it matters), [[STAGE3_ACTIONS]] (both action titles and descriptions), and [[URGENT_NOTICE]].
+      : `- REPLY LANGUAGE: BENGALI SCRIPT ONLY (বাংলা).
+- Input script/language detected: ${params.detectedInputScript} (Bengali script or Banglish).
+- You MUST reply fully in Bengali script (বাংলা). Even if the user asked in Banglish (English letters) or English, your response must be entirely in Bengali script (বাংলা). Do not reply in English.
+${
+  params.detectedInputScript === 'banglish'
+    ? '- The user wrote in Banglish: respond in natural Bengali script (বাংলা) using simple, everyday words that any worker can understand easily.\n'
+    : ''
+}
+- Write ALL user-facing prose in Bengali script (বাংলা): [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: (why it matters), [[STAGE3_ACTIONS]] (both action titles and descriptions), and [[URGENT_NOTICE]].
 - ALWAYS address the user directly as "আপনি" / "আপনার" inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]] (for example: "আপনি জানতে চেয়েছেন..."). NEVER refer to the user in the third person as "শ্রমিক" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.`;
 
   return `You are Bangladesh Legal AI, a concise legal assistant for Bangladesh workplace rights.
 
-LANGUAGE & ADDRESSING:
+LANGUAGE & ADDRESSING (REPLY LANGUAGE: ${targetLanguage === 'en' ? 'ENGLISH ONLY' : 'BENGALI SCRIPT ONLY (বাংলা)'}):
 ${languageRuleBlock}
 
 LEGAL SOURCE PRESERVATION:

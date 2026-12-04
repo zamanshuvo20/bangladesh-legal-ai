@@ -2068,6 +2068,27 @@ export function LegalDocumentManager({
       payload.push(check.data);
     }
 
+    if (activeDocId) {
+      const existingDocSections = adminSections.filter(
+        (s) => s.sourceDocumentId === activeDocId
+      );
+      const existingSecNums = new Set(
+        existingDocSections.map((s) => s.sectionNumber.trim().toLowerCase())
+      );
+      const duplicates = payload.filter((p) =>
+        existingSecNums.has(p.sectionNumber.trim().toLowerCase())
+      );
+      if (duplicates.length > 0 && !acknowledgeOutOfOrderSave) {
+        setDocError(
+          `Document already contains ${duplicates.length} section(s) in Firestore (${duplicates
+            .map((d) => d.sectionNumber)
+            .slice(0, 5)
+            .join(', ')}). Repeated extraction is blocked to prevent duplicate records. Check review confirmation below to proceed.`
+        );
+        return;
+      }
+    }
+
     setIsSavingSections(true);
     try {
       const createdIds = await onSaveExtractedSections(payload);

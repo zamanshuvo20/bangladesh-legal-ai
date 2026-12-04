@@ -82,6 +82,7 @@ import {
   resolveSafeChunkVerificationStatus,
   type ExistingLegalChunkSnapshot,
 } from '../utils/legalChunkSync';
+import { resolveCanonicalChapterMetadata } from '../utils/chapterMetadata';
 import {
   chunkOperationsForFirestoreBatches,
   estimateCandidateRecordBytes,
@@ -2163,9 +2164,20 @@ export async function saveLegalSectionsFromDocument(
       throw new Error(validated.error);
     }
     const item = validated.data;
-    const chapterSlug = sanitizeId(
-      `ch-${item.chapterNumber.toLowerCase().replace(/\s+/g, '-')}`
-    ).slice(0, 64);
+    const canonical = resolveCanonicalChapterMetadata({
+      chapterInput: item.chapterNumber,
+      sectionNumber: item.sectionNumber,
+    });
+    const chapterSlug = canonical.slug;
+    const effChapterNumber = canonical.canonicalFound
+      ? canonical.chapterNumber
+      : item.chapterNumber.slice(0, 64);
+    const effChapterTitleEn = canonical.canonicalFound
+      ? canonical.chapterTitleEn
+      : item.chapterTitle.slice(0, 200);
+    const effChapterTitleBn = canonical.canonicalFound
+      ? canonical.chapterTitleBn
+      : item.chapterTitle.slice(0, 200);
     const sectionId = sanitizeId(`lsec-${baseTs}-${i}`);
     createdIds.push(sectionId);
 
@@ -2175,12 +2187,12 @@ export async function saveLegalSectionsFromDocument(
     const docPayload: Record<string, unknown> = {
       actName: item.actName.slice(0, 200),
       chapterId: chapterSlug,
-      chapterNumber: item.chapterNumber.slice(0, 64),
-      chapterTitle: item.chapterTitle.slice(0, 200),
-      chapterTitleEn: item.chapterTitle.slice(0, 200),
-      chapterTitleBn: item.chapterTitle.slice(0, 200),
-      chapterSummaryEn: `${item.actName} · ${item.chapterNumber}`.slice(0, 600),
-      chapterSummaryBn: `${item.actName} · ${item.chapterNumber}`.slice(0, 600),
+      chapterNumber: effChapterNumber,
+      chapterTitle: effChapterTitleBn,
+      chapterTitleEn: effChapterTitleEn,
+      chapterTitleBn: effChapterTitleBn,
+      chapterSummaryEn: canonical.chapterSummaryEn.slice(0, 600),
+      chapterSummaryBn: canonical.chapterSummaryBn.slice(0, 600),
       sectionNumber: item.sectionNumber.slice(0, 64),
       sectionTitle: item.sectionTitle.slice(0, 300),
       titleEn: item.sectionTitle.slice(0, 300),
@@ -2312,13 +2324,30 @@ export async function updateLegalSectionInFirestore(
       desiredChunks,
     });
 
+    const canonical = resolveCanonicalChapterMetadata({
+      chapterInput: item.chapterNumber,
+      sectionNumber: item.sectionNumber,
+    });
+    const effChapterNumber = canonical.canonicalFound
+      ? canonical.chapterNumber
+      : item.chapterNumber.slice(0, 64);
+    const effChapterTitleEn = canonical.canonicalFound
+      ? canonical.chapterTitleEn
+      : item.chapterTitle.slice(0, 200);
+    const effChapterTitleBn = canonical.canonicalFound
+      ? canonical.chapterTitleBn
+      : item.chapterTitle.slice(0, 200);
+
     const batch = writeBatch(db);
     batch.update(doc(db, FIRESTORE_COLLECTIONS.labourSections, sectionId), {
       actName: item.actName.slice(0, 200),
-      chapterNumber: item.chapterNumber.slice(0, 64),
-      chapterTitle: item.chapterTitle.slice(0, 200),
-      chapterTitleEn: item.chapterTitle.slice(0, 200),
-      chapterTitleBn: item.chapterTitle.slice(0, 200),
+      chapterId: canonical.slug,
+      chapterNumber: effChapterNumber,
+      chapterTitle: effChapterTitleBn,
+      chapterTitleEn: effChapterTitleEn,
+      chapterTitleBn: effChapterTitleBn,
+      chapterSummaryEn: canonical.chapterSummaryEn.slice(0, 600),
+      chapterSummaryBn: canonical.chapterSummaryBn.slice(0, 600),
       sectionNumber: item.sectionNumber.slice(0, 64),
       sectionTitle: item.sectionTitle.slice(0, 300),
       titleEn: item.sectionTitle.slice(0, 300),

@@ -1208,6 +1208,17 @@ const BN_ORDINAL_HEADING_REGEX =
 const BN_SECTION_NUMBERED_REGEX =
   /^(?:[০-৯0-9]{1,4}\s*\[\s*)?([০-৯]+[ক-হ]?)\s*[।\u09F7]\s*[—–-]?\s*([^\n]{2,})$/;
 
+// Statutory amendment insertion regex: matches margin title + '[' + section number + terminator (।, ৷, :, ঃ)
+// e.g. "মৃত বা নিখোঁজ শ্রমিকের অপরিশোধিত মজুরি পরিশোধ [ ১৩১। (১) এই অধ্যায়ের..."
+// or "[ ১৩১। (১) এই অধ্যায়ের..."
+export const BN_AMENDMENT_SECTION_REGEX =
+  /^(?:([^\n[\]]{2,120}?)\s+)?\[\s*([০-৯\d]+[ক-হ]?)\s*[।\u09F7:ঃ]\s*(.*)$/;
+
+export function isFragmentArtifactTitle(title: string): boolean {
+  const t = (title || '').normalize('NFC').trim();
+  return /^(?:এর|দ্বারা|প্রতি|হতে|থেকে|সহ|এবং|বা|অথবা|অধীন)$/.test(t) || t.length < 2;
+}
+
 function cleanLineForHeadingMatch(raw: string): string {
   return raw
     .normalize('NFC')
@@ -1244,6 +1255,8 @@ function matchesAnySectionHeading(matchLine: string): boolean {
   ) {
     return true;
   }
+  const bnAmend = matchLine.match(BN_AMENDMENT_SECTION_REGEX);
+  if (bnAmend && isValidStatutorySectionToken(bnAmend[2])) return true;
   return false;
 }
 
@@ -1577,14 +1590,42 @@ export function parseExtractedLegalPages(
         isValidStatutorySectionToken(bnSecNum[1]) &&
         /[\u0980-\u09FF]{2,}/.test(bnSecNum[2])
       ) {
-        flushActive();
         const split = splitInlineSectionHeadingAndBody(bnSecNum[2]);
+        if (isFragmentArtifactTitle(split.title) && activeSection) {
+          activeSection.lines.push(line);
+          continue;
+        }
+        flushActive();
         activeSection = {
           actName,
           chapterNumber: currentChapterNumber,
           chapterTitle: currentChapterTitle,
           sectionNumber: `ধারা ${bnSecNum[1]}`,
           sectionTitle: (split.title || `ধারা ${bnSecNum[1]}`).slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : [],
+        };
+        continue;
+      }
+
+      const bnAmendmentSec = matchLine.match(BN_AMENDMENT_SECTION_REGEX);
+      if (bnAmendmentSec && isValidStatutorySectionToken(bnAmendmentSec[2])) {
+        const rawSecNum = bnAmendmentSec[2];
+        const secNum = `ধারা ${rawSecNum}`;
+        const marginTitle = (bnAmendmentSec[1] ?? '').trim();
+        const split = splitInlineSectionHeadingAndBody(bnAmendmentSec[3] ?? '');
+        const secTitle = marginTitle || split.title || secNum;
+        if (isFragmentArtifactTitle(secTitle) && activeSection) {
+          activeSection.lines.push(line);
+          continue;
+        }
+        flushActive();
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: secNum,
+          sectionTitle: secTitle.slice(0, 300),
           sourcePage: page.pageNumber,
           lines: split.inlineBody ? [split.inlineBody] : [],
         };

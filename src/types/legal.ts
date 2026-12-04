@@ -304,6 +304,7 @@ export interface AiStatutoryBasis {
   subsection?: string;
   sourceType: 'verified_statute' | 'demonstration_excerpt';
   quotedText: string;
+  englishTranslation?: string;
   relevanceNote: string;
 }
 
