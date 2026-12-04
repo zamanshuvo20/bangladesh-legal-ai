@@ -84,7 +84,10 @@ export function toBanglaDigits(input: string): string {
  * Formats document title for user-facing Statutory Basis cards.
  * Never exposes raw upload filenames for Bangladesh Labour Act, 2006.
  */
-export function formatStatuteDocumentDisplayName(actName?: string): string {
+export function formatStatuteDocumentDisplayName(
+  actName?: string,
+  responseLanguage: 'en' | 'bn' = 'bn'
+): string {
   const raw = (actName || '').trim();
   if (
     !raw ||
@@ -92,7 +95,9 @@ export function formatStatuteDocumentDisplayName(actName?: string): string {
       raw
     )
   ) {
-    return 'বাংলাদেশ শ্রম আইন, ২০০৬';
+    return responseLanguage === 'en'
+      ? 'Bangladesh Labour Act, 2006'
+      : 'বাংলাদেশ শ্রম আইন, ২০০৬';
   }
   return raw;
 }
@@ -103,11 +108,27 @@ export function formatStatuteDocumentDisplayName(actName?: string): string {
  * Never emits bogus "Chapter I" or "-" placeholders.
  */
 export function formatStatuteSectionHeading(
-  basis: Pick<AiStatutoryBasis, 'sectionNumber' | 'chapterLabel' | 'subsection'>
+  basis: Pick<AiStatutoryBasis, 'sectionNumber' | 'chapterLabel' | 'subsection'>,
+  responseLanguage: 'en' | 'bn' = 'bn'
 ): string {
   const canonicalKey = normalizeSectionKey(basis.sectionNumber || '');
   let sectionDisplay = (basis.sectionNumber || '').trim();
-  if (canonicalKey.startsWith('rule:')) {
+  if (responseLanguage === 'en') {
+    if (canonicalKey.startsWith('rule:')) {
+      sectionDisplay = `Rule ${canonicalKey.slice(5).toUpperCase()}`;
+    } else if (canonicalKey) {
+      const asciiKey = normalizeDigitsToAscii(canonicalKey).replace(
+        /[ক-হ]$/,
+        (ch) => {
+          const entry = Object.entries(ASCII_TO_BANGLA_SUFFIX).find(
+            ([, bn]) => bn === ch
+          );
+          return entry ? entry[0].toUpperCase() : ch;
+        }
+      );
+      sectionDisplay = `Section ${asciiKey}`;
+    }
+  } else if (canonicalKey.startsWith('rule:')) {
     const numPart = canonicalKey.slice(5);
     const bnNum = toBanglaDigits(numPart).replace(
       /[a-h]$/i,
@@ -550,8 +571,7 @@ export function buildCannotVerifyNotice(params: {
   uiLanguage: 'en' | 'bn';
   detectedInputScript: 'en' | 'bn' | 'banglish';
 }): string {
-  const useBn =
-    params.uiLanguage === 'bn' || params.detectedInputScript !== 'en';
+  const useBn = params.uiLanguage === 'bn';
 
   return useBn
     ? 'এই প্রশ্নের জন্য নির্দিষ্ট আইনি ধারা নিশ্চিত করা যায়নি; নিচে বাস্তবসম্মত করণীয় দেওয়া হলো।'
@@ -566,9 +586,9 @@ function buildBasisEntryFromSource(params: {
   detectedInputScript: 'en' | 'bn' | 'banglish';
   uiLanguage: 'en' | 'bn';
 }): AiStatutoryBasis {
-  const { source, detectedInputScript, uiLanguage } = params;
+  const { source, uiLanguage } = params;
   const fallbackNote =
-    uiLanguage === 'bn' || detectedInputScript !== 'en'
+    uiLanguage === 'bn'
       ? 'এই যাচাইকৃত ধারার আলোকে আপনার পরিস্থিতি পর্যালোচনা করুন।'
       : 'Review this verified statutory provision in relation to your workplace facts.';
 
@@ -585,7 +605,7 @@ function buildBasisEntryFromSource(params: {
     ...(params.subsection ? { subsection: params.subsection } : {}),
     sourceType: 'verified_statute',
     quotedText:
-      params.quotedText || extractVerbatimSnippet(source, detectedInputScript),
+      params.quotedText || extractVerbatimSnippet(source, uiLanguage),
     relevanceNote: params.relevanceNote || fallbackNote,
   };
 }
@@ -691,7 +711,7 @@ export function verifyAndSanitizeAssistantResponse(params: {
       } else {
         safeQuote = extractVerbatimSnippet(
           matchedSource,
-          params.detectedInputScript
+          params.uiLanguage
         );
         if (rawQuote) {
           auditReport.replacedFabricatedQuotes.push(matchedSource.sectionNumber);
@@ -855,8 +875,7 @@ export function verifyAndSanitizeAssistantResponse(params: {
           },
         ];
 
-  const useBn =
-    params.uiLanguage === 'bn' || params.detectedInputScript !== 'en';
+  const useBn = params.uiLanguage === 'bn';
   const finalActions =
     sanitizedActions.length >= 2
       ? sanitizedActions

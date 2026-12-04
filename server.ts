@@ -46,7 +46,7 @@ import {
   verifyAndSanitizeAssistantResponse,
   type RawAssistantStage2,
 } from './src/utils/citationVerification.ts';
-import type { ExtractedPdfPage } from './src/types/legal.ts';
+import type { ExtractedPdfPage, Language } from './src/types/legal.ts';
 import {
   classifyGeminiError,
   executeGeminiWithQuotaFallback,
@@ -64,9 +64,11 @@ import {
   buildAssistantStreamingSystemPrompt,
   buildDefaultLazyGuidanceDetails,
   buildPartialStreamingResponse,
+  detectExplicitEnglishRequest,
   executeAssistantStreamWithTimeoutAndFallback,
   getAssistantThinkingConfig,
   parseAssistantStreamText,
+  resolveAssistantResponseLanguage,
   type AssistantMoreGuidanceDetails,
 } from './src/utils/assistantStreaming.ts';
 import { normalizeSectionKey } from './src/utils/legalRag.ts';
@@ -633,7 +635,6 @@ export const app = express();
 
     const {
       question,
-      language = 'en',
       occupation,
       history = [],
       stream = true,
@@ -647,7 +648,7 @@ export const app = express();
     }
 
     const safeQuestion = question.trim().slice(0, 3000);
-    const safeLanguage = language === 'bn' ? 'bn' : 'en';
+    const responseLanguage = resolveAssistantResponseLanguage(safeQuestion);
     const safeOccupation =
       typeof occupation === 'string' && occupation.trim()
         ? occupation.trim().slice(0, 100)
@@ -658,7 +659,7 @@ export const app = express();
 
     const cacheKey = buildAssistantCacheKey({
       question: safeQuestion,
-      language: safeLanguage,
+      language: responseLanguage,
       occupation: safeOccupation,
       history: Array.isArray(history) ? history : [],
     });
@@ -740,7 +741,7 @@ export const app = express();
         type: 'status',
         phase: 'searching',
         message:
-          safeLanguage === 'bn'
+          responseLanguage === 'bn'
             ? 'যাচাইকৃত আইন খোঁজা হচ্ছে...'
             : 'Searching verified law...',
       });
@@ -777,7 +778,7 @@ export const app = express();
         type: 'status',
         phase: 'writing',
         message:
-          safeLanguage === 'bn'
+          responseLanguage === 'bn'
             ? 'উত্তর লেখা হচ্ছে...'
             : 'Writing answer...',
       });
@@ -796,7 +797,8 @@ export const app = express();
 
       const systemInstruction = buildAssistantStreamingSystemPrompt({
         detectedInputScript,
-        uiLanguage: safeLanguage,
+        uiLanguage: responseLanguage,
+        responseLanguage,
         fromFirestore,
         isUrgentSafetyQuery,
         occupation: safeOccupation,
@@ -841,7 +843,8 @@ export const app = express();
           lastPartialEmitAt = now;
           const partial = buildPartialStreamingResponse({
             rawText: accumulated,
-            uiLanguage: safeLanguage,
+            uiLanguage: responseLanguage,
+            responseLanguage,
             detectedInputScript,
             retrievedSources,
             isUrgentSafetyQuery,
@@ -869,7 +872,7 @@ export const app = express();
 
       const rawIssueSummary =
         parsed.stage1Understand.issueSummary.trim() ||
-        (safeLanguage === 'bn'
+        (responseLanguage === 'bn'
           ? 'আপনার কর্মক্ষেত্রের অধিকার সংক্রান্ত প্রশ্ন।'
           : 'Your workplace rights inquiry under Bangladesh labour law.');
 
@@ -886,7 +889,7 @@ export const app = express();
         retrievedSources,
         totalPublishedCorpusCount,
         retrievalErrors,
-        uiLanguage: safeLanguage,
+        uiLanguage: responseLanguage,
         detectedInputScript,
       });
 
@@ -923,11 +926,12 @@ export const app = express();
       const isUrgentSafety =
         Boolean(parsed.isUrgentSafety) || isUrgentSafetyQuery;
       const disclaimer =
-        safeLanguage === 'bn' ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
+        responseLanguage === 'bn' ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
 
       const finalPayload = {
         answer: `${stage1Understand.issueSummary}\n\n${stage2Analyze.plainExplanation}`,
         detectedLanguage: parsed.detectedLanguage || detectedInputScript,
+        responseLanguage,
         isUrgentSafety,
         urgentSafetyNotice: parsed.urgentSafetyNotice?.trim() || undefined,
         stage1Understand,
@@ -1007,18 +1011,22 @@ export const app = express();
     const {
       question = '',
       issueSummary = '',
-      language = 'en',
       detectedLanguage = 'en',
       statutorySections = [],
     } = req.body ?? {};
 
-    const safeLanguage = language === 'bn' ? 'bn' : 'en';
+    const rawQuestion = String(question || '').trim();
+    const responseLanguage: Language = rawQuestion
+      ? resolveAssistantResponseLanguage(rawQuestion)
+      : detectExplicitEnglishRequest(String(issueSummary || ''))
+      ? 'en'
+      : 'bn';
     const safeIssueSummary = String(issueSummary || question || '').trim().slice(0, 500);
     const safeSections = Array.isArray(statutorySections)
       ? statutorySections.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 5)
       : [];
 
-    const detailsKey = `${safeLanguage}::${detectedLanguage}::${safeSections.join(',')}::${safeIssueSummary.toLowerCase()}`;
+    const detailsKey = `${responseLanguage}::${safeSections.join(',')}::${safeIssueSummary.toLowerCase()}`;
     const cached = assistantDetailsCache.get(detailsKey);
     if (cached) {
       res.json(cached);
@@ -1026,7 +1034,7 @@ export const app = express();
     }
 
     const fallbackDetails = buildDefaultLazyGuidanceDetails({
-      language: safeLanguage,
+      language: responseLanguage,
       detectedInputScript:
         detectedLanguage === 'bn' || detectedLanguage === 'banglish'
           ? detectedLanguage
@@ -1048,17 +1056,21 @@ export const app = express();
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const useBn = safeLanguage === 'bn' || detectedLanguage !== 'en';
+      const useBn = responseLanguage === 'bn';
       const allowedKeys = new Set(
         safeSections.map((s) => normalizeSectionKey(s)).filter(Boolean)
       );
       const sectionContext =
         safeSections.length > 0
-          ? `Verified sections already confirmed: ${safeSections.join(', ')}. Only reference these exact numbers if needed.`
+          ? `Verified sections already confirmed: ${safeSections.join(', ')}. Keep these exact section numbers/terminology untouched if referenced.`
           : 'NO verified section numbers exist. NEVER cite or invent any Section/Rule/ধারা/বিধি number.';
 
       const detailsPrompt = `Situation: ${safeIssueSummary}
-Language: ${useBn ? 'Bangla (বাংলা)' : 'English'}
+Output Language: ${
+        useBn
+          ? 'Simple Bengali (বাংলা) ONLY. Write EVERY item in evidenceToPreserve, contactsAndAuthorities, communicationDraft, and furtherGuidanceTopics in clear Bengali (preserve official names like DIFE, HR, and helpline numbers 16357 / 16430 as needed).'
+          : 'English ONLY.'
+      }
 ${sectionContext}
 
 Return compact JSON with:
@@ -1109,7 +1121,7 @@ Return compact JSON with:
         const safeDraft = sanitizeFreeTextUnverifiedCitations({
           text: String(parsed.communicationDraft ?? '').trim() || fallbackDetails.communicationDraft,
           allowedKeys,
-          uiLanguage: safeLanguage,
+          uiLanguage: responseLanguage,
         }).sanitized;
 
         const finalDetails: AssistantMoreGuidanceDetails = {

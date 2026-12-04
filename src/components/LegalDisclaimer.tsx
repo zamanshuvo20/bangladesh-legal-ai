@@ -17,7 +17,7 @@ export function LegalDisclaimer({
 
   return (
     <aside
-      aria-label="Legal disclaimer"
+      aria-label={language === 'bn' ? 'আইনি সতর্কতা' : 'Legal disclaimer'}
       className={`rounded-xl border border-slate-200 bg-slate-50/80 text-slate-700 ${
         compact ? 'px-4 py-3 text-xs leading-relaxed' : 'p-5 text-sm leading-relaxed'
       } ${className}`}

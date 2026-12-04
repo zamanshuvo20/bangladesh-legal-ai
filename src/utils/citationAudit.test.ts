@@ -818,3 +818,96 @@ test('Assistant addressing uses আপনি/আপনার, strips unsupported
   assert.ok(maternityOut.stage2Analyze.uncertaintyAndGaps.length > 0);
 });
 
+test('English termination question retrieves sections, preserves verbatim original quotation, and outputs Bengali fallbacks by default unless English is requested', async () => {
+  const englishOnlySectionCorpus = AUDIT_CORPUS_SECTIONS.map((entry) =>
+    entry.id === 'lsec-26'
+      ? {
+          id: entry.id,
+          data: {
+            ...entry.data,
+            contentBangla: '',
+          },
+        }
+      : entry
+  );
+
+  const retrieval = await retrieveVerifiedLegalContextFromFirestore({
+    baseUrl: BASE_URL,
+    idToken: 'worker-token',
+    question:
+      'My employer fired me today without any written notice or compensation after 2 years of service.',
+    fetchImpl: createCorpusFetch(englishOnlySectionCorpus),
+  });
+
+  assert.equal(retrieval.detectedInputScript, 'en');
+  assert.equal(retrieval.fromFirestore, true);
+  assert.ok(retrieval.retrievedSources.some((s) => s.sectionId === 'lsec-26'));
+
+  // Bengali default response (uiLanguage='bn', detectedInputScript='en')
+  const bnVerified = verifyAndSanitizeAssistantResponse({
+    issueSummary: '২ বছর চাকরির পর কোনো লিখিত নোটিশ বা ক্ষতিপূরণ ছাড়াই চাকরি অবসান করা হয়েছে।',
+    stage2: {
+      plainExplanation: 'ধারা ২৬ অনুযায়ী স্থায়ী শ্রমিককে লিখিত নোটিশ বা নোটিশের পরিবর্তে মজুরি দিতে হয়।',
+      statutoryBasis: [],
+      uncertaintyAndGaps: '',
+    },
+    stage3: {
+      initialActions: [],
+      evidenceToPreserve: [],
+      contactsAndAuthorities: [],
+      communicationDraft: '',
+      furtherGuidanceTopics: [],
+    },
+    retrievedSources: retrieval.retrievedSources,
+    totalPublishedCorpusCount: retrieval.totalPublishedCorpusCount,
+    retrievalErrors: [],
+    uiLanguage: 'bn',
+    detectedInputScript: 'en',
+  });
+
+  // Fallback practical actions and relevanceNote are in Bengali
+  assert.ok(bnVerified.stage3Act.initialActions.length >= 2);
+  assert.match(bnVerified.stage3Act.initialActions[0].title, /নিয়োগকর্তা|প্রমাণ|DIFE/);
+  const sec26Basis = bnVerified.stage2Analyze.statutoryBasis.find(
+    (b) => b.sectionId === 'lsec-26'
+  );
+  assert.ok(sec26Basis);
+  assert.match(sec26Basis.relevanceNote, /যাচাইকৃত ধারার আলোকে/);
+  // Original English-only statutory quotation is preserved verbatim without translation
+  assert.match(sec26Basis.quotedText, /employment of a permanent worker may be terminated/i);
+  assert.equal(sec26Basis.documentId, 'doc-bla-2006-gazette');
+  assert.equal(sec26Basis.sourcePage, 23);
+
+  // Explicit English request for a Bangla question uses English fallbacks
+  const explicitEnEmpty = verifyAndSanitizeAssistantResponse({
+    issueSummary: 'Termination without notice',
+    stage2: {
+      plainExplanation: 'Please review your employment terms.',
+      statutoryBasis: [],
+      uncertaintyAndGaps: '',
+    },
+    stage3: {
+      initialActions: [],
+      evidenceToPreserve: [],
+      contactsAndAuthorities: [],
+      communicationDraft: '',
+      furtherGuidanceTopics: [],
+    },
+    retrievedSources: [],
+    totalPublishedCorpusCount: 0,
+    retrievalErrors: [],
+    uiLanguage: 'en',
+    detectedInputScript: 'bn',
+  });
+
+  assert.match(
+    explicitEnEmpty.stage2Analyze.uncertaintyAndGaps,
+    /No matching legal section could be confirmed/
+  );
+  assert.match(
+    explicitEnEmpty.stage3Act.initialActions[0].title,
+    /Write to your employer/
+  );
+});
+
+

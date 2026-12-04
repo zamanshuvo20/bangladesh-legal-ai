@@ -289,82 +289,83 @@ export const DEMO_CHAT_SESSIONS: ChatSessionSummary[] = [
         text: 'Normal adult daily working hours are 8 hours (Section 100), and hours beyond statutory limits generally qualify for double-rate overtime allowance (Section 108).',
         structured: {
           detectedLanguage: 'en',
+          responseLanguage: 'bn',
           isUrgentSafety: false,
           stage1Understand: {
             issueSummary:
-              'Potential underpayment of overtime wages for 2 extra hours per day beyond the standard 8-hour workday.',
+              'আপনি গার্মেন্টস কারখানায় সপ্তাহে ৫ দিন দৈনিক ১০ ঘণ্টা কাজ করলেও সাধারণ ঘণ্টা প্রতি হারে বেতন পাচ্ছেন এবং নির্ধারিত ওভারটাইমের অতিরিক্ত ভাতা পাচ্ছেন না।',
             clarifyingQuestions: [
-              'Do you have an attendance card, time-punch record, or salary slip showing your daily hours and basic wage?',
-              'Are you paid monthly or on a piece-rate basis?',
+              'আপনার কাছে কি দৈনিক কর্মঘণ্টা ও মূল মজুরি দেখানো হাজিরা কার্ড, পাঞ্চ রেকর্ড বা বেতন স্লিপ আছে?',
+              'আপনি কি মাসিক বেতনে কাজ করেন নাকি পিস-রেট ভিত্তিতে মজুরি পান?',
             ],
           },
           stage2Analyze: {
             plainExplanation:
-              'Under the Bangladesh Labour Act, 2006 framework, an adult worker ordinarily works up to 8 hours per day. Any overtime beyond standard daily or weekly hours should be paid at twice the ordinary hourly rate of basic wage plus dearness/ad-hoc allowance, not at your regular single rate.',
+              'বাংলাদেশ শ্রম আইন, ২০০৬ অনুযায়ী প্রাপ্তবয়স্ক শ্রমিকের সাধারণ দৈনিক কর্মঘণ্টা ৮ ঘণ্টা। নির্ধারিত দৈনিক বা সাপ্তাহিক কর্মঘণ্টার অতিরিক্ত সময় কাজ করলে আপনি মূল মজুরি এবং মহার্ঘ বা অ্যাড-হক ভাতার সাধারণ হারের দ্বিগুণ হারে ওভারটাইম ভাতা পাওয়ার অধিকারী।',
             statutoryBasis: [
               {
                 sectionNumber: 'Section 100',
-                chapterLabel: 'Chapter IX: Working Hours and Leave',
+                chapterLabel: 'অধ্যায় ৯: কর্মঘণ্টা ও ছুটি',
                 sourceType: 'demonstration_excerpt',
                 quotedText:
                   'No adult worker shall ordinarily be required or allowed to work in an establishment for more than eight hours in any day, subject to overtime rules and statutory maximum limits under Section 108.',
                 relevanceNote:
-                  'Sets the baseline 8-hour daily limit so you can identify which hours count as overtime.',
+                  'দৈনিক সাধারণ ৮ ঘণ্টার সীমা নির্ধারণ করে, যাতে এর অতিরিক্ত সময় ওভারটাইম হিসেবে গণ্য হয়।',
               },
               {
                 sectionNumber: 'Section 108',
-                chapterLabel: 'Chapter IX: Working Hours and Leave',
+                chapterLabel: 'অধ্যায় ৯: কর্মঘণ্টা ও ছুটি',
                 sourceType: 'demonstration_excerpt',
                 quotedText:
                   'Where a worker works in an establishment for more hours than the statutory daily or weekly standard hours, the worker shall be entitled in respect of overtime work to an allowance at the rate of twice their ordinary rate of basic wage and dearness allowance and ad-hoc or interim pay, if any.',
                 relevanceNote:
-                  'Requires overtime hours to be compensated at 2x the ordinary basic-wage hourly rate.',
+                  'অতিরিক্ত কর্মঘণ্টার জন্য সাধারণ মূল মজুরির দ্বিগুণ হারে ওভারটাইম ভাতা পাওয়ার অধিকার নিশ্চিত করে।',
               },
             ],
             uncertaintyAndGaps:
-              'This preview uses demonstration excerpts until verified Gazette sections are published in your workspace. Exact payable amounts depend on your basic wage breakdown and verified attendance logs.',
+              'এই নমুনায় প্রদর্শনী উদ্ধৃতি দেখানো হয়েছে; চূড়ান্ত প্রাপ্য হিসাব আপনার মূল মজুরি ও হাজিরা রেকর্ডের ওপর নির্ভর করবে।',
           },
           stage3Act: {
             initialActions: [
               {
-                title: '1. Save proof of hours and pay',
+                title: '১. কর্মঘণ্টা ও বেতনের প্রমাণ সংরক্ষণ করুন',
                 detail:
-                  'Take clear photos of your factory ID card, attendance/punch card, overtime sheet, and salary slips or bKash/bank transfer records before raising the issue.',
+                  'বিষয়টি তোলার আগে আপনার কারখানার আইডি কার্ড, হাজিরা বা পাঞ্চ কার্ড, ওভারটাইম শিট এবং বেতন স্লিপ বা বিকাশ/ব্যাংক লেনদেনের পরিষ্কার ছবি তুলে রাখুন।',
                 priority: 'immediate',
               },
               {
-                title: '2. Ask HR or Accounts politely in writing',
+                title: '২. এইচআর বা হিসাব বিভাগে লিখিতভাবে অনুরোধ জানান',
                 detail:
-                  'Request an itemized breakdown of your regular hours versus overtime hours and ask them to adjust the double-rate overtime difference on the next wage cycle.',
+                  'আপনার সাধারণ কর্মঘণ্টা ও ওভারটাইম ঘণ্টার আলাদা হিসাব চেয়ে এবং পরবর্তী বেতন চক্রে দ্বিগুণ হারে ওভারটাইম ভাতা সমন্বয়ের জন্য বিনীত লিখিত আবেদন করুন।',
                 priority: 'next',
               },
               {
-                title: '3. Contact DIFE or Labour Legal Aid if refused',
+                title: '৩. সমাধান না হলে DIFE বা সরকারি লিগ্যাল এইডে যোগাযোগ করুন',
                 detail:
-                  'If management refuses or ignores your written request, you can file a complaint with the Department of Inspection for Factories and Establishments (DIFE) or seek free assistance via National Legal Aid (16430).',
+                  'কর্তৃপক্ষ অস্বীকার করলে বা সাড়া না দিলে কলকারখানা ও প্রতিষ্ঠান পরিদর্শন অধিদপ্তর (DIFE হেল্পলাইন ১৬৩৫৭) অথবা জাতীয় আইনগত সহায়তার (১৬৪৩০) সাহায্য নিন।',
                 priority: 'next',
               },
             ],
             evidenceToPreserve: [
-              'Appointment letter and worker ID card',
-              'Daily attendance / punch card photos or shift roster',
-              'Monthly payslips or mobile banking/bank wage receipts',
+              'নিয়োগপত্র এবং শ্রমিক পরিচয়পত্র (ID কার্ড)',
+              'দৈনিক হাজিরা / পাঞ্চ কার্ডের ছবি বা শিফট রোস্টার',
+              'মাসিক বেতন স্লিপ বা মোবাইল ব্যাংকিং/ব্যাংক বেতনের রসিদ',
             ],
             contactsAndAuthorities: [
-              'Factory HR / Welfare Officer or Accounts Department',
-              'Department of Inspection for Factories and Establishments (DIFE) district office / helpline 16357',
-              'National Legal Aid Services Organization (NLASO) toll-free helpline: 16430',
+              'কারখানার HR / কল্যাণ কর্মকর্তা বা হিসাব বিভাগ',
+              'কলকারখানা ও প্রতিষ্ঠান পরিদর্শন অধিদপ্তর (DIFE) জেলা অফিস / হেল্পলাইন ১৬৩৫৭',
+              'জাতীয় আইনগত সহায়তা প্রদান সংস্থা (NLASO) টোল-ফ্রি হেল্পলাইন: ১৬৪৩০',
             ],
             communicationDraft:
-              'Subject: Request for Overtime Wage Breakdown\n\nDear Sir/Madam,\nI worked 10 hours daily over the past week, which includes 2 hours of daily overtime beyond the standard 8-hour workday. Kindly review my attendance records and ensure overtime allowance is calculated at the statutory double rate under Section 108 on my upcoming wage sheet. Thank you.',
+              'বরাবর,\nমানবসম্পদ ও হিসাব বিভাগ\n\nবিষয়: ওভারটাইম মজুরির হিসাব ও দ্বিগুণ ভাতা সমন্বয়ের আবেদন।\n\nমহোদয়,\nগত সপ্তাহে আমি দৈনিক ৮ ঘণ্টার সাধারণ কর্মঘণ্টার অতিরিক্ত ২ ঘণ্টা করে মোট দৈনিক ১০ ঘণ্টা কাজ করেছি। অনুগ্রহ করে আমার হাজিরা রেকর্ড পর্যালোচনা করে আসন্ন বেতন শীটে শ্রম আইন অনুযায়ী দ্বিগুণ হারে ওভারটাইম ভাতা সমন্বয় করার অনুরোধ জানাচ্ছি।\n\nধন্যবাদান্তে,\n[আপনার নাম ও আইডি]',
             furtherGuidanceTopics: [
-              'What if my employer refuses or threatens me?',
-              'How to calculate my exact hourly overtime rate',
-              'How to submit a complaint to DIFE',
+              'মালিক আপত্তি করলে বা হুমকি দিলে কী করবো?',
+              'আমার ঘণ্টাপ্রতি ওভারটাইম ভাতা কীভাবে হিসাব করবো?',
+              'DIFE-তে কীভাবে লিখিত অভিযোগ জমা দেবো?',
             ],
           },
           isDemoGrounded: true,
-          disclaimer: LEGAL_DISCLAIMER_EN,
+          disclaimer: LEGAL_DISCLAIMER_BN,
         },
         citations: [
           {
@@ -380,7 +381,7 @@ export const DEMO_CHAT_SESSIONS: ChatSessionSummary[] = [
             isDemoReference: true,
           },
         ],
-        disclaimer: LEGAL_DISCLAIMER_EN,
+        disclaimer: LEGAL_DISCLAIMER_BN,
       },
     ],
   },
@@ -406,6 +407,7 @@ export const DEMO_CHAT_SESSIONS: ChatSessionSummary[] = [
         text: 'বাংলাদেশ শ্রম আইন, ২০০৬ অনুযায়ী নিয়মিত মজুরি ৭ কর্মদিবসের মধ্যে এবং চাকরি অবসানের ক্ষেত্রে ৩০ কর্মদিবসের মধ্যে সকল প্রাপ্য পরিশোধ করতে হয়।',
         structured: {
           detectedLanguage: 'bn',
+          responseLanguage: 'bn',
           isUrgentSafety: false,
           stage1Understand: {
             issueSummary:

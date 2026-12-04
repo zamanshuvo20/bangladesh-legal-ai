@@ -7,9 +7,11 @@ import {
   buildAssistantStreamingSystemPrompt,
   buildDefaultLazyGuidanceDetails,
   buildPartialStreamingResponse,
+  detectExplicitEnglishRequest,
   executeAssistantStreamWithTimeoutAndFallback,
   getAssistantThinkingConfig,
   parseAssistantStreamText,
+  resolveAssistantResponseLanguage,
 } from './assistantStreaming';
 import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from './geminiReliability';
 
@@ -196,3 +198,100 @@ test('TtlCache, cache key normalization, lazy guidance defaults, and thinking co
   assert.ok(details.contactsAndAuthorities.some((c) => c.includes('16430')));
   assert.ok(details.communicationDraft.length > 20);
 });
+
+test('Mandatory response language policy defaults English and Banglish inputs to Bengali unless English is explicitly requested', () => {
+  // Default English input -> Bengali
+  assert.equal(
+    detectExplicitEnglishRequest(
+      'My employer fired me today without any written notice or compensation after 2 years of service.'
+    ),
+    false
+  );
+  assert.equal(
+    resolveAssistantResponseLanguage(
+      'My employer fired me today without any written notice or compensation after 2 years of service.'
+    ),
+    'bn'
+  );
+
+  // Banglish input -> Bengali
+  assert.equal(
+    resolveAssistantResponseLanguage('Amar boss 3 mash beton dey na, ki korbo?'),
+    'bn'
+  );
+
+  // Bengali input -> Bengali
+  assert.equal(
+    resolveAssistantResponseLanguage('মালিক আমাকে কোনো লিখিত নোটিশ ছাড়াই চাকরিচ্যুত করেছে।'),
+    'bn'
+  );
+
+  // False-positive guard (mentioning English in workplace context, not requesting English response)
+  assert.equal(
+    resolveAssistantResponseLanguage(
+      'I teach at an English medium school and employer gave me a warning letter in English without explanation.'
+    ),
+    'bn'
+  );
+
+  // Explicit English requests -> English
+  assert.equal(
+    resolveAssistantResponseLanguage(
+      'My employer fired me today without any written notice or compensation after 2 years of service. Please answer in English.'
+    ),
+    'en'
+  );
+  assert.equal(resolveAssistantResponseLanguage('Reply in English'), 'en');
+  assert.equal(resolveAssistantResponseLanguage('ইংরেজিতে উত্তর দিন'), 'en');
+  assert.equal(resolveAssistantResponseLanguage('english e uttor din'), 'en');
+
+  // System prompt enforces Bengali + verbatim quote preservation for English input by default
+  const enInputBnPrompt = buildAssistantStreamingSystemPrompt({
+    detectedInputScript: 'en',
+    uiLanguage: 'en',
+    responseLanguage: 'bn',
+    fromFirestore: true,
+    isUrgentSafetyQuery: false,
+    contextText: 'Section 26: (1) The employment of a permanent worker...',
+  });
+  assert.match(enInputBnPrompt, /Mandatory response language: Bengali/);
+  assert.match(enInputBnPrompt, /NEVER translate, paraphrase, or alter original statutory quotations/);
+
+  // Banglish input requests simple everyday Bengali
+  const banglishPrompt = buildAssistantStreamingSystemPrompt({
+    detectedInputScript: 'banglish',
+    uiLanguage: 'bn',
+    responseLanguage: 'bn',
+    fromFirestore: true,
+    isUrgentSafetyQuery: false,
+    contextText: 'Section 123',
+  });
+  assert.match(banglishPrompt, /সহজ ও সাধারণ বাংলা/);
+
+  // Explicit English request overrides default Bengali
+  const explicitEnPrompt = buildAssistantStreamingSystemPrompt({
+    detectedInputScript: 'bn',
+    uiLanguage: 'en',
+    responseLanguage: 'en',
+    fromFirestore: true,
+    isUrgentSafetyQuery: false,
+    contextText: 'Section 26',
+  });
+  assert.match(explicitEnPrompt, /EXPLICITLY requested an English response/);
+
+  // Lazy guidance defaults follow target response language regardless of input script
+  const bnForEnQuestion = buildDefaultLazyGuidanceDetails({
+    language: 'bn',
+    detectedInputScript: 'en',
+    issueSummary: 'নোটিশ ছাড়া চাকরি অবসান',
+  });
+  assert.match(bnForEnQuestion.communicationDraft, /বরাবর/);
+
+  const enForBnQuestion = buildDefaultLazyGuidanceDetails({
+    language: 'en',
+    detectedInputScript: 'bn',
+    issueSummary: 'Termination without notice',
+  });
+  assert.match(enForBnQuestion.communicationDraft, /Subject:/);
+});
+

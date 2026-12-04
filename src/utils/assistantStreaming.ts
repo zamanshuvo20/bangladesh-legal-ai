@@ -3,7 +3,7 @@ import type {
   AiActionStep,
   Language,
   ThreeStageAiResponse,
-} from '../types/legal';
+} from '../types/legal.ts';
 import {
   FALLBACK_GEMINI_MODEL,
   FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -11,15 +11,15 @@ import {
   PRIMARY_GEMINI_MODEL,
   classifyGeminiError,
   isFallbackUnavailableError,
-} from './geminiReliability';
-import type { RetrievedVerifiedSource } from './firestoreRagRetrieval';
-import { normalizeSectionKey } from './legalRag';
+} from './geminiReliability.ts';
+import type { RetrievedVerifiedSource } from './firestoreRagRetrieval.ts';
+import { normalizeSectionKey } from './legalRag.ts';
 import {
   normalizeAssistantUserAddressing,
   sanitizeFreeTextUnverifiedCitations,
   stripUnsupportedClaimsAndNumbers,
   type RawAssistantStage2,
-} from './citationVerification';
+} from './citationVerification.ts';
 
 export const ASSISTANT_STREAM_TIMEOUT_MS = 20_000;
 export const ASSISTANT_MAX_OUTPUT_TOKENS = 800;
@@ -45,6 +45,30 @@ export interface ParsedAssistantStream {
   };
 }
 
+export function detectExplicitEnglishRequest(question: string): boolean {
+  const text = (question || '').normalize('NFC').trim();
+  if (!text) return false;
+
+  const explicitEnPatterns = [
+    /(?:^|[.,!?;:(\s])(?:reply|respond|answer|write|explain|translate|tell(?:\s+me)?|give(?:\s+me)?|summarize|show)(?:\s+(?:this|it|me|the\s+(?:answer|response|reply|explanation|steps|guidance)))*\s+(?:in|to|into)\s+english\b/i,
+    /\benglish\s+(?:only|please|pls|plz|response|reply|answer|version|translation)\b/i,
+    /(?:^|[.,!?;:(]\s*|\bplease\s+)in\s+english\b/i,
+    /\bin\s+english\s*(?:please|pls|plz|[.!?)]|$)/i,
+    /\b(?:use|switch\s+to|prefer)\s+english\b/i,
+    /\benglish\s*e\s*(?:bolo|bolun|likho|likhun|dao|din|answer|reply|uttor|explain|bujhao|bujhan)\b/i,
+    /\bingreji(?:te)?\s*(?:bolo|bolun|likho|likhun|dao|din|uttor|bujhao|bujhan)\b/i,
+    /ইংরেজি(?:তে|য়|য়)?\s*(?:লিখুন|লিখ|লিখে|বলুন|বল|বলে|উত্তর|ব্যাখ্যা|দাও|দিন|চাই|প্রয়োজন|করুন)/,
+    /শুধু\s*ইংরেজি(?:তে)?/,
+    /ইংলিশ(?:ে)?\s*(?:বলুন|লিখুন|লিখ|উত্তর|দাও|দিন|ব্যাখ্যা)/,
+  ];
+
+  return explicitEnPatterns.some((pattern) => pattern.test(text));
+}
+
+export function resolveAssistantResponseLanguage(question: string): Language {
+  return detectExplicitEnglishRequest(question) ? 'en' : 'bn';
+}
+
 export function getAssistantThinkingConfig(model: string): {
   thinkingLevel: ThinkingLevel;
 } {
@@ -58,11 +82,13 @@ export function getAssistantThinkingConfig(model: string): {
 export function buildAssistantStreamingSystemPrompt(params: {
   detectedInputScript: 'en' | 'bn' | 'banglish';
   uiLanguage: Language;
+  responseLanguage?: Language;
   fromFirestore: boolean;
   isUrgentSafetyQuery: boolean;
   occupation?: string;
   contextText: string;
 }): string {
+  const targetLanguage: Language = params.responseLanguage ?? 'bn';
   const occupationLine = params.occupation
     ? `Optional worker context (for clarity only): ${params.occupation}.`
     : '';
@@ -84,20 +110,28 @@ export function buildAssistantStreamingSystemPrompt(params: {
     ? 'URGENT SAFETY SIGNAL DETECTED: Set [[URGENT]]: true and put immediate physical safety instructions + 999 / Fire Service / DIFE 16357 FIRST in [[URGENT_NOTICE]] and action 1.'
     : 'If user describes fire, locked exits, gas leak, violence, or severe injury, set [[URGENT]]: true and put immediate safety steps FIRST.';
 
+  const languageRuleBlock =
+    targetLanguage === 'en'
+      ? `- Input script: ${params.detectedInputScript}. The user EXPLICITLY requested an English response.
+- Write [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: explanations, [[STAGE3_ACTIONS]] (both titles and descriptions), and [[URGENT_NOTICE]] in clear, simple English.
+- ALWAYS address the user directly as "you" / "your" inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]]. NEVER refer to the user in the third person as "the worker" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.`
+      : `- Input script: ${params.detectedInputScript}. Mandatory response language: Bengali (বাংলা).
+- ALWAYS reply in clear, natural Bengali (বাংলা), even if the user wrote in English or Banglish. Do NOT reply in English unless explicitly instructed.${
+          params.detectedInputScript === 'banglish'
+            ? '\n- The user wrote in Banglish: use extra simple, everyday Bengali (সহজ ও সাধারণ বাংলা) that any worker can understand easily.'
+            : ''
+        }
+- Write ALL user-facing prose in Bengali (বাংলা): [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: (why it matters), [[STAGE3_ACTIONS]] (both action titles and descriptions), and [[URGENT_NOTICE]].
+- ALWAYS address the user directly as "আপনি" / "আপনার" inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]] (for example: "আপনি জানতে চেয়েছেন..."). NEVER refer to the user in the third person as "শ্রমিক" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.`;
+
   return `You are Bangladesh Legal AI, a concise legal assistant for Bangladesh workplace rights.
 
 LANGUAGE & ADDRESSING:
-- Input script: ${params.detectedInputScript}. UI language: ${
-    params.uiLanguage === 'bn' ? 'Bangla (বাংলা)' : 'English'
-  }.
-- Reply in clear, simple ${
-    params.detectedInputScript === 'bn' ||
-    params.detectedInputScript === 'banglish' ||
-    params.uiLanguage === 'bn'
-      ? 'Bangla (বাংলা)'
-      : 'English'
-  } unless the user clearly wrote in English for an English UI.
-- ALWAYS address the user directly as "আপনি" / "আপনার" in Bangla (or "you" / "your" in English) inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]] (for example: "আপনি জানতে চেয়েছেন..."). NEVER refer to the user in the third person as "শ্রমিক" or "the worker" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.
+${languageRuleBlock}
+
+LEGAL SOURCE PRESERVATION:
+- Keep original statutory quotations in QUOTE: EXACTLY as stored in RETRIEVED VERIFIED SECTIONS below (preferring the Bengali statutory text if present in the excerpt, or keeping the English statutory text verbatim if only English is present).
+- NEVER translate, paraphrase, or alter original statutory quotations, section numbers, subsection numbers, or official act/authority names (such as Bangladesh Labour Act, 2006 or DIFE).
 
 GROUNDING RULES:
 ${groundingRules}
@@ -105,25 +139,26 @@ ${safetyRule}
 ${occupationLine}
 
 STRICT STREAMING OUTPUT FORMAT (output ONLY these markers in exact order; keep answer concise within ~800 tokens):
-[[LANG]]: en | bn | banglish
+[[LANG]]: ${params.detectedInputScript}
 [[URGENT]]: false | true
-[[URGENT_NOTICE]]: <leave blank unless URGENT is true>
+[[URGENT_NOTICE]]: <leave blank unless URGENT is true; write in ${targetLanguage === 'en' ? 'English' : 'Bengali (বাংলা)'}>
 [[STAGE1_SUMMARY]]
-<1-2 short plain sentences addressing the user as "আপনি"/"you">
+<1-2 short plain sentences in ${targetLanguage === 'en' ? 'English addressing "you"' : 'Bengali (বাংলা) addressing "আপনি"'}>
 [[CLARIFYING_QUESTIONS]]
-- <0 to 2 short questions ONLY if essential missing facts matter, or write NONE>
+- <0 to 2 short questions in ${targetLanguage === 'en' ? 'English' : 'Bengali (বাংলা)'} ONLY if essential missing facts matter, or write NONE>
 [[STAGE2_EXPLANATION]]
-<2-4 clear sentences explaining their workplace rights in plain everyday words>
+<2-4 clear sentences in ${targetLanguage === 'en' ? 'English' : 'Bengali (বাংলা)'} explaining their workplace rights in plain everyday words>
 [[STATUTORY_BASIS]]
 ${
   params.fromFirestore
-    ? '- SECTION: <exact section/rule number from excerpts> | QUOTE: <exact verbatim short quote from excerpt> | NOTE: <1 sentence why it applies>'
+    ? `- SECTION: <exact section/rule number from excerpts> | QUOTE: <exact verbatim short quote from excerpt in its original language, NEVER translated> | NOTE: <1 sentence in ${targetLanguage === 'en' ? 'English' : 'Bengali (বাংলা)'} why it applies>`
     : 'NONE'
 }
 [[STAGE3_ACTIONS]]
-1. [immediate] <Short action title> :: <1-2 clear sentences telling the worker what to do>
-2. [next] <Short action title> :: <1-2 clear sentences telling the worker what to do>
-3. [next] <Short action title> :: <1-2 clear sentences telling the worker what to do>
+(Keep [immediate] and [next] priority tags in English brackets, and write every action title and description in ${targetLanguage === 'en' ? 'English' : 'Bengali (বাংলা)'}.)
+1. [immediate] <Short action title> :: <1-2 clear sentences telling the user what to do>
+2. [next] <Short action title> :: <1-2 clear sentences telling the user what to do>
+3. [next] <Short action title> :: <1-2 clear sentences telling the user what to do>
 [[END]]
 
 RETRIEVED VERIFIED SECTIONS:
@@ -280,10 +315,13 @@ export function parseAssistantStreamText(params: {
 export function buildPartialStreamingResponse(params: {
   rawText: string;
   uiLanguage: Language;
+  responseLanguage?: Language;
   detectedInputScript: 'en' | 'bn' | 'banglish';
   retrievedSources: RetrievedVerifiedSource[];
   isUrgentSafetyQuery: boolean;
 }): ThreeStageAiResponse {
+  const effectiveLanguage: Language =
+    params.responseLanguage ?? params.uiLanguage ?? 'bn';
   const parsed = parseAssistantStreamText({
     rawText: params.rawText,
     fallbackLanguage: params.detectedInputScript,
@@ -299,7 +337,7 @@ export function buildPartialStreamingResponse(params: {
   const safeIssueSummary = sanitizeFreeTextUnverifiedCitations({
     text: normalizeAssistantUserAddressing(parsed.stage1Understand.issueSummary),
     allowedKeys,
-    uiLanguage: params.uiLanguage,
+    uiLanguage: effectiveLanguage,
   }).sanitized;
 
   const safeExplanationCitations = sanitizeFreeTextUnverifiedCitations({
@@ -307,13 +345,13 @@ export function buildPartialStreamingResponse(params: {
       parsed.stage2Analyze.plainExplanation ?? ''
     ),
     allowedKeys,
-    uiLanguage: params.uiLanguage,
+    uiLanguage: effectiveLanguage,
   }).sanitized;
 
   const safeExplanation = stripUnsupportedClaimsAndNumbers({
     text: safeExplanationCitations,
     retrievedSources: params.retrievedSources,
-    uiLanguage: params.uiLanguage,
+    uiLanguage: effectiveLanguage,
   });
 
   const safeActions = parsed.stage3Act.initialActions.map((step) => ({
@@ -321,17 +359,18 @@ export function buildPartialStreamingResponse(params: {
     title: sanitizeFreeTextUnverifiedCitations({
       text: normalizeAssistantUserAddressing(step.title),
       allowedKeys,
-      uiLanguage: params.uiLanguage,
+      uiLanguage: effectiveLanguage,
     }).sanitized,
     detail: sanitizeFreeTextUnverifiedCitations({
       text: normalizeAssistantUserAddressing(step.detail),
       allowedKeys,
-      uiLanguage: params.uiLanguage,
+      uiLanguage: effectiveLanguage,
     }).sanitized,
   }));
 
   return {
     detectedLanguage: parsed.detectedLanguage,
+    responseLanguage: effectiveLanguage,
     isUrgentSafety: parsed.isUrgentSafety || params.isUrgentSafetyQuery,
     ...(parsed.urgentSafetyNotice
       ? { urgentSafetyNotice: parsed.urgentSafetyNotice }
@@ -624,10 +663,7 @@ export function buildDefaultLazyGuidanceDetails(params: {
   issueSummary: string;
   statutorySectionLabels?: string[];
 }): AssistantMoreGuidanceDetails {
-  const useBn =
-    params.language === 'bn' ||
-    (params.detectedInputScript !== undefined &&
-      params.detectedInputScript !== 'en');
+  const useBn = params.language !== 'en';
 
   const sectionHintEn =
     params.statutorySectionLabels && params.statutorySectionLabels.length > 0

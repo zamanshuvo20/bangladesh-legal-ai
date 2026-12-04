@@ -13,6 +13,7 @@ import {
   TtlCache,
   buildAssistantCacheKey,
   buildDefaultLazyGuidanceDetails,
+  resolveAssistantResponseLanguage,
   type AssistantMoreGuidanceDetails,
 } from '../utils/assistantStreaming';
 import { auth } from './firebase';
@@ -260,9 +261,12 @@ export async function queryLegalAssistant(
     });
   }
 
+  const effectiveResponseLanguage = resolveAssistantResponseLanguage(
+    payload.question
+  );
   const cacheKey = buildAssistantCacheKey({
     question: payload.question,
-    language: payload.language,
+    language: effectiveResponseLanguage,
     occupation: payload.occupation,
     history: payload.history,
   });
@@ -371,12 +375,13 @@ export async function fetchAssistantMoreGuidance(params: {
   detectedLanguage?: 'en' | 'bn' | 'banglish';
   statutorySections: string[];
 }): Promise<AssistantMoreGuidanceDetails> {
-  const detailsKey = `${params.language}::${params.detectedLanguage ?? 'en'}::${params.statutorySections.join(',')}::${params.issueSummary.toLowerCase()}`;
+  const effectiveLanguage = resolveAssistantResponseLanguage(params.question);
+  const detailsKey = `${effectiveLanguage}::${params.statutorySections.join(',')}::${params.issueSummary.toLowerCase()}`;
   const cached = assistantDetailsClientCache.get(detailsKey);
   if (cached) return cached;
 
   const fallback = buildDefaultLazyGuidanceDetails({
-    language: params.language,
+    language: effectiveLanguage,
     detectedInputScript: params.detectedLanguage,
     issueSummary: params.issueSummary,
     statutorySectionLabels: params.statutorySections,
@@ -396,7 +401,7 @@ export async function fetchAssistantMoreGuidance(params: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
       },
-      body: JSON.stringify(params),
+      body: JSON.stringify({ ...params, language: effectiveLanguage }),
     });
 
     const contentType = response.headers.get('content-type') || '';

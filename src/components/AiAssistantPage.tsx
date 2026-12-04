@@ -17,7 +17,11 @@ import {
   fetchAssistantMoreGuidance,
   queryLegalAssistant,
 } from '../services/apiClient';
-import type { AssistantMoreGuidanceDetails } from '../utils/assistantStreaming';
+import {
+  detectExplicitEnglishRequest,
+  resolveAssistantResponseLanguage,
+  type AssistantMoreGuidanceDetails,
+} from '../utils/assistantStreaming';
 import {
   formatStatuteDocumentDisplayName,
   formatStatuteSectionHeading,
@@ -134,6 +138,7 @@ function ThreeStageAssistantCard({
   structured,
   fallbackText,
   disclaimer,
+  userQuestion,
   onQuickPrompt,
   isLoading,
   isStreamingMessage,
@@ -143,6 +148,7 @@ function ThreeStageAssistantCard({
   structured: ThreeStageAiResponse;
   fallbackText: string;
   disclaimer?: string;
+  userQuestion?: string;
   onQuickPrompt: (q: string) => void;
   isLoading: boolean;
   isStreamingMessage?: boolean;
@@ -152,6 +158,11 @@ function ThreeStageAssistantCard({
   const [expandedMore, setExpandedMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [copiedDraft, setCopiedDraft] = useState(false);
+
+  const cardLang: Language =
+    structured.responseLanguage ??
+    (detectExplicitEnglishRequest(userQuestion ?? '') ? 'en' : 'bn');
+  const isBn = cardLang === 'bn';
 
   const handleCopyDraft = async (text: string) => {
     try {
@@ -196,11 +207,13 @@ function ThreeStageAssistantCard({
             />
             <div>
               <p className="font-bold text-red-900">
-                Immediate Safety Priority
+                {isBn ? 'জরুরি নিরাপত্তা অগ্রাধিকার' : 'Immediate Safety Priority'}
               </p>
               <p className="mt-1 leading-relaxed">
                 {structured.urgentSafetyNotice ||
-                  'If you or coworkers face immediate physical danger, fire, locked exits, or violence, move to safety first and call Emergency 999 or DIFE Helpline 16357.'}
+                  (isBn
+                    ? 'আপনি বা আপনার সহকর্মীরা যদি তাৎক্ষণিক শারীরিক বিপদ, আগুন, তালাবদ্ধ দরজা বা সহিংসতার মুখোমুখি হন, আগে নিরাপদ স্থানে যান এবং জরুরি ৯৯৯ বা DIFE হেল্পলাইন ১৬৩৫৭ নম্বরে কল করুন।'
+                    : 'If you or coworkers face immediate physical danger, fire, locked exits, or violence, move to safety first and call Emergency 999 or DIFE Helpline 16357.')}
               </p>
             </div>
           </div>
@@ -210,7 +223,9 @@ function ThreeStageAssistantCard({
       {/* Stage 1: Understand */}
       <div className="rounded-lg border border-slate-200 bg-white p-3.5">
         <p className="font-mono text-[11px] font-semibold uppercase tracking-wide text-blue-700">
-          1. Understand Your Situation
+          {isBn
+            ? '১. আপনার পরিস্থিতি বুঝে নেওয়া'
+            : '1. Understand Your Situation'}
         </p>
         <p className="mt-1.5 text-sm leading-relaxed text-slate-800">
           {structured.stage1Understand.issueSummary || fallbackText}
@@ -218,7 +233,9 @@ function ThreeStageAssistantCard({
         {structured.stage1Understand.clarifyingQuestions.length > 0 && (
           <div className="mt-3 border-t border-slate-100 pt-2.5">
             <p className="text-xs font-semibold text-navy-900">
-              Helpful Details You Can Share:
+              {isBn
+                ? 'সহায়ক তথ্য যা আপনি জানাতে পারেন:'
+                : 'Helpful Details You Can Share:'}
             </p>
             <div className="mt-1.5 space-y-1.5">
               {structured.stage1Understand.clarifyingQuestions
@@ -242,7 +259,9 @@ function ThreeStageAssistantCard({
       {/* Stage 2: Analyze */}
       <div className="rounded-lg border border-slate-200 bg-white p-3.5">
         <p className="font-mono text-[11px] font-semibold uppercase tracking-wide text-blue-700">
-          2. Analyze Rights Under Bangladesh Labour Law
+          {isBn
+            ? '২. বাংলাদেশ শ্রম আইন অনুযায়ী অধিকার বিশ্লেষণ'
+            : '2. Analyze Rights Under Bangladesh Labour Law'}
         </p>
         <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
           {structured.stage2Analyze.plainExplanation}
@@ -251,12 +270,15 @@ function ThreeStageAssistantCard({
         {structured.stage2Analyze.statutoryBasis.length > 0 && (
           <div className="mt-3 space-y-2.5 border-t border-slate-100 pt-3">
             <p className="text-xs font-semibold text-navy-900">
-              Statutory Basis (Quoted Law Kept Separate from Explanation)
+              {isBn
+                ? 'আইনি ভিত্তি (উদ্ধৃত আইন ও সহজ ব্যাখ্যা আলাদা রাখা হয়েছে)'
+                : 'Statutory Basis (Quoted Law Kept Separate from Explanation)'}
             </p>
             {structured.stage2Analyze.statutoryBasis.map((basis, idx) => {
-              const displayHeading = formatStatuteSectionHeading(basis);
+              const displayHeading = formatStatuteSectionHeading(basis, cardLang);
               const displayDocTitle = formatStatuteDocumentDisplayName(
-                basis.actName
+                basis.actName,
+                cardLang
               );
               const hasVerificationMeta = Boolean(
                 basis.sectionId ||
@@ -277,7 +299,11 @@ function ThreeStageAssistantCard({
                       <p className="mt-0.5 text-[11px] font-medium text-slate-600">
                         {displayDocTitle} ·{' '}
                         {basis.sourceType === 'verified_statute'
-                          ? 'Verified'
+                          ? isBn
+                            ? 'যাচাইকৃত'
+                            : 'Verified'
+                          : isBn
+                          ? 'নমুনা'
                           : 'Demonstration'}
                       </p>
                     </div>
@@ -289,7 +315,11 @@ function ThreeStageAssistantCard({
                       }`}
                     >
                       {basis.sourceType === 'verified_statute'
-                        ? 'Verified'
+                        ? isBn
+                          ? 'যাচাইকৃত'
+                          : 'Verified'
+                        : isBn
+                        ? 'নমুনা উদ্ধৃতি'
                         : 'Demonstration Excerpt'}
                     </span>
                   </div>
@@ -298,23 +328,31 @@ function ThreeStageAssistantCard({
                   </blockquote>
                   <p className="mt-1.5 text-xs text-slate-700">
                     <span className="font-semibold text-navy-900">
-                      Why this matters:{' '}
+                      {isBn ? 'কেন এটি গুরুত্বপূর্ণ: ' : 'Why this matters: '}
                     </span>
                     {basis.relevanceNote}
                   </p>
                   {isAdmin && hasVerificationMeta && (
                     <details className="mt-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-600">
                       <summary className="cursor-pointer font-medium text-slate-700">
-                        Source details (for verification)
+                        {isBn
+                          ? 'উৎসের বিবরণ (যাচাইয়ের জন্য)'
+                          : 'Source details (for verification)'}
                       </summary>
                       <p className="mt-1 font-mono text-[11px] text-slate-500">
                         {[
-                          basis.sectionId ? `Section ID: ${basis.sectionId}` : '',
-                          basis.documentId ? `Doc ID: ${basis.documentId}` : '',
-                          typeof basis.sourcePage === 'number'
-                            ? `Page ${basis.sourcePage}`
+                          basis.sectionId
+                            ? `${isBn ? 'ধারা আইডি' : 'Section ID'}: ${basis.sectionId}`
                             : '',
-                          basis.actName ? `Source: ${basis.actName}` : '',
+                          basis.documentId
+                            ? `${isBn ? 'নথি আইডি' : 'Doc ID'}: ${basis.documentId}`
+                            : '',
+                          typeof basis.sourcePage === 'number'
+                            ? `${isBn ? 'পৃষ্ঠা' : 'Page'} ${basis.sourcePage}`
+                            : '',
+                          basis.actName
+                            ? `${isBn ? 'উৎস' : 'Source'}: ${basis.actName}`
+                            : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
@@ -339,7 +377,9 @@ function ThreeStageAssistantCard({
       {/* Stage 3: Act */}
       <div className="rounded-lg border border-slate-200 bg-white p-3.5">
         <p className="font-mono text-[11px] font-semibold uppercase tracking-wide text-blue-700">
-          3. Practical Next Steps (Start With These 2–3 Actions)
+          {isBn
+            ? '৩. বাস্তবসম্মত পরবর্তী পদক্ষেপ (প্রথমে এই ২–৩টি কাজ করুন)'
+            : '3. Practical Next Steps (Start With These 2–3 Actions)'}
         </p>
 
         <ol className="mt-2.5 space-y-2.5">
@@ -364,12 +404,16 @@ function ThreeStageAssistantCard({
               {expandedMore ? (
                 <>
                   <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  Hide Evidence Checklist, Helplines &amp; Draft Message
+                  {isBn
+                    ? 'প্রমাণ তালিকা, হেল্পলাইন ও খসড়া বার্তা লুকান'
+                    : 'Hide Evidence Checklist, Helplines & Draft Message'}
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  More Guidance: Evidence to Keep, Helplines &amp; Sample Message
+                  {isBn
+                    ? 'আরও নির্দেশনা: সংরক্ষণযোগ্য প্রমাণ, হেল্পলাইন ও নমুনা বার্তা'
+                    : 'More Guidance: Evidence to Keep, Helplines & Sample Message'}
                 </>
               )}
             </button>
@@ -379,14 +423,18 @@ function ThreeStageAssistantCard({
                 {loadingMore && !hasLoadedDetails && (
                   <div className="flex items-center gap-2 text-xs text-slate-500">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" aria-hidden="true" />
-                    <span>Loading evidence, helplines &amp; sample message...</span>
+                    <span>
+                      {isBn
+                        ? 'প্রমাণ, হেল্পলাইন ও নমুনা বার্তা লোড হচ্ছে...'
+                        : 'Loading evidence, helplines & sample message...'}
+                    </span>
                   </div>
                 )}
 
                 {structured.stage3Act.evidenceToPreserve.length > 0 && (
                   <div>
                     <p className="font-semibold text-navy-900">
-                      Evidence to Preserve:
+                      {isBn ? 'সংরক্ষণযোগ্য প্রমাণ:' : 'Evidence to Preserve:'}
                     </p>
                     <ul className="mt-1 list-disc space-y-1 pl-4">
                       {structured.stage3Act.evidenceToPreserve.map((ev, i) => (
@@ -399,7 +447,9 @@ function ThreeStageAssistantCard({
                 {structured.stage3Act.contactsAndAuthorities.length > 0 && (
                   <div>
                     <p className="font-semibold text-navy-900">
-                      Helpful Contacts &amp; Authorities:
+                      {isBn
+                        ? 'সহায়ক যোগাযোগ ও কর্তৃপক্ষ:'
+                        : 'Helpful Contacts & Authorities:'}
                     </p>
                     <ul className="mt-1 list-disc space-y-1 pl-4">
                       {structured.stage3Act.contactsAndAuthorities.map((c, i) => (
@@ -413,7 +463,9 @@ function ThreeStageAssistantCard({
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-semibold text-navy-900">
-                        Optional Written Message Draft:
+                        {isBn
+                          ? 'ঐচ্ছিক লিখিত বার্তার খসড়া:'
+                          : 'Optional Written Message Draft:'}
                       </p>
                       <button
                         type="button"
@@ -427,12 +479,12 @@ function ThreeStageAssistantCard({
                         {copiedDraft ? (
                           <>
                             <Check className="h-3 w-3 text-emerald-700" />
-                            Copied
+                            {isBn ? 'কপি হয়েছে' : 'Copied'}
                           </>
                         ) : (
                           <>
                             <Copy className="h-3 w-3" />
-                            Copy
+                            {isBn ? 'কপি করুন' : 'Copy'}
                           </>
                         )}
                       </button>
@@ -446,7 +498,9 @@ function ThreeStageAssistantCard({
                 {structured.stage3Act.furtherGuidanceTopics.length > 0 && (
                   <div>
                     <p className="font-semibold text-navy-900">
-                      Ask Follow-Up Guidance:
+                      {isBn
+                        ? 'পরবর্তী করণীয় সম্পর্কে জিজ্ঞাসা করুন:'
+                        : 'Ask Follow-Up Guidance:'}
                     </p>
                     <div className="mt-1.5 flex flex-wrap gap-2">
                       {structured.stage3Act.furtherGuidanceTopics.map(
@@ -473,7 +527,9 @@ function ThreeStageAssistantCard({
 
       {(structured.disclaimer || disclaimer) && (
         <p className="border-t border-slate-200 pt-2.5 text-xs leading-relaxed text-slate-500">
-          {structured.disclaimer || disclaimer}
+          {structured.disclaimer ||
+            disclaimer ||
+            (isBn ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN)}
         </p>
       )}
     </div>
@@ -502,6 +558,8 @@ export function AiAssistantPage({
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [loadingPhase, setLoadingPhase] = useState<'searching' | 'writing' | null>(null);
+  const [pendingResponseLanguage, setPendingResponseLanguage] =
+    useState<Language | null>(null);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [failedRequest, setFailedRequest] =
     useState<FailedAssistantRequest | null>(null);
@@ -515,6 +573,15 @@ export function AiAssistantPage({
     failedRequest && failedRequest.sessionId === activeSession?.id
       ? failedRequest
       : null;
+
+  const latestStructuredAssistant = [...(activeSession?.messages ?? [])]
+    .reverse()
+    .find((m) => m.role === 'assistant' && m.structured);
+
+  const activeResponseLanguage: Language =
+    pendingResponseLanguage ??
+    latestStructuredAssistant?.structured?.responseLanguage ??
+    'bn';
 
   useEffect(() => {
     if (prefilledPrompt && prefilledPrompt.trim()) {
@@ -535,10 +602,13 @@ export function AiAssistantPage({
     questionForContext: string
   ) => {
     if (!message.structured) return;
+    const cardLang =
+      message.structured.responseLanguage ??
+      resolveAssistantResponseLanguage(questionForContext);
     const details = await fetchAssistantMoreGuidance({
       question: questionForContext,
       issueSummary: message.structured.stage1Understand.issueSummary,
-      language: message.language,
+      language: cardLang,
       detectedLanguage: message.structured.detectedLanguage,
       statutorySections: message.structured.stage2Analyze.statutoryBasis.map(
         (b) => b.sectionNumber
@@ -590,13 +660,14 @@ export function AiAssistantPage({
       priorMessages,
       previousMessageCount,
       sessionTitle,
-      requestLanguage,
     } = params;
 
+    const expectedResponseLang = resolveAssistantResponseLanguage(question);
     const draftAssistantId = `msg-${Date.now() + 1}-a`;
     setFailedRequest(null);
     setIsLoading(true);
     setLoadingPhase('searching');
+    setPendingResponseLanguage(expectedResponseLang);
     setStreamingMessageId(null);
 
     try {
@@ -608,7 +679,7 @@ export function AiAssistantPage({
       const reply = await queryLegalAssistant(
         {
           question,
-          language: requestLanguage,
+          language: expectedResponseLang,
           occupation,
           history: historyPayload,
         },
@@ -638,6 +709,7 @@ export function AiAssistantPage({
             );
             if (!hasVisibleText) return;
 
+            const partialLang = partial.responseLanguage ?? expectedResponseLang;
             setLoadingPhase('writing');
             setStreamingMessageId(draftAssistantId);
 
@@ -645,7 +717,7 @@ export function AiAssistantPage({
               id: draftAssistantId,
               conversationId: sessionId,
               role: 'assistant',
-              language: requestLanguage,
+              language: partialLang,
               timestamp: new Date().toLocaleTimeString([], {
                 hour: '2-digit',
                 minute: '2-digit',
@@ -671,11 +743,14 @@ export function AiAssistantPage({
         }
       );
 
+      const finalResponseLang: Language =
+        reply.responseLanguage ?? expectedResponseLang;
+
       const assistantMessage: ChatMessage = {
         id: draftAssistantId,
         conversationId: sessionId,
         role: 'assistant',
-        language: requestLanguage,
+        language: finalResponseLang,
         timestamp: new Date().toLocaleTimeString([], {
           hour: '2-digit',
           minute: '2-digit',
@@ -684,7 +759,7 @@ export function AiAssistantPage({
         structured: reply,
         disclaimer:
           reply.disclaimer ||
-          (requestLanguage === 'bn'
+          (finalResponseLang === 'bn'
             ? LEGAL_DISCLAIMER_BN
             : LEGAL_DISCLAIMER_EN),
       };
@@ -709,7 +784,7 @@ export function AiAssistantPage({
         await onSaveTurn({
           conversationId: sessionId,
           title: sessionTitle,
-          language: requestLanguage,
+          language: finalResponseLang,
           previousMessageCount,
           userMessage,
           assistantMessage,
@@ -752,7 +827,7 @@ export function AiAssistantPage({
         priorMessages,
         previousMessageCount,
         sessionTitle,
-        language: requestLanguage,
+        language: expectedResponseLang,
         errorCode,
         message,
         retryable,
@@ -762,6 +837,7 @@ export function AiAssistantPage({
       submissionGuardRef.current.release();
       setIsLoading(false);
       setLoadingPhase(null);
+      setPendingResponseLanguage(null);
       setStreamingMessageId(null);
     }
   };
@@ -874,19 +950,23 @@ export function AiAssistantPage({
       <div className="flex flex-col gap-5 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div>
           <p className="text-xs font-medium text-blue-700">
-            Bangladesh Labour Act, 2006 · English, বাংলা &amp; Banglish Support
+            {language === 'bn'
+              ? 'বাংলাদেশ শ্রম আইন, ২০০৬ · বাংলা, English ও Banglish প্রশ্ন (উত্তর বাংলায়)'
+              : 'Bangladesh Labour Act, 2006 · English, বাংলা & Banglish Input · Default Response in বাংলা'}
           </p>
           <h1 className="mt-2 text-3xl font-bold tracking-tight text-navy-900">
             AI Workplace Legal Assistant
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Ask any workplace question in English, বাংলা, or Banglish. Get a clear 3-stage guide: Understand, Analyze, and Practical Next Steps.
+            {language === 'bn'
+              ? 'বাংলা, English বা Banglish-এ আপনার কর্মক্ষেত্রের প্রশ্ন লিখুন। ইংরেজিতে উত্তর চাই বলে উল্লেখ না করলে উত্তর সবসময় সহজ বাংলায় দেওয়া হবে।'
+              : 'Ask any workplace question in English, বাংলা, or Banglish. Responses default to clear Bengali unless you explicitly ask for English.'}
           </p>
         </div>
 
         <div
           role="group"
-          aria-label="Preferred response language"
+          aria-label="Interface and sample questions language"
           className="inline-flex self-start rounded-lg border border-slate-200 bg-slate-50 p-1"
         >
           <button
@@ -1075,6 +1155,13 @@ export function AiAssistantPage({
                   idx > 0 && activeSession.messages[idx - 1]?.role === 'user'
                     ? activeSession.messages[idx - 1].text
                     : message.structured?.stage1Understand.issueSummary ?? '';
+                const msgCardLang: Language =
+                  message.role === 'assistant' && message.structured
+                    ? message.structured.responseLanguage ??
+                      (detectExplicitEnglishRequest(prevUserQuestion)
+                        ? 'en'
+                        : 'bn')
+                    : activeResponseLanguage;
                 return (
                   <article
                     key={message.id}
@@ -1090,7 +1177,11 @@ export function AiAssistantPage({
                       }`}
                     >
                       {message.role === 'user'
-                        ? `You · ${message.timestamp}`
+                        ? msgCardLang === 'bn'
+                          ? `আপনি · ${message.timestamp}`
+                          : `You · ${message.timestamp}`
+                        : msgCardLang === 'bn'
+                        ? `বাংলাদেশ লিগ্যাল এআই নির্দেশনা · ${message.timestamp}`
                         : `Bangladesh Legal AI Guidance · ${message.timestamp}`}
                     </p>
 
@@ -1111,6 +1202,7 @@ export function AiAssistantPage({
                           structured={message.structured}
                           fallbackText={message.text}
                           disclaimer={message.disclaimer}
+                          userQuestion={prevUserQuestion}
                           onQuickPrompt={(q) => setInputText(q)}
                           isLoading={isLoading}
                           isStreamingMessage={message.id === streamingMessageId}
@@ -1138,10 +1230,10 @@ export function AiAssistantPage({
                 />
                 <span>
                   {loadingPhase === 'writing'
-                    ? language === 'bn'
+                    ? (pendingResponseLanguage ?? 'bn') === 'bn'
                       ? 'উত্তর লেখা হচ্ছে...'
                       : 'Writing answer...'
-                    : language === 'bn'
+                    : (pendingResponseLanguage ?? 'bn') === 'bn'
                     ? 'যাচাইকৃত আইন খোঁজা হচ্ছে...'
                     : 'Searching verified law...'}
                 </span>
@@ -1275,7 +1367,7 @@ export function AiAssistantPage({
         </div>
       </div>
 
-      <LegalDisclaimer language={language} className="mt-8" />
+      <LegalDisclaimer language={activeResponseLanguage} className="mt-8" />
     </section>
   );
 }

@@ -315,6 +315,7 @@ export interface AiActionStep {
 
 export interface ThreeStageAiResponse {
   detectedLanguage: 'en' | 'bn' | 'banglish';
+  responseLanguage?: Language;
   isUrgentSafety: boolean;
   urgentSafetyNotice?: string;
   stage1Understand: {
