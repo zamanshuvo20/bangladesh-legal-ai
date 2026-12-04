@@ -328,7 +328,7 @@ function ThreeStageAssistantCard({
                   </blockquote>
                   {!isBn && basis.englishTranslation && (
                     <blockquote className="mt-1.5 border-l-2 border-slate-300 pl-2.5 font-serif text-xs italic leading-relaxed text-slate-600">
-                      <span className="font-semibold text-slate-700 not-italic font-sans">English Translation: </span>
+                      <span className="font-semibold text-slate-700 not-italic font-sans">Unofficial English Translation: </span>
                       &ldquo;{basis.englishTranslation}&rdquo;
                     </blockquote>
                   )}

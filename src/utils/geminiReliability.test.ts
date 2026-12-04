@@ -20,7 +20,7 @@ import {
   retrieveVerifiedLegalContextFromFirestore,
 } from './firestoreRagRetrieval';
 
-test('1. Hydrogen success: fallback never called and only gemini-4-hydrogen used', async () => {
+test('1. Primary model success: fallback never called and only PRIMARY_GEMINI_MODEL used', async () => {
   const modelsCalled: string[] = [];
 
   const result = await executeGeminiWithQuotaFallback(async (model) => {
@@ -29,7 +29,7 @@ test('1. Hydrogen success: fallback never called and only gemini-4-hydrogen used
   });
 
   assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL]);
-  assert.equal(result.modelUsed, 'gemini-4-hydrogen');
+  assert.equal(result.modelUsed, PRIMARY_GEMINI_MODEL);
   assert.equal(result.usedFallback, false);
   assert.equal(result.attempts, 1);
   assert.deepEqual(result.value, {
@@ -37,7 +37,7 @@ test('1. Hydrogen success: fallback never called and only gemini-4-hydrogen used
   });
 });
 
-test('2. Hydrogen 429 (daily quota) falls back to gemini-3.8-flash once and succeeds', async () => {
+test('2. Primary model 429 (daily quota) falls back to FALLBACK_GEMINI_MODEL once and succeeds', async () => {
   const modelsCalled: string[] = [];
   const delaysObserved: number[] = [];
 
@@ -51,7 +51,7 @@ test('2. Hydrogen 429 (daily quota) falls back to gemini-3.8-flash once and succ
   const result = await executeGeminiWithQuotaFallback(
     async (model) => {
       modelsCalled.push(model);
-      if (model === 'gemini-4-hydrogen') {
+      if (model === PRIMARY_GEMINI_MODEL) {
         throw daily429Error;
       }
       return { text: '{"stage1Understand":{"issueSummary":"Served by fallback"}}' };
@@ -63,7 +63,7 @@ test('2. Hydrogen 429 (daily quota) falls back to gemini-3.8-flash once and succ
     }
   );
 
-  assert.deepEqual(modelsCalled, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
   assert.equal(modelsCalled.length, 2);
   assert.deepEqual(delaysObserved, []);
   assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
@@ -71,7 +71,7 @@ test('2. Hydrogen 429 (daily quota) falls back to gemini-3.8-flash once and succ
   assert.equal(result.attempts, 2);
 });
 
-test('2b. Hydrogen 429 (per-minute rate limit) also falls back to gemini-3.8-flash once', async () => {
+test('2b. Primary model 429 (per-minute rate limit) also falls back to FALLBACK_GEMINI_MODEL once', async () => {
   const modelsCalled: string[] = [];
 
   const rpm429Error = Object.assign(
@@ -87,12 +87,12 @@ test('2b. Hydrogen 429 (per-minute rate limit) also falls back to gemini-3.8-fla
     return { text: '{"ok":true}' };
   });
 
-  assert.deepEqual(modelsCalled, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
   assert.equal(result.usedFallback, true);
-  assert.equal(result.modelUsed, 'gemini-3.8-flash');
+  assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
 });
 
-test('3. Hydrogen 429 + Fallback 429 stops immediately with distinct daily vs per-minute friendly messages', async () => {
+test('3. Primary model 429 + Fallback 429 stops immediately with distinct daily vs per-minute friendly messages', async () => {
   // Case A: Both hit daily quota (RPD)
   const dailyCalls: string[] = [];
   const makeDaily429 = () =>
@@ -119,7 +119,7 @@ test('3. Hydrogen 429 + Fallback 429 stops immediately with distinct daily vs pe
       return true;
     }
   );
-  assert.deepEqual(dailyCalls, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(dailyCalls, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
 
   // Case B: Fallback hits per-minute rate limit (RPM/TPM)
   const rpmCalls: string[] = [];
@@ -135,7 +135,7 @@ test('3. Hydrogen 429 + Fallback 429 stops immediately with distinct daily vs pe
     async () => {
       await executeGeminiWithQuotaFallback(async (model) => {
         rpmCalls.push(model);
-        if (model === 'gemini-4-hydrogen') throw makeDaily429();
+        if (model === PRIMARY_GEMINI_MODEL) throw makeDaily429();
         throw makeRpm429();
       });
     },
@@ -152,14 +152,14 @@ test('3. Hydrogen 429 + Fallback 429 stops immediately with distinct daily vs pe
       return true;
     }
   );
-  assert.deepEqual(rpmCalls, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(rpmCalls, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
 });
 
-test('4. Hydrogen 429 + Fallback 404 returns sanitized fallback-unavailable message without crashing', async () => {
+test('4. Primary model 429 + Fallback 404 returns sanitized fallback-unavailable message without crashing', async () => {
   const modelsCalled: string[] = [];
   const rawErr404 = Object.assign(
     new Error(
-      '{"error":{"code":404,"message":"models/gemini-3.8-flash is not found for API version v1beta","status":"NOT_FOUND"}}'
+      `{"error":{"code":404,"message":"models/${FALLBACK_GEMINI_MODEL} is not found for API version v1beta","status":"NOT_FOUND"}}`
     ),
     { status: 404 }
   );
@@ -168,7 +168,7 @@ test('4. Hydrogen 429 + Fallback 404 returns sanitized fallback-unavailable mess
     async () => {
       await executeGeminiWithQuotaFallback(async (model) => {
         modelsCalled.push(model);
-        if (model === 'gemini-4-hydrogen') {
+        if (model === PRIMARY_GEMINI_MODEL) {
           throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
         }
         throw rawErr404;
@@ -189,10 +189,10 @@ test('4. Hydrogen 429 + Fallback 404 returns sanitized fallback-unavailable mess
     }
   );
 
-  assert.deepEqual(modelsCalled, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
 });
 
-test('5. Hydrogen 429 + Fallback 403 returns sanitized fallback-unavailable message without crashing', async () => {
+test('5. Primary model 429 + Fallback 403 returns sanitized fallback-unavailable message without crashing', async () => {
   const modelsCalled: string[] = [];
   const rawErr403 = Object.assign(
     new Error(
@@ -205,7 +205,7 @@ test('5. Hydrogen 429 + Fallback 403 returns sanitized fallback-unavailable mess
     async () => {
       await executeGeminiWithQuotaFallback(async (model) => {
         modelsCalled.push(model);
-        if (model === 'gemini-4-hydrogen') {
+        if (model === PRIMARY_GEMINI_MODEL) {
           throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
         }
         throw rawErr403;
@@ -226,10 +226,10 @@ test('5. Hydrogen 429 + Fallback 403 returns sanitized fallback-unavailable mess
     }
   );
 
-  assert.deepEqual(modelsCalled, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
 });
 
-test('6. Hydrogen 503 retries boundedly on Hydrogen ONLY and NEVER switches to fallback', async () => {
+test('6. Primary model 503 retries boundedly on primary ONLY and NEVER switches to fallback', async () => {
   const modelsCalled: string[] = [];
   const delaysObserved: number[] = [];
 
@@ -273,13 +273,13 @@ test('6. Hydrogen 503 retries boundedly on Hydrogen ONLY and NEVER switches to f
   );
 
   assert.deepEqual(modelsCalled, [
-    'gemini-4-hydrogen',
-    'gemini-4-hydrogen',
-    'gemini-4-hydrogen',
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
   ]);
   assert.deepEqual(delaysObserved, [1100, 2100]);
 
-  // Also verify 503 succeeding on retry 2 uses only Hydrogen
+  // Also verify 503 succeeding on retry 2 uses only primary model
   const successModels: string[] = [];
   let attempt = 0;
   const okResult = await executeGeminiWithQuotaFallback(
@@ -299,11 +299,11 @@ test('6. Hydrogen 503 retries boundedly on Hydrogen ONLY and NEVER switches to f
   );
 
   assert.equal(okResult.usedFallback, false);
-  assert.equal(okResult.modelUsed, 'gemini-4-hydrogen');
+  assert.equal(okResult.modelUsed, PRIMARY_GEMINI_MODEL);
   assert.deepEqual(successModels, [
-    'gemini-4-hydrogen',
-    'gemini-4-hydrogen',
-    'gemini-4-hydrogen',
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
   ]);
 });
 
@@ -385,7 +385,7 @@ test('8 & 9. Correct model ID passed to each call and identical config/JSON sche
       contents: sharedPrompt,
     });
 
-    if (model === 'gemini-4-hydrogen') {
+    if (model === PRIMARY_GEMINI_MODEL) {
       throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
     }
 
@@ -410,8 +410,8 @@ test('8 & 9. Correct model ID passed to each call and identical config/JSON sche
   });
 
   assert.equal(capturedCalls.length, 2);
-  assert.equal(capturedCalls[0].model, 'gemini-4-hydrogen');
-  assert.equal(capturedCalls[1].model, 'gemini-3.8-flash');
+  assert.equal(capturedCalls[0].model, PRIMARY_GEMINI_MODEL);
+  assert.equal(capturedCalls[1].model, FALLBACK_GEMINI_MODEL);
   assert.equal(capturedCalls[0].responseMimeType, capturedCalls[1].responseMimeType);
   assert.equal(capturedCalls[0].hasSchema, capturedCalls[1].hasSchema);
   assert.equal(capturedCalls[0].systemInstruction, capturedCalls[1].systemInstruction);
@@ -556,14 +556,14 @@ test('11. Published-only RAG restrictions exclude Pending Verification, draft, r
   assert.equal(ragResult.contextText.includes('Demo excerpt should never pass'), false);
 });
 
-test('12. Hydrogen 429 + Fallback 503 keeps final error as MODEL_UNAVAILABLE and records fallback diagnostics', async () => {
+test('12. Primary model 429 + Fallback 503 keeps final error as MODEL_UNAVAILABLE and records fallback diagnostics', async () => {
   const modelsCalled: string[] = [];
 
   await assert.rejects(
     async () => {
       await executeGeminiWithQuotaFallback(async (model) => {
         modelsCalled.push(model);
-        if (model === 'gemini-4-hydrogen') {
+        if (model === PRIMARY_GEMINI_MODEL) {
           throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
         }
         throw Object.assign(
@@ -579,23 +579,23 @@ test('12. Hydrogen 429 + Fallback 503 keeps final error as MODEL_UNAVAILABLE and
       assert.equal(err.classified.retryable, true);
       assert.equal(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
       assert.deepEqual(err.diagnostics, {
-        primaryModel: 'gemini-4-hydrogen',
+        primaryModel: PRIMARY_GEMINI_MODEL,
         primaryStatus: 429,
         fallbackAttempted: true,
-        fallbackModel: 'gemini-3.8-flash',
+        fallbackModel: FALLBACK_GEMINI_MODEL,
         fallbackStatus: 503,
       });
       return true;
     }
   );
 
-  assert.deepEqual(modelsCalled, ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
 });
 
 test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, and fallbackStatus across success, 503, and 403/404 cases', async () => {
   const okPrimary = await executeGeminiWithQuotaFallback(async () => ({ ok: true }));
   assert.deepEqual(okPrimary.diagnostics, {
-    primaryModel: 'gemini-4-hydrogen',
+    primaryModel: PRIMARY_GEMINI_MODEL,
     primaryStatus: 200,
     fallbackAttempted: false,
     fallbackModel: null,
@@ -603,16 +603,16 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
   });
 
   const okFallback = await executeGeminiWithQuotaFallback(async (model) => {
-    if (model === 'gemini-4-hydrogen') {
+    if (model === PRIMARY_GEMINI_MODEL) {
       throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
     }
     return { ok: true };
   });
   assert.deepEqual(okFallback.diagnostics, {
-    primaryModel: 'gemini-4-hydrogen',
+    primaryModel: PRIMARY_GEMINI_MODEL,
     primaryStatus: 429,
     fallbackAttempted: true,
-    fallbackModel: 'gemini-3.8-flash',
+    fallbackModel: FALLBACK_GEMINI_MODEL,
     fallbackStatus: 200,
   });
 
@@ -628,7 +628,7 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
     (err: unknown) => {
       assert.ok(err instanceof GeminiExecutionError);
       assert.deepEqual(err.diagnostics, {
-        primaryModel: 'gemini-4-hydrogen',
+        primaryModel: PRIMARY_GEMINI_MODEL,
         primaryStatus: 503,
         fallbackAttempted: false,
         fallbackModel: null,
@@ -641,7 +641,7 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
   await assert.rejects(
     async () => {
       await executeGeminiWithQuotaFallback(async (model) => {
-        if (model === 'gemini-4-hydrogen') {
+        if (model === PRIMARY_GEMINI_MODEL) {
           throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
         }
         throw Object.assign(new Error('404 NOT_FOUND'), { status: 404 });
@@ -651,10 +651,10 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
       assert.ok(err instanceof GeminiExecutionError);
       assert.equal(err.classified.code, 'FALLBACK_UNAVAILABLE');
       assert.deepEqual(err.diagnostics, {
-        primaryModel: 'gemini-4-hydrogen',
+        primaryModel: PRIMARY_GEMINI_MODEL,
         primaryStatus: 429,
         fallbackAttempted: true,
-        fallbackModel: 'gemini-3.8-flash',
+        fallbackModel: FALLBACK_GEMINI_MODEL,
         fallbackStatus: 404,
       });
       return true;
@@ -725,7 +725,7 @@ test('16. HTTP 503 variants (numeric, nested response.status, string "503", and 
   }
 });
 
-test('17. Regression: Hydrogen 503 retries max 2 times with exponential backoff + jitter and NEVER triggers gemini-3.8-flash fallback', async () => {
+test('17. Regression: Primary model 503 retries max 2 times with exponential backoff + jitter and NEVER triggers FALLBACK_GEMINI_MODEL fallback', async () => {
   const modelsCalled: string[] = [];
   const delaysMs: number[] = [];
 
@@ -754,7 +754,7 @@ test('17. Regression: Hydrogen 503 retries max 2 times with exponential backoff 
       assert.equal(err.classified.retryable, true);
       assert.equal(err.attempts, 3);
       assert.deepEqual(err.diagnostics, {
-        primaryModel: 'gemini-4-hydrogen',
+        primaryModel: PRIMARY_GEMINI_MODEL,
         primaryStatus: 503,
         fallbackAttempted: false,
         fallbackModel: null,
@@ -765,12 +765,10 @@ test('17. Regression: Hydrogen 503 retries max 2 times with exponential backoff 
   );
 
   assert.deepEqual(modelsCalled, [
-    'gemini-4-hydrogen',
-    'gemini-4-hydrogen',
-    'gemini-4-hydrogen',
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
   ]);
-  assert.equal(modelsCalled.includes('gemini-3.8-flash'), false);
+  assert.equal(modelsCalled.includes(FALLBACK_GEMINI_MODEL), false);
   assert.deepEqual(delaysMs, [1200, 2200]);
 });
-
-

@@ -420,6 +420,16 @@ function sourceContainsSubsection(
   return requested.every((req) => availableMarkers.has(req));
 }
 
+function cleanStatutoryText(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/--- Page \d+ ---/g, '')
+    .replace(/https?:\/\/[^\s]+/g, '')
+    .replace(/\b(doc|section|chunk)-[a-zA-Z0-9_-]+\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function extractVerbatimSnippet(
   source: RetrievedVerifiedSource,
   preferredLang: 'en' | 'bn' | 'banglish'
@@ -428,19 +438,7 @@ function extractVerbatimSnippet(
   const raw = preferBn
     ? source.textBn || source.textEn
     : source.textEn || source.textBn;
-  const cleaned = raw.replace(/\s+/g, ' ').trim();
-  if (cleaned.length <= 360) {
-    return cleaned;
-  }
-  const sentenceCut = cleaned.slice(0, 360);
-  const lastDelim = Math.max(
-    sentenceCut.lastIndexOf('।'),
-    sentenceCut.lastIndexOf('.')
-  );
-  if (lastDelim > 120) {
-    return sentenceCut.slice(0, lastDelim + 1).trim();
-  }
-  return `${sentenceCut.trim()}...`;
+  return cleanStatutoryText(raw);
 }
 
 /**
@@ -607,8 +605,12 @@ function buildBasisEntryFromSource(params: {
     quotedText:
       params.quotedText || extractVerbatimSnippet(source, uiLanguage),
     englishTranslation:
-      source.textEn && source.textEn.trim() && source.textEn !== source.textBn
-        ? source.textEn
+      source.textEn &&
+      source.textEn.trim() &&
+      source.textEn !== source.textBn &&
+      !/^https?:\/\//i.test(source.textEn.trim()) &&
+      !source.textEn.includes('storagePath')
+        ? cleanStatutoryText(source.textEn)
         : undefined,
     relevanceNote: params.relevanceNote || fallbackNote,
   };
