@@ -80,11 +80,31 @@ export function extractSectionCitationsFromText(
     }
   }
 
+  const enRuleRegex =
+    /\b(?:Rule|Rules)\s+([0-9০-৯]{1,3}[A-Za-zক-হ]?(?:\([0-9০-৯A-Za-zক-হ]+\))*)/gi;
+  for (const m of normalized.matchAll(enRuleRegex)) {
+    const rawNum = m[1]?.split('(')[0] ?? '';
+    const key = normalizeSectionKey(`Rule ${rawNum}`);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+
   const bnRegex =
     /ধারা\s+([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)/g;
   for (const m of normalized.matchAll(bnRegex)) {
     const rawNum = m[1]?.split('(')[0] ?? '';
     const key = normalizeSectionKey(rawNum);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+
+  const bnRuleRegex =
+    /(?:বিধি|উপ-?বিধি)\s+([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)/g;
+  for (const m of normalized.matchAll(bnRuleRegex)) {
+    const rawNum = m[1]?.split('(')[0] ?? '';
+    const key = normalizeSectionKey(`বিধি ${rawNum}`);
     if (key) {
       results.push({ rawMatch: m[0], canonicalKey: key });
     }
@@ -226,7 +246,7 @@ function findMatchingRetrievedSource(
   );
 }
 
-function sanitizeFreeTextUnverifiedCitations(params: {
+export function sanitizeFreeTextUnverifiedCitations(params: {
   text: string;
   allowedKeys: Set<string>;
   uiLanguage: 'en' | 'bn';
@@ -239,8 +259,8 @@ function sanitizeFreeTextUnverifiedCitations(params: {
 
   const replacementLabel =
     uiLanguage === 'bn'
-      ? 'শ্রম আইনের প্রাসঙ্গিক বিধান (যাচাইকৃত ধারা নম্বর ডাটাবেসে পাওয়া যায়নি)'
-      : 'relevant labour law principles (specific section unverified)';
+      ? 'শ্রম আইনের প্রাসঙ্গিক নীতিমালা'
+      : 'relevant labour law principles';
 
   const matches = extractSectionCitationsFromText(text);
   // Replace longest matches first to avoid partial overlaps
@@ -268,15 +288,9 @@ export function buildCannotVerifyNotice(params: {
   const useBn =
     params.uiLanguage === 'bn' || params.detectedInputScript !== 'en';
 
-  if (params.totalPublishedCorpusCount === 0) {
-    return useBn
-      ? 'সতর্কতা: বর্তমানে ডাটাবেসে কোনো যাচাইকৃত ও প্রকাশিত (Verified & Published) গেজেট ধারা নেই, তাই এই প্রশ্নে প্রযোজ্য নির্দিষ্ট আইনি ধারা যাচাই করা সম্ভব হচ্ছে না।'
-      : 'Cannot verify applicable statutory provisions: no Verified and Published Bangladesh Gazette sections are currently available in the database (documents remain pending human verification).';
-  }
-
   return useBn
-    ? 'সতর্কতা: প্রকাশিত যাচাইকৃত আইনি নথিগুলোর মধ্যে এই প্রশ্নের সাথে সরাসরি মিল থাকা কোনো প্রযোজ্য ধারা পাওয়া যায়নি, তাই নির্দিষ্ট আইনি ধারা যাচাই করা সম্ভব হচ্ছে না।'
-    : 'Cannot verify the applicable statutory provision: none of the Verified and Published legal documents in the database confirm a statutory provision for this specific question.';
+    ? 'এই প্রশ্নের জন্য নির্দিষ্ট আইনি ধারা নিশ্চিত করা যায়নি; নিচে বাস্তবসম্মত করণীয় দেওয়া হলো।'
+    : 'No matching legal section could be confirmed for this question; practical next steps are listed below.';
 }
 
 /**
@@ -462,46 +476,68 @@ export function verifyAndSanitizeAssistantResponse(params: {
     new Set(auditReport.strippedFreeTextCitations)
   );
 
-  const retrievalErrorNote =
-    params.retrievalErrors.length > 0 && params.retrievedSources.length === 0
-      ? ` Verified Firestore retrieval notice: ${params.retrievalErrors[0]}.`
-      : '';
+  const defaultPracticalSteps = (
+    useBn: boolean
+  ): AiActionStep[] =>
+    useBn
+      ? [
+          {
+            title: 'নিয়োগকর্তা বা এইচআর-কে লিখিতভাবে জানান',
+            detail:
+              'আপনার বেতন, ছুটি বা চাকরি-সংক্রান্ত দাবিটি স্পষ্টভাবে লিখে ইমেইল, চিঠি বা মেসেজের মাধ্যমে HR/ম্যানেজমেন্টের কাছে জমা দিন এবং তার কপি সংরক্ষণ করুন।',
+            priority: 'immediate',
+          },
+          {
+            title: 'প্রয়োজনীয় প্রমাণপত্র সংরক্ষণ করুন',
+            detail:
+              'নিয়োগপত্র, বেতন স্লিপ, হাজিরা রেকর্ড, আইডি কার্ড এবং ম্যানেজারের সাথে কথোপকথনের স্ক্রিনশট বা তারিখ লিখে নিরাপদে রাখুন।',
+            priority: 'immediate',
+          },
+          {
+            title: 'DIFE (১৬৩৫৭), শ্রম আদালত বা জাতীয় আইনগত সহায়তায় (১৬৪৩০) যোগাযোগ করুন',
+            detail:
+              'সমাধান না হলে কলকারখানা ও প্রতিষ্ঠান পরিদর্শন অধিদপ্তর (DIFE হেল্পলাইন ১৬৩৫৭), শ্রম আদালতে অভিযোগ দায়ের বা বিনামূল্যে আইনি সহায়তার জন্য ১৬৪৩০ নম্বরে কল করুন।',
+            priority: 'next',
+          },
+        ]
+      : [
+          {
+            title: 'Write to your employer or HR',
+            detail:
+              'Send a polite, clear written message or email to HR/management stating the issue and requested resolution, and keep a dated copy.',
+            priority: 'immediate',
+          },
+          {
+            title: 'Keep supporting evidence safe',
+            detail:
+              'Preserve your appointment letter, payslips, attendance logs, workplace ID card, and screenshots or notes of supervisor messages.',
+            priority: 'immediate',
+          },
+          {
+            title: 'Escalate to DIFE (16357), Labour Court, or National Legal Aid (16430)',
+            detail:
+              'If unresolved, file a complaint with the Department of Inspection for Factories and Establishments (DIFE helpline 16357), seek help at the Labour Court, or call National Legal Aid 16430 for free legal support.',
+            priority: 'next',
+          },
+        ];
 
-  let uncertaintyAndGaps = (params.stage2.uncertaintyAndGaps ?? '').trim();
+  const useBn =
+    params.uiLanguage === 'bn' || params.detectedInputScript !== 'en';
+  const finalActions =
+    sanitizedActions.length >= 2
+      ? sanitizedActions
+      : defaultPracticalSteps(useBn);
+
+  let uncertaintyAndGaps = '';
 
   if (verifiedBasis.length === 0) {
-    const cannotVerifyMsg = buildCannotVerifyNotice({
+    uncertaintyAndGaps = buildCannotVerifyNotice({
       totalPublishedCorpusCount: params.totalPublishedCorpusCount,
       uiLanguage: params.uiLanguage,
       detectedInputScript: params.detectedInputScript,
     });
     auditReport.addedNoEvidenceNotice = true;
-
-    const alreadyStatesCannotVerify =
-      /cannot verify|unable to verify|pending verification|যাচাই করা সম্ভব|যাচাইকৃত.*নেই|পাওয়া যায়নি/i.test(
-        uncertaintyAndGaps
-      );
-    if (!alreadyStatesCannotVerify) {
-      uncertaintyAndGaps = uncertaintyAndGaps
-        ? `${cannotVerifyMsg} ${uncertaintyAndGaps}`
-        : cannotVerifyMsg;
-    } else if (!uncertaintyAndGaps) {
-      uncertaintyAndGaps = cannotVerifyMsg;
-    }
-  } else if (!uncertaintyAndGaps) {
-    uncertaintyAndGaps =
-      params.uiLanguage === 'bn'
-        ? 'আপনার চাকরির চুক্তি ও প্রাসঙ্গিক কাগজপত্রের সাথে তথ্য যাচাই করুন।'
-        : 'Verify facts and dates against your employment contract and official workplace records.';
   }
-
-  if (auditReport.invalidSubsectionFlags.length > 0) {
-    uncertaintyAndGaps += ` Unverified subsection marker(s) omitted (${auditReport.invalidSubsectionFlags.join(
-      ', '
-    )}).`;
-  }
-
-  uncertaintyAndGaps = `${uncertaintyAndGaps}${retrievalErrorNote}`.trim();
 
   return {
     stage1IssueSummary: s1Result.sanitized,
@@ -512,7 +548,7 @@ export function verifyAndSanitizeAssistantResponse(params: {
     },
     stage3Act: {
       ...params.stage3,
-      initialActions: sanitizedActions,
+      initialActions: finalActions,
       communicationDraft: s3DraftResult.sanitized,
     },
     auditReport,

@@ -65,6 +65,7 @@ export interface LegalRetrievalResult {
   detectedInputScript: 'en' | 'bn' | 'banglish';
   retrievalErrors: string[];
   stats: LegalRetrievalStats;
+  allPublishedCandidates?: RagCandidateItem[];
 }
 
 export type FetchLike = (
@@ -316,6 +317,36 @@ function mapPublishedSectionDoc(
   };
 }
 
+function compactExcerptForPrompt(
+  text: string,
+  searchTokens: string[],
+  maxChars = 1100
+): string {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.length <= maxChars) return trimmed;
+
+  const lower = trimmed.toLowerCase();
+  let bestIdx = -1;
+  for (const token of searchTokens) {
+    if (token.length < 3) continue;
+    const idx = lower.indexOf(token.toLowerCase());
+    if (idx !== -1) {
+      bestIdx = idx;
+      break;
+    }
+  }
+
+  if (bestIdx <= 200) {
+    return `${trimmed.slice(0, maxChars).trimEnd()}...`;
+  }
+
+  const start = Math.max(0, bestIdx - 180);
+  const slice = trimmed.slice(start, start + maxChars).trim();
+  return `${start > 0 ? '...' : ''}${slice}${
+    start + maxChars < trimmed.length ? '...' : ''
+  }`;
+}
+
 export async function retrieveVerifiedLegalContextFromFirestore(params: {
   baseUrl: string;
   idToken: string;
@@ -323,6 +354,9 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
   fetchImpl?: FetchLike;
   pageSize?: number;
   maxPages?: number;
+  maxResults?: number;
+  preloadedCandidates?: RagCandidateItem[];
+  preloadedStats?: LegalRetrievalStats;
 }): Promise<LegalRetrievalResult> {
   const fetchImpl: FetchLike =
     params.fetchImpl ?? ((url, init) => fetch(url, init));
@@ -342,11 +376,16 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
       chunkTextBn: string[];
     }
   >();
-  const candidates: RagCandidateItem[] = [];
+  const candidates: RagCandidateItem[] = Array.isArray(params.preloadedCandidates)
+    ? [...params.preloadedCandidates]
+    : [];
 
-  let pagesFetched = 0;
-  let rejectedChunksCount = 0;
-  let verifiedChunksCount = 0;
+  let pagesFetched = params.preloadedStats?.pagesFetched ?? 0;
+  let rejectedChunksCount = params.preloadedStats?.rejectedChunksCount ?? 0;
+  let verifiedChunksCount = params.preloadedStats?.verifiedChunksCount ?? 0;
+  let publishedSectionsCount = params.preloadedStats?.publishedSectionsCount ?? 0;
+
+  if (!Array.isArray(params.preloadedCandidates)) {
 
   try {
     const [sectionsResult, chunksResult] = await Promise.all([
@@ -479,42 +518,44 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
       });
     }
 
-    // Include Published sections that do not yet have verified chunks
-    for (const sec of publishedSectionsById.values()) {
-      if (!chunkAccumulatorBySectionId.has(sec.id)) {
-        candidates.push({
-          id: sec.id,
-          sectionId: sec.id,
-          sourceDocumentId: sec.sourceDocumentId,
-          actName: sec.actName,
-          sectionNumber: sec.sectionNumber,
-          chapterLabel: sec.chapterLabel,
-          title: sec.title,
-          textEn: sec.textEn,
-          textBn: sec.textBn,
-          keywords: sec.keywords,
-          sourceType: 'verified_statute',
-          sourcePage: sec.sourcePage,
-        });
+      for (const sec of publishedSectionsById.values()) {
+        if (!chunkAccumulatorBySectionId.has(sec.id)) {
+          candidates.push({
+            id: sec.id,
+            sectionId: sec.id,
+            sourceDocumentId: sec.sourceDocumentId,
+            actName: sec.actName,
+            sectionNumber: sec.sectionNumber,
+            chapterLabel: sec.chapterLabel,
+            title: sec.title,
+            textEn: sec.textEn,
+            textBn: sec.textBn,
+            keywords: sec.keywords,
+            sourceType: 'verified_statute',
+            sourcePage: sec.sourcePage,
+          });
+        }
       }
+      publishedSectionsCount = publishedSectionsById.size;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unexpected Firestore legal context retrieval error.';
+      retrievalErrors.push(msg);
     }
-  } catch (err) {
-    const msg =
-      err instanceof Error
-        ? err.message
-        : 'Unexpected Firestore legal context retrieval error.';
-    retrievalErrors.push(msg);
   }
 
   if (retrievalErrors.length > 0) {
     console.error('Firestore RAG retrieval errors:', retrievalErrors.join(' | '));
   }
 
+  const requestedLimit = Math.max(3, Math.min(5, params.maxResults ?? 5));
   const totalPublishedCorpusCount = candidates.length;
   const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
     params.question,
     candidates,
-    8
+    requestedLimit
   );
 
   const retrievedSources: RetrievedVerifiedSource[] = ranked.map((item) => ({
@@ -546,13 +587,21 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
         const pageInfo = item.sourcePage
           ? ` (Source Page ${item.sourcePage})`
           : '';
+        const compactEn = compactExcerptForPrompt(
+          item.textEn,
+          expanded.searchTokens
+        );
+        const compactBn = compactExcerptForPrompt(
+          item.textBn,
+          expanded.searchTokens
+        );
         return [
           metaLine,
           `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
           '[SOURCE TYPE: verified_statute — Official Verified Statutory Text]',
           item.title ? `Title: ${item.title}` : '',
-          item.textEn ? `Verified English Text: ${item.textEn}` : '',
-          item.textBn ? `Verified Bangla Text: ${item.textBn}` : '',
+          compactEn ? `Verified English Text: ${compactEn}` : '',
+          compactBn ? `Verified Bangla Text: ${compactBn}` : '',
         ]
           .filter(Boolean)
           .join('\n');
@@ -560,10 +609,10 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
       .join('\n\n---\n\n');
   } else if (totalPublishedCorpusCount === 0) {
     contextText =
-      'NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, explicitly state that you cannot verify the applicable statutory provision because official statutory text from the Bangladesh Gazette is currently pending human verification in the database.\nProvide general practical workplace guidance without claiming verified statutory citations.';
+      'NOTICE: No Verified and Published statutory provisions are currently available.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory section or rule numbers anywhere in your answer. Set statutoryBasis to empty. Do NOT mention "Gazette", "database", or "pending verification" to the user. Give calm, plain-language guidance and practical steps: contact employer/HR in writing, preserve evidence, and reach DIFE (16357), Labour Court, or National Legal Aid (16430).';
   } else {
     contextText =
-      'NOTICE: Verified and Published statutory sections exist in the database, but NONE of them match or support this specific question.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, guess, or force-fit unrelated statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision for this question from the currently verified legal documents.\nProvide general practical guidance without citing unverified or non-matching section numbers.';
+      'NOTICE: Verified and Published statutory sections exist, but NONE of them match or support this specific question.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, guess, or force-fit unrelated section or rule numbers anywhere in your answer. Set statutoryBasis to empty. Do NOT mention "Gazette", "database", or "pending verification" to the user. Give calm, plain-language guidance and practical steps: contact employer/HR in writing, preserve evidence, and reach DIFE (16357), Labour Court, or National Legal Aid (16430).';
   }
 
   return {
@@ -575,10 +624,11 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
     detectedInputScript: expanded.detectedInputScript,
     retrievalErrors,
     stats: {
-      publishedSectionsCount: publishedSectionsById.size,
+      publishedSectionsCount,
       verifiedChunksCount,
       rejectedChunksCount,
       pagesFetched,
     },
+    allPublishedCandidates: candidates,
   };
 }

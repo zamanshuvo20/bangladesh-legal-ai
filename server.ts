@@ -56,9 +56,35 @@ import {
   type GeminiFallbackDiagnostics,
   PRIMARY_GEMINI_MODEL,
 } from './src/utils/geminiReliability.ts';
+import {
+  ASSISTANT_MAX_OUTPUT_TOKENS,
+  ASSISTANT_STREAM_TIMEOUT_MS,
+  TtlCache,
+  buildAssistantCacheKey,
+  buildAssistantStreamingSystemPrompt,
+  buildDefaultLazyGuidanceDetails,
+  buildPartialStreamingResponse,
+  executeAssistantStreamWithTimeoutAndFallback,
+  getAssistantThinkingConfig,
+  parseAssistantStreamText,
+  type AssistantMoreGuidanceDetails,
+} from './src/utils/assistantStreaming.ts';
+import { normalizeSectionKey } from './src/utils/legalRag.ts';
+import { sanitizeFreeTextUnverifiedCitations } from './src/utils/citationVerification.ts';
 
 const activeAssistantQueries = new Map<string, number>();
-const ASSISTANT_IN_FLIGHT_TTL_MS = 120_000;
+const ASSISTANT_IN_FLIGHT_TTL_MS = 45_000;
+const assistantResponseCache = new TtlCache<Record<string, unknown>>(5 * 60_000, 120);
+const assistantDetailsCache = new TtlCache<AssistantMoreGuidanceDetails>(10 * 60_000, 120);
+const publishedCorpusCache = new TtlCache<{
+  candidates: RagCandidateItem[];
+  stats: {
+    publishedSectionsCount: number;
+    verifiedChunksCount: number;
+    rejectedChunksCount: number;
+    pagesFetched: number;
+  };
+}>(60_000, 2);
 const activeComplaintQueries = new Map<string, number>();
 const COMPLAINT_IN_FLIGHT_TTL_MS = 35_000;
 const COMPLAINT_SERVER_TIMEOUT_MS = 27_500;
@@ -169,11 +195,32 @@ async function fetchRelevantLegalContext(
     firebaseConfig.projectId
   )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
 
-  return retrieveVerifiedLegalContextFromFirestore({
+  const cachedCorpus = publishedCorpusCache.get('published_corpus');
+  const result = await retrieveVerifiedLegalContextFromFirestore({
     baseUrl,
     idToken,
     question,
+    maxResults: 5,
+    ...(cachedCorpus
+      ? {
+          preloadedCandidates: cachedCorpus.candidates,
+          preloadedStats: cachedCorpus.stats,
+        }
+      : {}),
   });
+
+  if (
+    !cachedCorpus &&
+    result.retrievalErrors.length === 0 &&
+    Array.isArray(result.allPublishedCandidates)
+  ) {
+    publishedCorpusCache.set('published_corpus', {
+      candidates: result.allPublishedCandidates,
+      stats: result.stats,
+    });
+  }
+
+  return result;
 }
 
 function isTrustedOrigin(origin: string): boolean {
@@ -589,6 +636,7 @@ export const app = express();
       language = 'en',
       occupation,
       history = [],
+      stream = true,
     } = req.body ?? {};
 
     if (typeof question !== 'string' || !question.trim()) {
@@ -604,6 +652,40 @@ export const app = express();
       typeof occupation === 'string' && occupation.trim()
         ? occupation.trim().slice(0, 100)
         : undefined;
+    const wantsStream =
+      stream !== false &&
+      (req.headers.accept?.includes('text/event-stream') || stream === true);
+
+    const cacheKey = buildAssistantCacheKey({
+      question: safeQuestion,
+      language: safeLanguage,
+      occupation: safeOccupation,
+      history: Array.isArray(history) ? history : [],
+    });
+
+    const cachedPayload = assistantResponseCache.get(cacheKey);
+    if (cachedPayload) {
+      const responsePayload = {
+        ...cachedPayload,
+        verifiedUserRole: verifiedRole,
+        cached: true,
+      };
+      if (wantsStream) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        res.write(
+          `data: ${JSON.stringify({ type: 'complete', response: responsePayload })}\n\n`
+        );
+        res.end();
+      } else {
+        res.json(responsePayload);
+      }
+      return;
+    }
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -632,13 +714,37 @@ export const app = express();
 
     const requestId = crypto.randomUUID();
     activeAssistantQueries.set(decodedToken.uid, nowMs);
-    let latestDiagnostics: GeminiFallbackDiagnostics = {
-      primaryModel: PRIMARY_GEMINI_MODEL,
-      primaryStatus: 'unknown',
-      fallbackAttempted: false,
-      fallbackModel: null,
-      fallbackStatus: null,
+
+    const clientAbortController = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        clientAbortController.abort();
+      }
+    });
+
+    const sendSseEvent = (payload: Record<string, unknown>) => {
+      if (!wantsStream || res.writableEnded || clientAbortController.signal.aborted) {
+        return;
+      }
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
+
+    if (wantsStream) {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      sendSseEvent({
+        type: 'status',
+        phase: 'searching',
+        message:
+          safeLanguage === 'bn'
+            ? 'যাচাইকৃত আইন খোঁজা হচ্ছে...'
+            : 'Searching verified law...',
+      });
+    }
 
     try {
       const ai = new GoogleGenAI({
@@ -667,249 +773,116 @@ export const app = express();
         );
       }
 
+      sendSseEvent({
+        type: 'status',
+        phase: 'writing',
+        message:
+          safeLanguage === 'bn'
+            ? 'উত্তর লেখা হচ্ছে...'
+            : 'Writing answer...',
+      });
+
       const recentHistory = Array.isArray(history)
         ? history
-            .slice(-6)
+            .slice(-4)
             .map(
               (msg: { role?: string; text?: string }) =>
                 `${msg.role === 'user' ? 'User' : 'Assistant'}: ${String(
                   msg.text ?? ''
-                ).slice(0, 1000)}`
+                ).slice(0, 600)}`
             )
             .join('\n')
         : '';
 
-      const occupationContext = safeOccupation
-        ? `User optional profile context (for communication clarity only, never restrict rights): ${safeOccupation}.`
-        : '';
-
-      const systemInstruction = `You are Bangladesh Legal AI, a worker-centric legal information assistant helping workers, employees, and ordinary people understand their rights under the Bangladesh Labour Act, 2006 and take calm, practical next steps.
-
-CRITICAL PRINCIPLES:
-1. Language & Script Support: The user may write in English, Bangla (বাংলা), or Banglish (Bengali written in Latin script, e.g., "amar beton dicche na").
-   - Detected input script: ${detectedInputScript}. Selected UI language: ${
-        safeLanguage === 'bn' ? 'Bangla (বাংলা)' : 'English'
-      }.
-   - If the user wrote in Bangla Unicode or Banglish, write clear, accessible Bangla (or match the selected UI language if they clearly requested English), avoiding dense legal jargon so an ordinary worker can understand every sentence.
-2. Strict Grounding & Anti-Hallucination:
-${
-  fromFirestore
-    ? '   - Base ALL legal citations strictly on the RETRIEVED LEGAL EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER invent section numbers, subsections, penalties, deadlines, or statutory text that are not explicitly present in the retrieved excerpts.\n   - For each statutoryBasis item, copy the exact actName, documentId (from [DOC_ID]), sectionId (from [SECTION_ID]), sourcePage (from [PAGE]), sectionNumber, chapterLabel, and only a subsection marker (if explicitly present in the excerpt).\n   - Keep "quotedText" strictly verbatim from the retrieved statutory text (do NOT paraphrase inside quotedText) and keep your plain-language explanation strictly separate in "relevanceNote" and "plainExplanation".\n   - If the retrieved excerpts only partially address the question or do not verify a specific claim, explicitly state what cannot be verified in "uncertaintyAndGaps".'
-    : totalPublishedCorpusCount === 0
-    ? '   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, recall from memory, or mention any statutory section numbers (e.g., do NOT write "Section 123" or "ধারা ১২৩") anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify the applicable statutory provision because official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Provide general practical workplace guidance without claiming verified statutory citations.'
-    : '   - Published statutory documents exist in the database, but NONE of them match or verify an applicable provision for this specific question.\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, guess, or recall section numbers from memory anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision from the available Verified and Published legal documents.\n   - Provide safe, general practical guidance without citing unverified section numbers.'
-}
-   - Explicitly note missing facts or uncertainty in "uncertaintyAndGaps".
-3. 3-Stage Response Structure:
-   - Stage 1 (Understand): Summarize the main workplace issue in plain language ("issueSummary"). Include 0 to 3 short, essential "clarifyingQuestions" ONLY if missing facts materially change the legal position (e.g., permanent vs temporary status, length of service, written notice). Leave empty [] if enough detail is already provided.
-   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact metadata, verbatim excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
-   - Stage 3 (Act): Provide STRICTLY 2 or 3 prioritized "initialActions" right now (what to do first, what proof to save, or who to contact — do NOT overwhelm with 6+ steps). Also include concise "evidenceToPreserve", "contactsAndAuthorities" (such as Employer HR, DIFE helpline 16357, National Legal Aid 16430), an optional polite "communicationDraft" the worker can send to their employer if helpful, and 2–3 clickable "furtherGuidanceTopics" the user can ask next.
-4. Immediate Physical Safety Rule:
-   - ${
-     isUrgentSafetyQuery
-       ? 'URGENT SAFETY SIGNAL DETECTED IN QUERY: Set isUrgentSafety=true and prioritize immediate physical safety, escaping danger, medical help, and emergency numbers (999 / Fire Service / DIFE 16357) BEFORE legal claims.'
-       : 'If the user describes immediate physical danger (fire, locked exits, toxic gas, severe injury, electrocution, building hazard, or assault), set isUrgentSafety=true and put immediate physical safety instructions first in urgentSafetyNotice and initialActions[0].'
-   }
-${occupationContext}
-
-RETRIEVED LEGAL EXCERPTS:
-${contextText}`;
+      const systemInstruction = buildAssistantStreamingSystemPrompt({
+        detectedInputScript,
+        uiLanguage: safeLanguage,
+        fromFirestore,
+        isUrgentSafetyQuery,
+        occupation: safeOccupation,
+        contextText,
+      });
 
       const prompt = recentHistory
         ? `Previous conversation:\n${recentHistory}\n\nCurrent question: ${safeQuestion}`
         : safeQuestion;
 
-      const { value: response, diagnostics } =
-        await executeGeminiWithQuotaFallback(
-          (model) =>
-            ai.models.generateContent({
-              model,
-              contents: prompt,
-              config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedLanguage: {
-                type: Type.STRING,
-                enum: ['en', 'bn', 'banglish'],
-              },
-              isUrgentSafety: { type: Type.BOOLEAN },
-              urgentSafetyNotice: { type: Type.STRING },
-              stage1Understand: {
-                type: Type.OBJECT,
-                properties: {
-                  issueSummary: { type: Type.STRING },
-                  clarifyingQuestions: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                },
-                required: ['issueSummary', 'clarifyingQuestions'],
-              },
-              stage2Analyze: {
-                type: Type.OBJECT,
-                properties: {
-                  plainExplanation: { type: Type.STRING },
-                  statutoryBasis: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        sectionNumber: { type: Type.STRING },
-                        chapterLabel: { type: Type.STRING },
-                        actName: { type: Type.STRING },
-                        documentId: { type: Type.STRING },
-                        sectionId: { type: Type.STRING },
-                        sourcePage: { type: Type.INTEGER },
-                        subsection: { type: Type.STRING },
-                        sourceType: {
-                          type: Type.STRING,
-                          enum: ['verified_statute', 'demonstration_excerpt'],
-                        },
-                        quotedText: { type: Type.STRING },
-                        relevanceNote: { type: Type.STRING },
-                      },
-                      required: [
-                        'sectionNumber',
-                        'chapterLabel',
-                        'sourceType',
-                        'quotedText',
-                        'relevanceNote',
-                      ],
-                    },
-                  },
-                  uncertaintyAndGaps: { type: Type.STRING },
-                },
-                required: [
-                  'plainExplanation',
-                  'statutoryBasis',
-                  'uncertaintyAndGaps',
-                ],
-              },
-              stage3Act: {
-                type: Type.OBJECT,
-                properties: {
-                  initialActions: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        detail: { type: Type.STRING },
-                        priority: {
-                          type: Type.STRING,
-                          enum: ['immediate', 'next', 'optional'],
-                        },
-                      },
-                      required: ['title', 'detail', 'priority'],
-                    },
-                  },
-                  evidenceToPreserve: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                  contactsAndAuthorities: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                  communicationDraft: { type: Type.STRING },
-                  furtherGuidanceTopics: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                },
-                required: [
-                  'initialActions',
-                  'evidenceToPreserve',
-                  'contactsAndAuthorities',
-                  'furtherGuidanceTopics',
-                ],
-              },
-            },
-            required: [
-              'detectedLanguage',
-              'isUrgentSafety',
-              'stage1Understand',
-              'stage2Analyze',
-              'stage3Act',
-            ],
-          },
-        },
-          }),
-          {
-            primaryModel: PRIMARY_GEMINI_MODEL,
-            fallbackModel: FALLBACK_GEMINI_MODEL,
-            maxRetries: 2,
-            baseDelayMs: 1000,
-            jitterMaxMs: 500,
-          }
-        );
+      let lastPartialEmitAt = 0;
 
-      latestDiagnostics = diagnostics;
+      const streamResult = await executeAssistantStreamWithTimeoutAndFallback({
+        primaryModel: PRIMARY_GEMINI_MODEL,
+        fallbackModel: FALLBACK_GEMINI_MODEL,
+        timeoutMs: ASSISTANT_STREAM_TIMEOUT_MS,
+        externalSignal: clientAbortController.signal,
+        createStream: ({ model, signal, thinkingLevel }) =>
+          ai.models.generateContentStream({
+            model,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              maxOutputTokens: ASSISTANT_MAX_OUTPUT_TOKENS,
+              thinkingConfig: {
+                thinkingLevel:
+                  thinkingLevel ?? getAssistantThinkingConfig(model).thinkingLevel,
+              },
+              abortSignal: signal,
+            },
+          }),
+        onFallbackReset: (_from, _to, reason) => {
+          sendSseEvent({
+            type: 'reset',
+            reason,
+          });
+        },
+        onChunk: (_delta, accumulated) => {
+          if (!wantsStream) return;
+          const now = Date.now();
+          if (now - lastPartialEmitAt < 45) return;
+          lastPartialEmitAt = now;
+          const partial = buildPartialStreamingResponse({
+            rawText: accumulated,
+            uiLanguage: safeLanguage,
+            detectedInputScript,
+            retrievedSources,
+            isUrgentSafetyQuery,
+          });
+          sendSseEvent({ type: 'partial', response: partial });
+        },
+      });
+
       console.info(
         JSON.stringify({
-          event: 'assistant_gemini_success',
+          event: 'assistant_gemini_stream_success',
           requestId,
-          primaryModel: diagnostics.primaryModel,
-          primaryStatus: diagnostics.primaryStatus,
-          fallbackAttempted: diagnostics.fallbackAttempted,
-          fallbackModel: diagnostics.fallbackModel,
-          fallbackStatus: diagnostics.fallbackStatus,
-          finalCode: 'OK',
-          httpStatus: 200,
+          modelUsed: streamResult.modelUsed,
+          usedFallback: streamResult.usedFallback,
+          fallbackReason: streamResult.fallbackReason ?? null,
+          retrievedSourceCount: retrievedSources.length,
         })
       );
 
-      const rawText = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawText) as {
-        detectedLanguage?: 'en' | 'bn' | 'banglish';
-        isUrgentSafety?: boolean;
-        urgentSafetyNotice?: string;
-        stage1Understand?: {
-          issueSummary?: string;
-          clarifyingQuestions?: string[];
-        };
-        stage2Analyze?: RawAssistantStage2;
-        stage3Act?: {
-          initialActions?: Array<{
-            title: string;
-            detail: string;
-            priority: 'immediate' | 'next' | 'optional';
-          }>;
-          evidenceToPreserve?: string[];
-          contactsAndAuthorities?: string[];
-          communicationDraft?: string;
-          furtherGuidanceTopics?: string[];
-        };
-      };
+      const parsed = parseAssistantStreamText({
+        rawText: streamResult.fullText,
+        fallbackLanguage: detectedInputScript,
+        fromFirestore,
+      });
 
       const rawIssueSummary =
-        parsed.stage1Understand?.issueSummary?.trim() ||
-        'Workplace rights inquiry under the Bangladesh Labour Act, 2006.';
-      const clarifyingQuestions = (
-        parsed.stage1Understand?.clarifyingQuestions ?? []
-      ).slice(0, 3);
-
-      const rawStage3 = {
-        initialActions: (parsed.stage3Act?.initialActions ?? []).slice(0, 3),
-        evidenceToPreserve: (
-          parsed.stage3Act?.evidenceToPreserve ?? []
-        ).slice(0, 5),
-        contactsAndAuthorities: (
-          parsed.stage3Act?.contactsAndAuthorities ?? []
-        ).slice(0, 5),
-        communicationDraft: parsed.stage3Act?.communicationDraft?.trim() || '',
-        furtherGuidanceTopics: (
-          parsed.stage3Act?.furtherGuidanceTopics ?? []
-        ).slice(0, 4),
-      };
+        parsed.stage1Understand.issueSummary.trim() ||
+        (safeLanguage === 'bn'
+          ? 'বাংলাদেশ শ্রম আইন সংক্রান্ত কর্মক্ষেত্রের প্রশ্ন।'
+          : 'Workplace rights inquiry under Bangladesh labour law.');
 
       const verified = verifyAndSanitizeAssistantResponse({
         issueSummary: rawIssueSummary,
-        stage2: parsed.stage2Analyze ?? {},
-        stage3: rawStage3,
+        stage2: parsed.stage2Analyze,
+        stage3: {
+          initialActions: parsed.stage3Act.initialActions,
+          evidenceToPreserve: [],
+          contactsAndAuthorities: [],
+          communicationDraft: '',
+          furtherGuidanceTopics: [],
+        },
         retrievedSources,
         totalPublishedCorpusCount,
         retrievalErrors,
@@ -943,18 +916,16 @@ ${contextText}`;
 
       const stage1Understand = {
         issueSummary: verified.stage1IssueSummary,
-        clarifyingQuestions,
+        clarifyingQuestions: parsed.stage1Understand.clarifyingQuestions,
       };
       const stage2Analyze = verified.stage2Analyze;
       const stage3Act = verified.stage3Act;
-
       const isUrgentSafety =
         Boolean(parsed.isUrgentSafety) || isUrgentSafetyQuery;
-
       const disclaimer =
         safeLanguage === 'bn' ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
 
-      res.json({
+      const finalPayload = {
         answer: `${stage1Understand.issueSummary}\n\n${stage2Analyze.plainExplanation}`,
         detectedLanguage: parsed.detectedLanguage || detectedInputScript,
         isUrgentSafety,
@@ -965,38 +936,205 @@ ${contextText}`;
         isDemoGrounded: false,
         disclaimer,
         verifiedUserRole: verifiedRole,
-      });
+      };
+
+      assistantResponseCache.set(cacheKey, finalPayload);
+
+      if (wantsStream) {
+        sendSseEvent({ type: 'complete', response: finalPayload });
+        res.end();
+      } else {
+        res.json(finalPayload);
+      }
     } catch (error) {
+      if (clientAbortController.signal.aborted && res.writableEnded) {
+        return;
+      }
       const classified =
         error instanceof GeminiExecutionError
           ? error.classified
           : classifyGeminiError(error);
       const attempts = error instanceof GeminiExecutionError ? error.attempts : 1;
-      const diagnostics =
-        error instanceof GeminiExecutionError && error.diagnostics
-          ? error.diagnostics
-          : latestDiagnostics;
       console.error(
         JSON.stringify({
           event: 'assistant_gemini_error',
           requestId,
-          primaryModel: diagnostics.primaryModel,
-          primaryStatus: diagnostics.primaryStatus,
-          fallbackAttempted: diagnostics.fallbackAttempted,
-          fallbackModel: diagnostics.fallbackModel,
-          fallbackStatus: diagnostics.fallbackStatus,
           finalCode: classified.code,
           httpStatus: classified.httpStatus,
           attempts,
         })
       );
-      res.status(classified.httpStatus).json({
-        error: classified.userMessage,
-        errorCode: classified.code,
-        retryable: classified.retryable,
-      });
+      if (wantsStream && res.headersSent) {
+        sendSseEvent({
+          type: 'error',
+          status: classified.httpStatus,
+          error: classified.userMessage,
+          errorCode: classified.code,
+          retryable: classified.retryable,
+        });
+        res.end();
+      } else {
+        res.status(classified.httpStatus).json({
+          error: classified.userMessage,
+          errorCode: classified.code,
+          retryable: classified.retryable,
+        });
+      }
     } finally {
       activeAssistantQueries.delete(decodedToken.uid);
+    }
+  });
+
+  app.post(['/api/assistant/details', '/assistant/details'], async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({
+        error: 'Authentication required.',
+      });
+      return;
+    }
+
+    const idToken = authHeader.slice('Bearer '.length).trim();
+    try {
+      await adminAuth.verifyIdToken(idToken);
+    } catch {
+      res.status(401).json({
+        error: 'Invalid or expired Firebase authentication token.',
+      });
+      return;
+    }
+
+    const {
+      question = '',
+      issueSummary = '',
+      language = 'en',
+      detectedLanguage = 'en',
+      statutorySections = [],
+    } = req.body ?? {};
+
+    const safeLanguage = language === 'bn' ? 'bn' : 'en';
+    const safeIssueSummary = String(issueSummary || question || '').trim().slice(0, 500);
+    const safeSections = Array.isArray(statutorySections)
+      ? statutorySections.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 5)
+      : [];
+
+    const detailsKey = `${safeLanguage}::${detectedLanguage}::${safeSections.join(',')}::${safeIssueSummary.toLowerCase()}`;
+    const cached = assistantDetailsCache.get(detailsKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const fallbackDetails = buildDefaultLazyGuidanceDetails({
+      language: safeLanguage,
+      detectedInputScript:
+        detectedLanguage === 'bn' || detectedLanguage === 'banglish'
+          ? detectedLanguage
+          : 'en',
+      issueSummary: safeIssueSummary,
+      statutorySectionLabels: safeSections,
+    });
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      assistantDetailsCache.set(detailsKey, fallbackDetails);
+      res.json(fallbackDetails);
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const useBn = safeLanguage === 'bn' || detectedLanguage !== 'en';
+      const allowedKeys = new Set(
+        safeSections.map((s) => normalizeSectionKey(s)).filter(Boolean)
+      );
+      const sectionContext =
+        safeSections.length > 0
+          ? `Verified sections already confirmed: ${safeSections.join(', ')}. Only reference these exact numbers if needed.`
+          : 'NO verified section numbers exist. NEVER cite or invent any Section/Rule/ধারা/বিধি number.';
+
+      const detailsPrompt = `Situation: ${safeIssueSummary}
+Language: ${useBn ? 'Bangla (বাংলা)' : 'English'}
+${sectionContext}
+
+Return compact JSON with:
+- evidenceToPreserve (3 short bullet strings)
+- contactsAndAuthorities (3-4 strings including HR, DIFE 16357, National Legal Aid 16430, Labour Court)
+- communicationDraft (short polite written message template for employer/HR)
+- furtherGuidanceTopics (2 short follow-up questions)`;
+
+      const detailsController = new AbortController();
+      const timer = setTimeout(() => detailsController.abort(), 10_000);
+      try {
+        const result = await ai.models.generateContent({
+          model: FALLBACK_GEMINI_MODEL,
+          contents: detailsPrompt,
+          config: {
+            maxOutputTokens: 480,
+            thinkingConfig: getAssistantThinkingConfig(FALLBACK_GEMINI_MODEL),
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                evidenceToPreserve: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                contactsAndAuthorities: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                communicationDraft: { type: Type.STRING },
+                furtherGuidanceTopics: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: [
+                'evidenceToPreserve',
+                'contactsAndAuthorities',
+                'communicationDraft',
+                'furtherGuidanceTopics',
+              ],
+            },
+            abortSignal: detailsController.signal,
+          },
+        });
+
+        const parsed = JSON.parse((result.text ?? '{}').trim()) as Partial<AssistantMoreGuidanceDetails>;
+        const safeDraft = sanitizeFreeTextUnverifiedCitations({
+          text: String(parsed.communicationDraft ?? '').trim() || fallbackDetails.communicationDraft,
+          allowedKeys,
+          uiLanguage: safeLanguage,
+        }).sanitized;
+
+        const finalDetails: AssistantMoreGuidanceDetails = {
+          evidenceToPreserve:
+            Array.isArray(parsed.evidenceToPreserve) && parsed.evidenceToPreserve.length > 0
+              ? parsed.evidenceToPreserve.slice(0, 4).map((x) => String(x))
+              : fallbackDetails.evidenceToPreserve,
+          contactsAndAuthorities:
+            Array.isArray(parsed.contactsAndAuthorities) && parsed.contactsAndAuthorities.length > 0
+              ? parsed.contactsAndAuthorities.slice(0, 5).map((x) => String(x))
+              : fallbackDetails.contactsAndAuthorities,
+          communicationDraft: safeDraft,
+          furtherGuidanceTopics:
+            Array.isArray(parsed.furtherGuidanceTopics) && parsed.furtherGuidanceTopics.length > 0
+              ? parsed.furtherGuidanceTopics.slice(0, 3).map((x) => String(x))
+              : fallbackDetails.furtherGuidanceTopics,
+        };
+        assistantDetailsCache.set(detailsKey, finalDetails);
+        res.json(finalDetails);
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      assistantDetailsCache.set(detailsKey, fallbackDetails);
+      res.json(fallbackDetails);
     }
   });
 

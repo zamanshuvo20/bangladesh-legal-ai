@@ -673,10 +673,10 @@ test('Post-generation Citation Verification blocks hallucinated sections, fake q
   assert.equal(basis.documentId, 'doc-bla-2006-gazette');
   assert.equal(basis.sectionId, 'lsec-123');
   assert.equal(basis.sourcePage, 54);
-  // Invalid subsection (9) stripped & flagged
+  // Invalid subsection (9) stripped & flagged, and uncertaintyAndGaps remains hidden because verified sections were found
   assert.equal(basis.subsection, undefined);
   assert.ok(verified.auditReport.invalidSubsectionFlags.length === 1);
-  assert.match(verified.stage2Analyze.uncertaintyAndGaps, /Unverified subsection/);
+  assert.equal(verified.stage2Analyze.uncertaintyAndGaps, '');
 
   // Fabricated quote replaced with authentic verbatim text from Section 123
   assert.equal(basis.quotedText.includes('triple wages'), false);
@@ -734,5 +734,7 @@ test('Post-generation guard enforces empty statutoryBasis, strips leaked section
   assert.equal(verified.stage3Act.initialActions[0].detail.includes('ধারা ১২৩'), false);
   assert.equal(verified.stage3Act.communicationDraft.includes('Section 123'), false);
   assert.equal(verified.auditReport.addedNoEvidenceNotice, true);
-  assert.match(verified.stage2Analyze.uncertaintyAndGaps, /যাচাই করা সম্ভব হচ্ছে না/);
+  assert.match(verified.stage2Analyze.uncertaintyAndGaps, /নিশ্চিত করা যায়নি/);
+  assert.equal(/গেজেট|ডাটাবেস|gazette|database/i.test(verified.stage2Analyze.uncertaintyAndGaps), false);
+  assert.ok(verified.stage3Act.initialActions.length >= 2);
 });

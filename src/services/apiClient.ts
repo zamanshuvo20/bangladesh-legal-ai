@@ -9,6 +9,12 @@ import {
   AssistantApiError,
   buildAssistantApiErrorFromResponse,
 } from '../utils/geminiReliability';
+import {
+  TtlCache,
+  buildAssistantCacheKey,
+  buildDefaultLazyGuidanceDetails,
+  type AssistantMoreGuidanceDetails,
+} from '../utils/assistantStreaming';
 import { auth } from './firebase';
 
 export { AssistantApiError };
@@ -227,8 +233,21 @@ export async function fetchApiHealth(): Promise<HealthResponse> {
   return (await response.json()) as HealthResponse;
 }
 
+const assistantClientCache = new TtlCache<AssistantQueryResponse>(5 * 60_000, 50);
+const assistantDetailsClientCache = new TtlCache<AssistantMoreGuidanceDetails>(
+  10 * 60_000,
+  50
+);
+
+export interface AssistantStreamCallbacks {
+  onStatus?: (phase: 'searching' | 'writing', message: string) => void;
+  onPartial?: (partial: ThreeStageAiResponse) => void;
+  onReset?: () => void;
+}
+
 export async function queryLegalAssistant(
-  payload: AssistantQueryRequest
+  payload: AssistantQueryRequest,
+  callbacks?: AssistantStreamCallbacks
 ): Promise<AssistantQueryResponse> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
@@ -241,6 +260,17 @@ export async function queryLegalAssistant(
     });
   }
 
+  const cacheKey = buildAssistantCacheKey({
+    question: payload.question,
+    language: payload.language,
+    occupation: payload.occupation,
+    history: payload.history,
+  });
+  const cached = assistantClientCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const idToken = await currentUser.getIdToken();
 
   const response = await fetch('/api/assistant/query', {
@@ -248,18 +278,138 @@ export async function queryLegalAssistant(
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, stream: true }),
   });
 
-  const data = await response.json().catch(() => ({}));
+  const contentType = response.headers.get('content-type') || '';
 
   if (!response.ok) {
+    const data = contentType.includes('application/json')
+      ? await response.json().catch(() => ({}))
+      : {};
     throw buildAssistantApiErrorFromResponse(response.status, data);
   }
 
-  return data as AssistantQueryResponse;
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    const data = (await response.json().catch(() => ({}))) as AssistantQueryResponse;
+    if (data && data.stage1Understand && data.stage2Analyze) {
+      assistantClientCache.set(cacheKey, data);
+    }
+    return data;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResponse: AssistantQueryResponse | null = null;
+
+  const processEventBlock = (block: string) => {
+    const dataLines = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim());
+    if (dataLines.length === 0) return;
+    const rawJson = dataLines.join('\n');
+    let evt: Record<string, unknown>;
+    try {
+      evt = JSON.parse(rawJson) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (evt.type === 'status') {
+      const phase = evt.phase === 'writing' ? 'writing' : 'searching';
+      callbacks?.onStatus?.(phase, String(evt.message ?? ''));
+    } else if (evt.type === 'reset') {
+      callbacks?.onReset?.();
+    } else if (evt.type === 'partial' && evt.response) {
+      callbacks?.onPartial?.(evt.response as ThreeStageAiResponse);
+    } else if (evt.type === 'complete' && evt.response) {
+      finalResponse = evt.response as AssistantQueryResponse;
+    } else if (evt.type === 'error') {
+      throw buildAssistantApiErrorFromResponse(
+        typeof evt.status === 'number' ? evt.status : 500,
+        evt
+      );
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n\r?\n/);
+    buffer = parts.pop() ?? '';
+    for (const part of parts) {
+      if (part.trim()) {
+        processEventBlock(part);
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    processEventBlock(buffer);
+  }
+
+  if (!finalResponse) {
+    throw buildAssistantApiErrorFromResponse(500, {
+      error: 'The assistant stream ended before completing the response.',
+    });
+  }
+
+  assistantClientCache.set(cacheKey, finalResponse);
+  return finalResponse;
+}
+
+export async function fetchAssistantMoreGuidance(params: {
+  question: string;
+  issueSummary: string;
+  language: Language;
+  detectedLanguage?: 'en' | 'bn' | 'banglish';
+  statutorySections: string[];
+}): Promise<AssistantMoreGuidanceDetails> {
+  const detailsKey = `${params.language}::${params.detectedLanguage ?? 'en'}::${params.statutorySections.join(',')}::${params.issueSummary.toLowerCase()}`;
+  const cached = assistantDetailsClientCache.get(detailsKey);
+  if (cached) return cached;
+
+  const fallback = buildDefaultLazyGuidanceDetails({
+    language: params.language,
+    detectedInputScript: params.detectedLanguage,
+    issueSummary: params.issueSummary,
+    statutorySectionLabels: params.statutorySections,
+  });
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return fallback;
+  }
+
+  try {
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/assistant/details', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('application/json')) {
+      return fallback;
+    }
+
+    const data = (await response.json()) as AssistantMoreGuidanceDetails;
+    assistantDetailsClientCache.set(detailsKey, data);
+    return data;
+  } catch {
+    return fallback;
+  }
 }
 
 const PDF_UPLOAD_TIMEOUT_MS = 120_000;

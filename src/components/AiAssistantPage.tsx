@@ -13,7 +13,11 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { LEGAL_DISCLAIMER_BN, LEGAL_DISCLAIMER_EN } from '../data/demoData';
-import { queryLegalAssistant } from '../services/apiClient';
+import {
+  fetchAssistantMoreGuidance,
+  queryLegalAssistant,
+} from '../services/apiClient';
+import type { AssistantMoreGuidanceDetails } from '../utils/assistantStreaming';
 import {
   AssistantApiError,
   createInFlightSubmissionGuard,
@@ -127,14 +131,19 @@ function ThreeStageAssistantCard({
   disclaimer,
   onQuickPrompt,
   isLoading,
+  isStreamingMessage,
+  onLoadMoreGuidance,
 }: {
   structured: ThreeStageAiResponse;
   fallbackText: string;
   disclaimer?: string;
   onQuickPrompt: (q: string) => void;
   isLoading: boolean;
+  isStreamingMessage?: boolean;
+  onLoadMoreGuidance?: () => Promise<AssistantMoreGuidanceDetails | void>;
 }) {
   const [expandedMore, setExpandedMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [copiedDraft, setCopiedDraft] = useState(false);
 
   const handleCopyDraft = async (text: string) => {
@@ -147,11 +156,24 @@ function ThreeStageAssistantCard({
     }
   };
 
-  const hasExpandableDetails =
+  const hasLoadedDetails =
     structured.stage3Act.evidenceToPreserve.length > 0 ||
     structured.stage3Act.contactsAndAuthorities.length > 0 ||
     Boolean(structured.stage3Act.communicationDraft) ||
     structured.stage3Act.furtherGuidanceTopics.length > 0;
+
+  const handleToggleMore = async () => {
+    const nextExpanded = !expandedMore;
+    setExpandedMore(nextExpanded);
+    if (nextExpanded && !hasLoadedDetails && onLoadMoreGuidance && !loadingMore) {
+      setLoadingMore(true);
+      try {
+        await onLoadMoreGuidance();
+      } finally {
+        setLoadingMore(false);
+      }
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -280,12 +302,14 @@ function ThreeStageAssistantCard({
           </div>
         )}
 
-        {structured.stage2Analyze.uncertaintyAndGaps && (
-          <p className="mt-3 rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs leading-relaxed text-amber-900">
-            <span className="font-semibold">What Is Uncertain / Missing: </span>
-            {structured.stage2Analyze.uncertaintyAndGaps}
-          </p>
-        )}
+        {!isStreamingMessage &&
+          structured.stage2Analyze.statutoryBasis.length === 0 &&
+          Boolean(structured.stage2Analyze.uncertaintyAndGaps?.trim()) && (
+            <p className="mt-3 rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs leading-relaxed text-amber-900">
+              <span className="font-semibold">What Is Uncertain / Missing: </span>
+              {structured.stage2Analyze.uncertaintyAndGaps}
+            </p>
+          )}
       </div>
 
       {/* Stage 3: Act */}
@@ -306,11 +330,11 @@ function ThreeStageAssistantCard({
           ))}
         </ol>
 
-        {hasExpandableDetails && (
+        {!isStreamingMessage && (
           <div className="mt-3 border-t border-slate-100 pt-2.5">
             <button
               type="button"
-              onClick={() => setExpandedMore((prev) => !prev)}
+              onClick={() => void handleToggleMore()}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:text-navy-900"
             >
               {expandedMore ? (
@@ -328,6 +352,13 @@ function ThreeStageAssistantCard({
 
             {expandedMore && (
               <div className="mt-3 space-y-3 text-xs text-slate-700">
+                {loadingMore && !hasLoadedDetails && (
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" aria-hidden="true" />
+                    <span>Loading evidence, helplines &amp; sample message...</span>
+                  </div>
+                )}
+
                 {structured.stage3Act.evidenceToPreserve.length > 0 && (
                   <div>
                     <p className="font-semibold text-navy-900">
@@ -445,6 +476,8 @@ export function AiAssistantPage({
 }: AiAssistantPageProps) {
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState<'searching' | 'writing' | null>(null);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [failedRequest, setFailedRequest] =
     useState<FailedAssistantRequest | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -471,6 +504,51 @@ export function AiAssistantPage({
     setFailedRequest(null);
   };
 
+  const handleLazyLoadMoreGuidance = async (
+    sessionId: string,
+    message: ChatMessage,
+    questionForContext: string
+  ) => {
+    if (!message.structured) return;
+    const details = await fetchAssistantMoreGuidance({
+      question: questionForContext,
+      issueSummary: message.structured.stage1Understand.issueSummary,
+      language: message.language,
+      detectedLanguage: message.structured.detectedLanguage,
+      statutorySections: message.structured.stage2Analyze.statutoryBasis.map(
+        (b) => b.sectionNumber
+      ),
+    });
+
+    onUpdateSessions((prev) =>
+      prev.map((session) =>
+        session.id === sessionId
+          ? {
+              ...session,
+              messages: session.messages.map((m) =>
+                m.id === message.id && m.structured
+                  ? {
+                      ...m,
+                      structured: {
+                        ...m.structured,
+                        stage3Act: {
+                          ...m.structured.stage3Act,
+                          evidenceToPreserve: details.evidenceToPreserve,
+                          contactsAndAuthorities:
+                            details.contactsAndAuthorities,
+                          communicationDraft: details.communicationDraft,
+                          furtherGuidanceTopics: details.furtherGuidanceTopics,
+                        },
+                      },
+                    }
+                  : m
+              ),
+            }
+          : session
+      )
+    );
+  };
+
   const executeAssistantRequest = async (params: {
     sessionId: string;
     question: string;
@@ -490,8 +568,11 @@ export function AiAssistantPage({
       requestLanguage,
     } = params;
 
+    const draftAssistantId = `msg-${Date.now() + 1}-a`;
     setFailedRequest(null);
     setIsLoading(true);
+    setLoadingPhase('searching');
+    setStreamingMessageId(null);
 
     try {
       const historyPayload = priorMessages.map((m) => ({
@@ -499,15 +580,74 @@ export function AiAssistantPage({
         text: m.text,
       }));
 
-      const reply = await queryLegalAssistant({
-        question,
-        language: requestLanguage,
-        occupation,
-        history: historyPayload,
-      });
+      const reply = await queryLegalAssistant(
+        {
+          question,
+          language: requestLanguage,
+          occupation,
+          history: historyPayload,
+        },
+        {
+          onStatus: (phase) => {
+            setLoadingPhase(phase);
+          },
+          onReset: () => {
+            setLoadingPhase('writing');
+            setStreamingMessageId(null);
+            onUpdateSessions((prev) =>
+              prev.map((session) =>
+                session.id === sessionId
+                  ? {
+                      ...session,
+                      messages: [...priorMessages, userMessage],
+                    }
+                  : session
+              )
+            );
+          },
+          onPartial: (partial) => {
+            const hasVisibleText = Boolean(
+              partial.stage1Understand.issueSummary ||
+                partial.stage2Analyze.plainExplanation ||
+                partial.stage3Act.initialActions.length > 0
+            );
+            if (!hasVisibleText) return;
+
+            setLoadingPhase('writing');
+            setStreamingMessageId(draftAssistantId);
+
+            const streamingMsg: ChatMessage = {
+              id: draftAssistantId,
+              conversationId: sessionId,
+              role: 'assistant',
+              language: requestLanguage,
+              timestamp: new Date().toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              }),
+              text: `${partial.stage1Understand.issueSummary}\n\n${partial.stage2Analyze.plainExplanation}`.trim(),
+              structured: partial,
+            };
+
+            onUpdateSessions((prev) =>
+              prev.map((session) =>
+                session.id === sessionId
+                  ? {
+                      ...session,
+                      title: sessionTitle,
+                      updatedAt: 'Just now',
+                      messageCount: priorMessages.length + 2,
+                      messages: [...priorMessages, userMessage, streamingMsg],
+                    }
+                  : session
+              )
+            );
+          },
+        }
+      );
 
       const assistantMessage: ChatMessage = {
-        id: `msg-${Date.now() + 1}-a`,
+        id: draftAssistantId,
         conversationId: sessionId,
         role: 'assistant',
         language: requestLanguage,
@@ -523,6 +663,8 @@ export function AiAssistantPage({
             ? LEGAL_DISCLAIMER_BN
             : LEGAL_DISCLAIMER_EN),
       };
+
+      setStreamingMessageId(null);
 
       onUpdateSessions((prev) =>
         prev.map((session) =>
@@ -554,6 +696,19 @@ export function AiAssistantPage({
         question.slice(0, 48) + (question.length > 48 ? '...' : '')
       );
     } catch (err) {
+      setStreamingMessageId(null);
+      onUpdateSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId
+            ? {
+                ...session,
+                messageCount: priorMessages.length + 1,
+                messages: [...priorMessages, userMessage],
+              }
+            : session
+        )
+      );
+
       const errorCode: GeminiReliabilityErrorCode =
         err instanceof AssistantApiError
           ? err.errorCode
@@ -581,6 +736,8 @@ export function AiAssistantPage({
     } finally {
       submissionGuardRef.current.release();
       setIsLoading(false);
+      setLoadingPhase(null);
+      setStreamingMessageId(null);
     }
   };
 
@@ -888,49 +1045,63 @@ export function AiAssistantPage({
                 </p>
               </div>
             ) : (
-              activeSession.messages.map((message) => (
-                <article
-                  key={message.id}
-                  className={`rounded-xl border p-4 sm:p-5 ${
-                    message.role === 'user'
-                      ? 'ml-auto max-w-2xl border-navy-900 bg-navy-900 text-white'
-                      : 'border-slate-200 bg-slate-50/70 text-slate-800'
-                  }`}
-                >
-                  <p
-                    className={`text-xs font-medium ${
-                      message.role === 'user' ? 'text-blue-200' : 'text-slate-500'
+              activeSession.messages.map((message, idx) => {
+                const prevUserQuestion =
+                  idx > 0 && activeSession.messages[idx - 1]?.role === 'user'
+                    ? activeSession.messages[idx - 1].text
+                    : message.structured?.stage1Understand.issueSummary ?? '';
+                return (
+                  <article
+                    key={message.id}
+                    className={`rounded-xl border p-4 sm:p-5 ${
+                      message.role === 'user'
+                        ? 'ml-auto max-w-2xl border-navy-900 bg-navy-900 text-white'
+                        : 'border-slate-200 bg-slate-50/70 text-slate-800'
                     }`}
                   >
-                    {message.role === 'user'
-                      ? `You · ${message.timestamp}`
-                      : `Bangladesh Legal AI Guidance · ${message.timestamp}`}
-                  </p>
+                    <p
+                      className={`text-xs font-medium ${
+                        message.role === 'user' ? 'text-blue-200' : 'text-slate-500'
+                      }`}
+                    >
+                      {message.role === 'user'
+                        ? `You · ${message.timestamp}`
+                        : `Bangladesh Legal AI Guidance · ${message.timestamp}`}
+                    </p>
 
-                  {message.role === 'user' || !message.structured ? (
-                    <>
-                      <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">
-                        {message.text}
-                      </p>
-                      {message.disclaimer && (
-                        <p className="mt-3 border-t border-slate-200 pt-2.5 text-xs leading-relaxed text-slate-500">
-                          {message.disclaimer}
+                    {message.role === 'user' || !message.structured ? (
+                      <>
+                        <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">
+                          {message.text}
                         </p>
-                      )}
-                    </>
-                  ) : (
-                    <div className="mt-3">
-                      <ThreeStageAssistantCard
-                        structured={message.structured}
-                        fallbackText={message.text}
-                        disclaimer={message.disclaimer}
-                        onQuickPrompt={(q) => setInputText(q)}
-                        isLoading={isLoading}
-                      />
-                    </div>
-                  )}
-                </article>
-              ))
+                        {message.disclaimer && (
+                          <p className="mt-3 border-t border-slate-200 pt-2.5 text-xs leading-relaxed text-slate-500">
+                            {message.disclaimer}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <div className="mt-3">
+                        <ThreeStageAssistantCard
+                          structured={message.structured}
+                          fallbackText={message.text}
+                          disclaimer={message.disclaimer}
+                          onQuickPrompt={(q) => setInputText(q)}
+                          isLoading={isLoading}
+                          isStreamingMessage={message.id === streamingMessageId}
+                          onLoadMoreGuidance={() =>
+                            handleLazyLoadMoreGuidance(
+                              activeSession.id,
+                              message,
+                              prevUserQuestion
+                            )
+                          }
+                        />
+                      </div>
+                    )}
+                  </article>
+                );
+              })
             )}
 
             {isLoading && (
@@ -940,7 +1111,13 @@ export function AiAssistantPage({
                   aria-hidden="true"
                 />
                 <span>
-                  Checking Bangladesh Labour Act provisions and preparing your 3-stage guidance...
+                  {loadingPhase === 'writing'
+                    ? language === 'bn'
+                      ? 'উত্তর লেখা হচ্ছে...'
+                      : 'Writing answer...'
+                    : language === 'bn'
+                    ? 'যাচাইকৃত আইন খোঁজা হচ্ছে...'
+                    : 'Searching verified law...'}
                 </span>
               </div>
             )}

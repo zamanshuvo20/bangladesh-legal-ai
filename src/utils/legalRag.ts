@@ -46,8 +46,14 @@ export function normalizeDigitsToAscii(input: string): string {
 export function normalizeSectionKey(raw: string): string {
   const ascii = normalizeDigitsToAscii((raw || '').normalize('NFC')).trim();
   if (!ascii) return '';
+  const ruleMatch = ascii.match(
+    /(?:rule|rules|বিধি|উপ-?বিধি)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  );
+  if (ruleMatch) {
+    return `rule:${ruleMatch[1].toLowerCase()}`;
+  }
   const match = ascii.match(
-    /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+    /(?:section|sec\.?|sections|ধারা)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
   );
   if (match) {
     return match[1].toLowerCase();
@@ -59,11 +65,18 @@ export function normalizeSectionKey(raw: string): string {
 export function extractExplicitSectionKeysFromQuery(query: string): string[] {
   const ascii = normalizeDigitsToAscii((query || '').normalize('NFC'));
   const keys = new Set<string>();
-  const regex =
-    /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
-  for (const m of ascii.matchAll(regex)) {
+  const secRegex =
+    /(?:section|sec\.?|sections|ধারা)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of ascii.matchAll(secRegex)) {
     if (m[1]) {
       keys.add(m[1].toLowerCase());
+    }
+  }
+  const ruleRegex =
+    /(?:rule|rules|বিধি)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of ascii.matchAll(ruleRegex)) {
+    if (m[1]) {
+      keys.add(`rule:${m[1].toLowerCase()}`);
     }
   }
   return Array.from(keys);
@@ -688,7 +701,7 @@ export function expandBilingualLegalQuery(query: string): ExpandedLegalQuery {
 export function rankLegalContextItems(
   query: string,
   candidates: RagCandidateItem[],
-  maxResults = 8
+  maxResults = 5
 ): {
   ranked: RagCandidateItem[];
   expanded: ExpandedLegalQuery;

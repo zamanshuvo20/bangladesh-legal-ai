@@ -489,4 +489,34 @@ test('mergePersistedSubcollectionPages and detectExtractedTextTruncation resolve
   assert.equal(report.parsedPageCount, 172);
 });
 
+test('parseExtractedLegalPages detects Section/ধারা AND Rule/বিধি headings across punctuation and ZWJ artifacts', () => {
+  const mixedDocPages = [
+    {
+      pageNumber: 1,
+      text: [
+        'Bangladesh Labour Rules, 2015',
+        'CHAPTER II',
+        'Employment Conditions',
+        'Rule 15: Application for Leave',
+        'Every worker seeking casual or earned leave shall submit a written application.',
+        'Rule-16(1) Medical leave certificate shall be submitted within reasonable time.',
+        '\u200Bবিধি ১৮ঃ মাতৃত্বকালীন ছুটির নোটিশ',
+        'গর্ভবতী নারী শ্রমিক প্রসবের পূর্বেই লিখিতভাবে নিয়োগকর্তাকে অবহিত করিবেন।',
+        'ধারা-১২৩: মজুরি পরিশোধের সময়',
+        'প্রতিষ্ঠানের শ্রমিকের মজুরি সপ্তম কর্মদিবসের মধ্যে পরিশোধ করিতে হইবে।',
+        '১৪ নং বিধি। পরিচয়পত্র প্রদান',
+        'প্রত্যেক শ্রমিককে ছবিসহ পরিচয়পত্র সরবরাহ করিতে হইবে।',
+      ].join('\n'),
+    },
+  ];
+
+  const parsed = parseExtractedLegalPages(mixedDocPages);
+  assert.equal(parsed.sections.length, 5);
+  assert.equal(parsed.sections[0].sectionNumber, 'Rule 15');
+  assert.equal(parsed.sections[1].sectionNumber, 'Rule 16');
+  assert.equal(parsed.sections[2].sectionNumber, 'বিধি ১৮');
+  assert.equal(parsed.sections[3].sectionNumber, 'ধারা ১২৩');
+  assert.equal(parsed.sections[4].sectionNumber, 'বিধি ১৪');
+});
+
 

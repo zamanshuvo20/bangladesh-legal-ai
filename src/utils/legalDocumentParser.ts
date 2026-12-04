@@ -1190,19 +1190,34 @@ const BN_CHAPTER_REGEX = new RegExp(
   `^((?:(?:${BN_ORDINAL_CHAPTER_WORDS})|[০-৯\\d]+(?:ম|য়|য়|র্থ|ষ্ঠ|শ)?)\\s*অধ্যা(?:য়|য়)|অধ্যা(?:য়|য়)\\s*[-:—–]?\\s*(?:${BN_ORDINAL_CHAPTER_WORDS}|[০-৯\\d]+))\\s*[:।.—–-]?\\s*(.*)$`
 );
 const EN_SECTION_WITH_PREFIX_REGEX =
-  /^(?:Section|Sec\.?)\s+(\d+[A-Za-z]?)\s*[.:—–-]?\s*(.*)$/i;
+  /^(?:Section|Sec\.?)\s*[-:—–]?\s*(\d+[A-Za-z]?)(?:\s*[.:—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/i;
+const EN_RULE_WITH_PREFIX_REGEX =
+  /^(?:Rules?)\s*[-:—–]?\s*(\d+[A-Za-z]?)(?:\s*[.:—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/i;
 const EN_SECTION_NUMBERED_REGEX =
-  /^(\d+[A-Za-z]?)\.\s+([A-Z][^\n]{2,})$/;
+  /^(\d+[A-Za-z]?)[.)]\s+([A-Z][^\n]{2,})$/;
 const BN_SECTION_WITH_PREFIX_REGEX =
-  /^ধারা\s+([০-৯\d]+[ক-হ]?)\s*[।|.:—–-]?\s*(.*)$/;
-// Tolerates OCR substitutions for '।' ('.', '|', ':') and optional space before delimiter
+  /^ধারা\s*[-:—–ঃ]?\s*([০-৯\d]+[ক-হ]?)(?:\s*[।|॥.:ঃ—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/;
+const BN_RULE_WITH_PREFIX_REGEX =
+  /^(?:বিধি|উপ-?বিধি)\s*[-:—–ঃ]?\s*([০-৯\d]+[ক-হ]?)(?:\s*[।|॥.:ঃ—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/;
+const BN_ORDINAL_HEADING_REGEX =
+  /^([০-৯\d]+[ক-হ]?)\s*নং\s*(ধারা|বিধি)\s*[।|॥.:ঃ—–-]?\s*(.*)$/;
+// Tolerates OCR substitutions for '।' ('.', '|', ':', 'ঃ', '॥') and optional space before delimiter
 const BN_SECTION_NUMBERED_REGEX =
-  /^([০-৯]+[ক-হ]?)\s*[।|.:]\s*[—–-]?\s*([^\n]{2,})$/;
+  /^([০-৯\d]+[ক-হ]?)\s*[।|॥.:ঃ]\s*[—–-]?\s*([^\n]{2,})$/;
+
+function cleanLineForHeadingMatch(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/^[•▪●■►➤\-–—*]\s+/, '')
+    .trim();
+}
 
 function isValidStatutorySectionToken(token: string): boolean {
   const numericPrefix = token.match(/^[০-৯\d]+/)?.[0] ?? '';
   const num = parseBengaliOrAsciiInt(numericPrefix);
-  return num !== null && num >= 1 && num <= 450;
+  return num !== null && num >= 1 && num <= 500;
 }
 
 /**
@@ -1217,9 +1232,9 @@ function splitInlineSectionHeadingAndBody(rawRest: string): {
   if (!trimmed) return { title: '' };
 
   // Match official Gazette em-dash or sub-clause start right after heading punctuation
-  const dashSplit = trimmed.match(
-    /^(.{2,160}?[।|.])\s*[—–-]+\s*(.+)$/
-  );
+  const dashSplit =
+    trimmed.match(/^(.{2,160}?[।|.ঃ॥:])\s*[—–-]+\s*(.+)$/) ||
+    trimmed.match(/^(.{2,120}?)\s+[—–]+\s+(.+)$/);
   if (dashSplit) {
     return {
       title: dashSplit[1].trim(),
@@ -1227,7 +1242,7 @@ function splitInlineSectionHeadingAndBody(rawRest: string): {
     };
   }
 
-  // Match inline subsection start "(১)" or "(1)" after heading punctuation
+  // Match inline subsection start "(১)" or "(1)" after heading punctuation or at start
   const subsecSplit = trimmed.match(
     /^(.{2,160}?(?:[।|.]|\s))\s*(\((?:[০-৯\d]+)\)\s+.+)$/
   );
@@ -1331,17 +1346,21 @@ export function parseExtractedLegalPages(
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
+      const matchLine = cleanLineForHeadingMatch(rawLine);
 
       if (expectingChapterTitle) {
         const looksLikeSec =
-          EN_SECTION_WITH_PREFIX_REGEX.test(line) ||
-          BN_SECTION_WITH_PREFIX_REGEX.test(line) ||
-          EN_SECTION_NUMBERED_REGEX.test(line) ||
-          (BN_SECTION_NUMBERED_REGEX.test(line) &&
+          EN_SECTION_WITH_PREFIX_REGEX.test(matchLine) ||
+          EN_RULE_WITH_PREFIX_REGEX.test(matchLine) ||
+          BN_SECTION_WITH_PREFIX_REGEX.test(matchLine) ||
+          BN_RULE_WITH_PREFIX_REGEX.test(matchLine) ||
+          BN_ORDINAL_HEADING_REGEX.test(matchLine) ||
+          EN_SECTION_NUMBERED_REGEX.test(matchLine) ||
+          (BN_SECTION_NUMBERED_REGEX.test(matchLine) &&
             isValidStatutorySectionToken(
-              line.match(BN_SECTION_NUMBERED_REGEX)?.[1] ?? ''
+              matchLine.match(BN_SECTION_NUMBERED_REGEX)?.[1] ?? ''
             ));
-        if (!looksLikeSec && !EN_CHAPTER_REGEX.test(line) && !BN_CHAPTER_REGEX.test(line)) {
+        if (!looksLikeSec && !EN_CHAPTER_REGEX.test(matchLine) && !BN_CHAPTER_REGEX.test(matchLine)) {
           currentChapterTitle = line.slice(0, 200);
           expectingChapterTitle = false;
           continue;
@@ -1349,7 +1368,7 @@ export function parseExtractedLegalPages(
         expectingChapterTitle = false;
       }
 
-      const enChapter = line.match(EN_CHAPTER_REGEX);
+      const enChapter = matchLine.match(EN_CHAPTER_REGEX);
       if (enChapter) {
         flushActive();
         currentChapterNumber = enChapter[1].replace(/\s+/g, ' ').trim();
@@ -1363,7 +1382,7 @@ export function parseExtractedLegalPages(
         continue;
       }
 
-      const bnChapter = line.match(BN_CHAPTER_REGEX);
+      const bnChapter = matchLine.match(BN_CHAPTER_REGEX);
       if (bnChapter) {
         flushActive();
         currentChapterNumber = bnChapter[1].replace(/\s+/g, ' ').trim();
@@ -1377,7 +1396,7 @@ export function parseExtractedLegalPages(
         continue;
       }
 
-      const enSecPrefixed = line.match(EN_SECTION_WITH_PREFIX_REGEX);
+      const enSecPrefixed = matchLine.match(EN_SECTION_WITH_PREFIX_REGEX);
       if (enSecPrefixed && isValidStatutorySectionToken(enSecPrefixed[1])) {
         flushActive();
         const secNum = `Section ${enSecPrefixed[1]}`;
@@ -1395,7 +1414,25 @@ export function parseExtractedLegalPages(
         continue;
       }
 
-      const bnSecPrefixed = line.match(BN_SECTION_WITH_PREFIX_REGEX);
+      const enRulePrefixed = matchLine.match(EN_RULE_WITH_PREFIX_REGEX);
+      if (enRulePrefixed && isValidStatutorySectionToken(enRulePrefixed[1])) {
+        flushActive();
+        const ruleNum = `Rule ${enRulePrefixed[1]}`;
+        const split = splitInlineSectionHeadingAndBody(enRulePrefixed[2] ?? '');
+        const ruleTitle = split.title || ruleNum;
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: ruleNum,
+          sectionTitle: ruleTitle.slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : [],
+        };
+        continue;
+      }
+
+      const bnSecPrefixed = matchLine.match(BN_SECTION_WITH_PREFIX_REGEX);
       if (bnSecPrefixed && isValidStatutorySectionToken(bnSecPrefixed[1])) {
         flushActive();
         const secNum = `ধারা ${bnSecPrefixed[1]}`;
@@ -1413,7 +1450,43 @@ export function parseExtractedLegalPages(
         continue;
       }
 
-      const enSecNum = line.match(EN_SECTION_NUMBERED_REGEX);
+      const bnRulePrefixed = matchLine.match(BN_RULE_WITH_PREFIX_REGEX);
+      if (bnRulePrefixed && isValidStatutorySectionToken(bnRulePrefixed[1])) {
+        flushActive();
+        const ruleNum = `বিধি ${bnRulePrefixed[1]}`;
+        const split = splitInlineSectionHeadingAndBody(bnRulePrefixed[2] ?? '');
+        const ruleTitle = split.title || ruleNum;
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: ruleNum,
+          sectionTitle: ruleTitle.slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : [],
+        };
+        continue;
+      }
+
+      const bnOrdinalHeading = matchLine.match(BN_ORDINAL_HEADING_REGEX);
+      if (bnOrdinalHeading && isValidStatutorySectionToken(bnOrdinalHeading[1])) {
+        flushActive();
+        const secNum = `${bnOrdinalHeading[2]} ${bnOrdinalHeading[1]}`;
+        const split = splitInlineSectionHeadingAndBody(bnOrdinalHeading[3] ?? '');
+        const secTitle = split.title || secNum;
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: secNum,
+          sectionTitle: secTitle.slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : [],
+        };
+        continue;
+      }
+
+      const enSecNum = matchLine.match(EN_SECTION_NUMBERED_REGEX);
       if (enSecNum && isValidStatutorySectionToken(enSecNum[1])) {
         flushActive();
         const split = splitInlineSectionHeadingAndBody(enSecNum[2]);
@@ -1429,7 +1502,7 @@ export function parseExtractedLegalPages(
         continue;
       }
 
-      const bnSecNum = line.match(BN_SECTION_NUMBERED_REGEX);
+      const bnSecNum = matchLine.match(BN_SECTION_NUMBERED_REGEX);
       if (
         bnSecNum &&
         isValidStatutorySectionToken(bnSecNum[1]) &&
@@ -1462,7 +1535,7 @@ export function parseExtractedLegalPages(
       const effectiveLines =
         sec.lines.length > 0
           ? sec.lines
-          : sec.sectionTitle !== sec.sectionNumber && sec.sectionTitle.length >= 12
+          : sec.sectionTitle !== sec.sectionNumber && sec.sectionTitle.length >= 5
           ? [sec.sectionTitle]
           : [];
       const { contentBangla, contentEnglish } = splitLineLanguages(effectiveLines);
