@@ -19,6 +19,10 @@ import {
 } from '../services/apiClient';
 import type { AssistantMoreGuidanceDetails } from '../utils/assistantStreaming';
 import {
+  formatStatuteDocumentDisplayName,
+  formatStatuteSectionHeading,
+} from '../utils/citationVerification';
+import {
   AssistantApiError,
   createInFlightSubmissionGuard,
   FRIENDLY_GENERIC_AI_ERROR_MESSAGE,
@@ -69,6 +73,7 @@ interface AiAssistantPageProps {
   onLanguageChange: (lang: Language) => void;
   occupation?: string;
   isFirebaseAuthenticated: boolean;
+  isAdmin?: boolean;
   userLabel: string;
   prefilledPrompt?: string | null;
   onConsumePrefilledPrompt?: () => void;
@@ -132,6 +137,7 @@ function ThreeStageAssistantCard({
   onQuickPrompt,
   isLoading,
   isStreamingMessage,
+  isAdmin,
   onLoadMoreGuidance,
 }: {
   structured: ThreeStageAiResponse;
@@ -140,6 +146,7 @@ function ThreeStageAssistantCard({
   onQuickPrompt: (q: string) => void;
   isLoading: boolean;
   isStreamingMessage?: boolean;
+  isAdmin?: boolean;
   onLoadMoreGuidance?: () => Promise<AssistantMoreGuidanceDetails | void>;
 }) {
   const [expandedMore, setExpandedMore] = useState(false);
@@ -246,59 +253,77 @@ function ThreeStageAssistantCard({
             <p className="text-xs font-semibold text-navy-900">
               Statutory Basis (Quoted Law Kept Separate from Explanation)
             </p>
-            {structured.stage2Analyze.statutoryBasis.map((basis, idx) => (
-              <div
-                key={idx}
-                className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-mono font-semibold text-navy-900">
-                      {basis.sectionNumber}
-                      {basis.subsection ? ` ${basis.subsection}` : ''} ·{' '}
-                      {basis.chapterLabel}
+            {structured.stage2Analyze.statutoryBasis.map((basis, idx) => {
+              const displayHeading = formatStatuteSectionHeading(basis);
+              const displayDocTitle = formatStatuteDocumentDisplayName(
+                basis.actName
+              );
+              const hasVerificationMeta = Boolean(
+                basis.sectionId ||
+                  basis.documentId ||
+                  typeof basis.sourcePage === 'number' ||
+                  basis.actName
+              );
+              return (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-semibold text-navy-900">
+                        {displayHeading}
+                      </span>
+                      <p className="mt-0.5 text-[11px] font-medium text-slate-600">
+                        {displayDocTitle} ·{' '}
+                        {basis.sourceType === 'verified_statute'
+                          ? 'Verified'
+                          : 'Demonstration'}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        basis.sourceType === 'verified_statute'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {basis.sourceType === 'verified_statute'
+                        ? 'Verified'
+                        : 'Demonstration Excerpt'}
                     </span>
-                    {(basis.actName ||
-                      typeof basis.sourcePage === 'number' ||
-                      basis.sectionId ||
-                      basis.documentId) && (
-                      <p className="mt-0.5 text-[11px] text-slate-500">
+                  </div>
+                  <blockquote className="mt-2 border-l-2 border-blue-700 pl-2.5 font-serif text-xs italic leading-relaxed text-slate-700">
+                    &ldquo;{basis.quotedText}&rdquo;
+                  </blockquote>
+                  <p className="mt-1.5 text-xs text-slate-700">
+                    <span className="font-semibold text-navy-900">
+                      Why this matters:{' '}
+                    </span>
+                    {basis.relevanceNote}
+                  </p>
+                  {isAdmin && hasVerificationMeta && (
+                    <details className="mt-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-600">
+                      <summary className="cursor-pointer font-medium text-slate-700">
+                        Source details (for verification)
+                      </summary>
+                      <p className="mt-1 font-mono text-[11px] text-slate-500">
                         {[
-                          basis.actName,
+                          basis.sectionId ? `Section ID: ${basis.sectionId}` : '',
+                          basis.documentId ? `Doc ID: ${basis.documentId}` : '',
                           typeof basis.sourcePage === 'number'
                             ? `Page ${basis.sourcePage}`
                             : '',
-                          basis.sectionId ? `Section ID: ${basis.sectionId}` : '',
-                          basis.documentId ? `Doc ID: ${basis.documentId}` : '',
+                          basis.actName ? `Source: ${basis.actName}` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
-                    )}
-                  </div>
-                  <span
-                    className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                      basis.sourceType === 'verified_statute'
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : 'bg-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {basis.sourceType === 'verified_statute'
-                      ? 'Verified Statute'
-                      : 'Demonstration Excerpt'}
-                  </span>
+                    </details>
+                  )}
                 </div>
-                <blockquote className="mt-2 border-l-2 border-blue-700 pl-2.5 font-serif text-xs italic leading-relaxed text-slate-700">
-                  &ldquo;{basis.quotedText}&rdquo;
-                </blockquote>
-                <p className="mt-1.5 text-xs text-slate-700">
-                  <span className="font-semibold text-navy-900">
-                    Why this matters:{' '}
-                  </span>
-                  {basis.relevanceNote}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -306,7 +331,6 @@ function ThreeStageAssistantCard({
           structured.stage2Analyze.statutoryBasis.length === 0 &&
           Boolean(structured.stage2Analyze.uncertaintyAndGaps?.trim()) && (
             <p className="mt-3 rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs leading-relaxed text-amber-900">
-              <span className="font-semibold">What Is Uncertain / Missing: </span>
               {structured.stage2Analyze.uncertaintyAndGaps}
             </p>
           )}
@@ -469,6 +493,7 @@ export function AiAssistantPage({
   onLanguageChange,
   occupation,
   isFirebaseAuthenticated,
+  isAdmin = false,
   userLabel,
   prefilledPrompt,
   onConsumePrefilledPrompt,
@@ -1089,6 +1114,7 @@ export function AiAssistantPage({
                           onQuickPrompt={(q) => setInputText(q)}
                           isLoading={isLoading}
                           isStreamingMessage={message.id === streamingMessageId}
+                          isAdmin={isAdmin}
                           onLoadMoreGuidance={() =>
                             handleLazyLoadMoreGuidance(
                               activeSession.id,

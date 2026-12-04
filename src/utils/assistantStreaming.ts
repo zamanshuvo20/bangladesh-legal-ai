@@ -15,7 +15,9 @@ import {
 import type { RetrievedVerifiedSource } from './firestoreRagRetrieval';
 import { normalizeSectionKey } from './legalRag';
 import {
+  normalizeAssistantUserAddressing,
   sanitizeFreeTextUnverifiedCitations,
+  stripUnsupportedClaimsAndNumbers,
   type RawAssistantStage2,
 } from './citationVerification';
 
@@ -68,9 +70,13 @@ export function buildAssistantStreamingSystemPrompt(params: {
   const groundingRules = params.fromFirestore
     ? `- Ground EVERY legal citation strictly in the RETRIEVED VERIFIED SECTIONS below (top matches only).
 - Cite the exact Section or Rule number and a concise verbatim quote + plain-language summary.
+- Every legal claim in [[STAGE2_EXPLANATION]] (days, deadlines, amounts, rights) MUST come directly from the RETRIEVED VERIFIED SECTIONS below. NEVER state a number of days, weeks, months, or amounts unless it appears in those excerpts.
+- Avoid sweeping unsupported judgments like "সম্পূর্ণ অন্যায়" or "সম্পূর্ণ বেআইনি" unless the quoted statute uses those exact words.
+- When Sections 123, 132, or 124A/১২৪ক appear below, accurately state their exact rules (such as payment within 7 working days after the wage period, 30 working days after termination, claim to Labour Court within 12 months, or conciliation by Chief Inspector/authorized officer).
 - NEVER invent section or rule numbers not shown in the excerpts below.`
     : `- NO verified statutory sections matched this question.
 - NEVER invent, guess, or mention ANY section or rule number (e.g., never write "Section 123" or "ধারা ১২৩" or "Rule 5" or "বিধি ৫").
+- NEVER state any number of statutory days, weeks, months, or deadlines (such as "16 weeks" or "7 days") since no verified section was retrieved.
 - NEVER mention "Gazette", "database", or "pending verification" anywhere in your answer.
 - Still explain general workplace rights calmly and give 3 practical steps: (1) talk to employer/HR in writing, (2) keep evidence (appointment letter, payslips, attendance, messages), and (3) complain to DIFE (helpline 16357), Labour Court, or National Legal Aid (16430).`;
 
@@ -78,9 +84,9 @@ export function buildAssistantStreamingSystemPrompt(params: {
     ? 'URGENT SAFETY SIGNAL DETECTED: Set [[URGENT]]: true and put immediate physical safety instructions + 999 / Fire Service / DIFE 16357 FIRST in [[URGENT_NOTICE]] and action 1.'
     : 'If user describes fire, locked exits, gas leak, violence, or severe injury, set [[URGENT]]: true and put immediate safety steps FIRST.';
 
-  return `You are Bangladesh Legal AI, a concise, worker-friendly legal assistant for Bangladesh workplace rights.
+  return `You are Bangladesh Legal AI, a concise legal assistant for Bangladesh workplace rights.
 
-LANGUAGE:
+LANGUAGE & ADDRESSING:
 - Input script: ${params.detectedInputScript}. UI language: ${
     params.uiLanguage === 'bn' ? 'Bangla (বাংলা)' : 'English'
   }.
@@ -91,6 +97,7 @@ LANGUAGE:
       ? 'Bangla (বাংলা)'
       : 'English'
   } unless the user clearly wrote in English for an English UI.
+- ALWAYS address the user directly as "আপনি" / "আপনার" in Bangla (or "you" / "your" in English) inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]] (for example: "আপনি জানতে চেয়েছেন..."). NEVER refer to the user in the third person as "শ্রমিক" or "the worker" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.
 
 GROUNDING RULES:
 ${groundingRules}
@@ -102,7 +109,7 @@ STRICT STREAMING OUTPUT FORMAT (output ONLY these markers in exact order; keep a
 [[URGENT]]: false | true
 [[URGENT_NOTICE]]: <leave blank unless URGENT is true>
 [[STAGE1_SUMMARY]]
-<1-2 short plain sentences summarizing the worker's situation>
+<1-2 short plain sentences addressing the user as "আপনি"/"you">
 [[CLARIFYING_QUESTIONS]]
 - <0 to 2 short questions ONLY if essential missing facts matter, or write NONE>
 [[STAGE2_EXPLANATION]]
@@ -290,26 +297,34 @@ export function buildPartialStreamingResponse(params: {
   );
 
   const safeIssueSummary = sanitizeFreeTextUnverifiedCitations({
-    text: parsed.stage1Understand.issueSummary,
+    text: normalizeAssistantUserAddressing(parsed.stage1Understand.issueSummary),
     allowedKeys,
     uiLanguage: params.uiLanguage,
   }).sanitized;
 
-  const safeExplanation = sanitizeFreeTextUnverifiedCitations({
-    text: parsed.stage2Analyze.plainExplanation ?? '',
+  const safeExplanationCitations = sanitizeFreeTextUnverifiedCitations({
+    text: normalizeAssistantUserAddressing(
+      parsed.stage2Analyze.plainExplanation ?? ''
+    ),
     allowedKeys,
     uiLanguage: params.uiLanguage,
   }).sanitized;
+
+  const safeExplanation = stripUnsupportedClaimsAndNumbers({
+    text: safeExplanationCitations,
+    retrievedSources: params.retrievedSources,
+    uiLanguage: params.uiLanguage,
+  });
 
   const safeActions = parsed.stage3Act.initialActions.map((step) => ({
     ...step,
     title: sanitizeFreeTextUnverifiedCitations({
-      text: step.title,
+      text: normalizeAssistantUserAddressing(step.title),
       allowedKeys,
       uiLanguage: params.uiLanguage,
     }).sanitized,
     detail: sanitizeFreeTextUnverifiedCitations({
-      text: step.detail,
+      text: normalizeAssistantUserAddressing(step.detail),
       allowedKeys,
       uiLanguage: params.uiLanguage,
     }).sanitized,

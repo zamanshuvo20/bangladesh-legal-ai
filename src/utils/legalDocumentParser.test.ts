@@ -334,26 +334,29 @@ test('parseExtractedLegalPages detects Bangla chapters 1 through 21 (including C
   assert.equal(numericParsed.sections[0].sectionNumber, 'ধারা ১৭৬');
 });
 
-test('parseExtractedLegalPages detects Gazette inline sections, OCR dari variations (space/dot/pipe), subsections, and ignores year false-positives', () => {
+test('parseExtractedLegalPages detects Gazette inline sections (including ৷ and 162[১২৪ক।), subsections, ignores cross-references/year/. and | list items, and flags out-of-order sections', () => {
   const ocrPageText = [
-    'প্রথম অধ্যায়',
-    'প্রারম্ভিক',
     '১। সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।—(১) এই আইন বাংলাদেশ শ্রম আইন, ২০০৬ নামে অভিহিত হইবে।',
     '(২) ইহা সমগ্র বাংলাদেশে প্রযোজ্য হইবে।',
     '(ক) কারখানা ও প্রতিষ্ঠানে কার্যকর হইবে।',
+    'ধারা ২(৪৫) এ বর্ণিত সংজ্ঞা প্রযোজ্য হইবে।',
     '২ক। কতিপয় সংজ্ঞা . শ্রমিক ও মালিক সংক্রান্ত বিধান।',
     'কোনো ব্যক্তি মজুরির বিনিময়ে নিয়োজিত হইলে শ্রমিক গণ্য হইবেন।',
     '২০০৬। সালে প্রণীত এই বিধান কার্যকর থাকিবে।',
-    '১৭ । অতিরিক্ত কর্মঘণ্টা ও ভাতা',
-    'কোনো শ্রমিক নির্ধারিত সময়ের অধিক কাজ করিবেন না।',
-    '১৮. সাপ্তাহিক ছুটি সংক্রান্ত বিধান',
-    'প্রতিটি কারখানায় শ্রমিকের সাপ্তাহিক ছুটি নিশ্চিত করিতে হইবে।',
-    '১৯| ক্ষতিপূরণ ও নিরাপত্তা',
-    'দুর্ঘটনাজনিত কারণে শ্রমিক ক্ষতিপূরণ প্রাপ্য হইবেন।',
+    '১৭ ৷ অতিরিক্ত কর্মঘণ্টা ও ভাতা।',
+    'ধারা ১২১ এর অধীন দায়িত্ব নির্ধারিত হইবে।',
+    '১৮. সাপ্তাহিক ছুটি সংক্রান্ত তালিকা আইটেম',
+    '১৯| ক্ষতিপূরণ সংক্রান্ত তালিকা আইটেম',
+    '162[১২৪ক। নির্ধারিত সময়ের মধ্যে মজুরি পরিশোধ।',
+    'মালিক মজুরি পরিশোধ না করিলে মহাপরিদর্শক বরাবর আবেদন করা যাইবে।',
+    '১২০। পূর্বের ক্রমবহির্ভূত ধারা পরীক্ষামূলক পাঠ্য।',
+    'এই ধারাটি ক্রম অনুযায়ী ১২৪ক এর পূর্বে আসার কথা ছিল।',
   ].join('\n');
 
   const parsed = parseExtractedLegalPages([{ pageNumber: 3, text: ocrPageText }]);
   assert.equal(parsed.sections.length, 5);
+  assert.equal(parsed.sections[0].chapterNumber, '');
+  assert.equal(parsed.sections[0].chapterTitle, '');
   assert.equal(parsed.sections[0].sectionNumber, 'ধারা ১');
   assert.equal(parsed.sections[0].sectionTitle, 'সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।');
   assert.match(parsed.sections[0].contentBangla, /\(১\) এই আইন/);
@@ -361,15 +364,22 @@ test('parseExtractedLegalPages detects Gazette inline sections, OCR dari variati
   assert.equal(parsed.sections[0].subsections?.[0].marker, '(১)');
   assert.equal(parsed.sections[0].subsections?.[2].marker, '(ক)');
 
-  // Year '২০০৬।' must NOT become ধারা ২০০৬
+  // Cross-references and '.'/'|' list items and years must NOT become sections
   assert.equal(
-    parsed.sections.some((s) => s.sectionNumber === 'ধারা ২০০৬'),
+    parsed.sections.some((s) =>
+      ['ধারা ২০০৬', 'ধারা ২', 'ধারা ১৮', 'ধারা ১৯', 'ধারা ১২১'].includes(
+        s.sectionNumber
+      )
+    ),
     false
   );
   assert.equal(parsed.sections[1].sectionNumber, 'ধারা ২ক');
   assert.equal(parsed.sections[2].sectionNumber, 'ধারা ১৭');
-  assert.equal(parsed.sections[3].sectionNumber, 'ধারা ১৮');
-  assert.equal(parsed.sections[4].sectionNumber, 'ধারা ১৯');
+  assert.equal(parsed.sections[3].sectionNumber, 'ধারা ১২৪ক');
+  assert.equal(parsed.sections[4].sectionNumber, 'ধারা ১২০');
+  assert.equal(parsed.sections[4].isOutOfOrder, true);
+  assert.ok(parsed.sections[4].orderWarning);
+  assert.equal(parsed.outOfOrderWarnings.length, 1);
 
   const standaloneSubsecs = extractSubsectionsFromSectionText(
     '(১) প্রথম উপধারা।\n(২) দ্বিতীয় উপধারা।'

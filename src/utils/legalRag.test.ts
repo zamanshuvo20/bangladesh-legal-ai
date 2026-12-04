@@ -111,4 +111,96 @@ test('rankLegalContextItems retrieves relevant Banglish matches, prioritizes ver
   );
   assert.equal(missingSec.ranked.length, 0);
   assert.equal(normalizeSectionKey('ধারা ১২৩ক'), '123ক');
+  assert.equal(normalizeSectionKey('158[\u200B১২৩]'), '123');
 });
+
+test('Scenario 1-3 retrieval: Banglish unpaid wage retrieves 123/132/124ক, direct ধারা ১২৩ matches directly, and missing maternity returns empty instead of generic leave', () => {
+  const verifiedCorpus: RagCandidateItem[] = [
+    {
+      id: 'v-115',
+      sectionId: 'v-115',
+      sourceDocumentId: 'doc-bla',
+      actName: 'Bangladesh Labour Act, 2006',
+      sectionNumber: 'ধারা ১১৫',
+      chapterLabel: 'নবম অধ্যায়: কর্মঘণ্টা ও ছুটি',
+      title: 'নৈমিত্তিক ছুটি',
+      textEn: 'Every worker shall be entitled to casual leave with full wages for ten days in a calendar year.',
+      textBn: 'প্রত্যেক শ্রমিক প্রতি পঞ্জিকা বর্ষে পূর্ণ মজুরিসহ ১০ দিন নৈমিত্তিক ছুটি পাইবেন।',
+      keywords: ['নৈমিত্তিক ছুটি', 'casual leave'],
+      sourceType: 'verified_statute',
+      sourcePage: 50,
+    },
+    {
+      id: 'v-123',
+      sectionId: 'v-123',
+      sourceDocumentId: 'doc-bla',
+      actName: 'Bangladesh Labour Act, 2006',
+      sectionNumber: '158[১২৩',
+      chapterLabel: 'দশম অধ্যায়: মজুরী ও উহার পরিশোধ',
+      title: 'মজুরী পরিশোধের সময়',
+      textEn: 'Wages shall be paid before the expiry of the seventh working day after the last day of the wage period.',
+      textBn: 'মজুরীকাল শেষ হইবার পরবর্তী সপ্তম কর্মদিবসের মধ্যে মজুরী পরিশোধ করিতে হইবে।',
+      keywords: ['মজুরী', 'পরিশোধ', 'মজুরীকাল', 'কর্মদিবস'],
+      sourceType: 'verified_statute',
+      sourcePage: 54,
+    },
+    {
+      id: 'v-124a',
+      sectionId: 'v-124a',
+      sourceDocumentId: 'doc-bla',
+      actName: 'Bangladesh Labour Act, 2006',
+      sectionNumber: 'ধারা ১২৪ক',
+      chapterLabel: 'দশম অধ্যায়: মজুরী ও উহার পরিশোধ',
+      title: 'বকেয়া মজুরি সংক্রান্ত বিরোধ নিষ্পত্তির জন্য মহাপরিদর্শকের নিকট আবেদন',
+      textEn: 'Application to Chief Inspector for settlement of disputes regarding unpaid wages.',
+      textBn: 'বকেয়া মজুরি পরিশোধ না হইলে মহাপরিদর্শকের নিকট আবেদন করা যাইবে।',
+      keywords: ['বকেয়া', 'মজুরি', 'মহাপরিদর্শক'],
+      sourceType: 'verified_statute',
+      sourcePage: 55,
+    },
+    {
+      id: 'v-132',
+      sectionId: 'v-132',
+      sourceDocumentId: 'doc-bla',
+      actName: 'Bangladesh Labour Act, 2006',
+      sectionNumber: 'ধারা ১৩২',
+      chapterLabel: 'দশম অধ্যায়: মজুরী ও উহার পরিশোধ',
+      title: 'বেআইনী কর্তন বা মজুরী পরিশোধে বিলম্বের জন্য দাবী',
+      textEn: 'Claims arising out of deductions from wages or delay in payment of wages before the Labour Court.',
+      textBn: 'মজুরী পরিশোধে বিলম্ব বা কর্তনের জন্য শ্রম আদালতে দাবী পেশ করা যাইবে।',
+      keywords: ['বিলম্ব', 'দাবী', 'শ্রম আদালত', 'মজুরী'],
+      sourceType: 'verified_statute',
+      sourcePage: 58,
+    },
+  ];
+
+  // Scenario 1: Banglish unpaid salary
+  const wageRes = rankLegalContextItems(
+    'Amar boss 3 mash beton dey na, ki korbo?',
+    verifiedCorpus,
+    5
+  );
+  const wageKeys = wageRes.ranked.map((r) => normalizeSectionKey(r.sectionNumber));
+  assert.ok(wageKeys.includes('123'));
+  assert.ok(wageKeys.includes('132'));
+  assert.ok(wageKeys.includes('124ক'));
+  assert.equal(wageKeys.includes('115'), false);
+
+  // Scenario 2: Direct section query in Bangla with footnote marker on corpus item
+  const directRes = rankLegalContextItems(
+    'ধারা ১২৩ সহজ বাংলায় বুঝাও',
+    verifiedCorpus,
+    5
+  );
+  assert.equal(directRes.ranked.length, 1);
+  assert.equal(directRes.ranked[0].id, 'v-123');
+
+  // Scenario 3: Maternity query when NO maternity section is in corpus must NOT match Casual Leave (115) via generic "leave"
+  const maternityRes = rankLegalContextItems(
+    'Maternity leave koto din?',
+    verifiedCorpus,
+    5
+  );
+  assert.equal(maternityRes.ranked.length, 0);
+});
+

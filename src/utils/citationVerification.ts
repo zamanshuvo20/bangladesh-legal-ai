@@ -6,6 +6,7 @@ import type { RetrievedVerifiedSource } from './firestoreRagRetrieval.ts';
 import {
   normalizeDigitsToAscii,
   normalizeSectionKey,
+  sectionKeysMatch,
 } from './legalRag.ts';
 
 export interface RawAssistantStage2 {
@@ -51,6 +52,252 @@ export interface VerifiedAssistantOutput {
   auditReport: CitationAuditReport;
 }
 
+const ASCII_TO_BANGLA_DIGITS: Record<string, string> = {
+  '0': '০',
+  '1': '১',
+  '2': '২',
+  '3': '৩',
+  '4': '৪',
+  '5': '৫',
+  '6': '৬',
+  '7': '৭',
+  '8': '৮',
+  '9': '৯',
+};
+
+const ASCII_TO_BANGLA_SUFFIX: Record<string, string> = {
+  a: 'ক',
+  b: 'খ',
+  c: 'গ',
+  d: 'ঘ',
+  e: 'ঙ',
+  f: 'চ',
+  g: 'ছ',
+  h: 'জ',
+};
+
+export function toBanglaDigits(input: string): string {
+  return (input || '').replace(/[0-9]/g, (d) => ASCII_TO_BANGLA_DIGITS[d] ?? d);
+}
+
+/**
+ * Formats document title for user-facing Statutory Basis cards.
+ * Never exposes raw upload filenames for Bangladesh Labour Act, 2006.
+ */
+export function formatStatuteDocumentDisplayName(actName?: string): string {
+  const raw = (actName || '').trim();
+  if (
+    !raw ||
+    /bangladesh\s+labou?r\s+act|বাংলাদেশ\s+শ্রম\s+আইন|gazette|compressed|merged|ocr|\.pdf|upload/i.test(
+      raw
+    )
+  ) {
+    return 'বাংলাদেশ শ্রম আইন, ২০০৬';
+  }
+  return raw;
+}
+
+/**
+ * Formats section + chapter heading cleanly for Statutory Basis cards:
+ * e.g. "ধারা ১২৩ · দশম অধ্যায়: মজুরী ও উহার পরিশোধ" or "ধারা ১২৩" when chapter is unknown.
+ * Never emits bogus "Chapter I" or "-" placeholders.
+ */
+export function formatStatuteSectionHeading(
+  basis: Pick<AiStatutoryBasis, 'sectionNumber' | 'chapterLabel' | 'subsection'>
+): string {
+  const canonicalKey = normalizeSectionKey(basis.sectionNumber || '');
+  let sectionDisplay = (basis.sectionNumber || '').trim();
+  if (canonicalKey.startsWith('rule:')) {
+    const numPart = canonicalKey.slice(5);
+    const bnNum = toBanglaDigits(numPart).replace(
+      /[a-h]$/i,
+      (ch) => ASCII_TO_BANGLA_SUFFIX[ch.toLowerCase()] ?? ch
+    );
+    sectionDisplay = `বিধি ${bnNum}`;
+  } else if (canonicalKey) {
+    const bnNum = toBanglaDigits(canonicalKey).replace(
+      /[a-h]$/i,
+      (ch) => ASCII_TO_BANGLA_SUFFIX[ch.toLowerCase()] ?? ch
+    );
+    sectionDisplay = `ধারা ${bnNum}`;
+  }
+
+  const subPart = (basis.subsection || '').trim();
+  const sectionWithSub = subPart ? `${sectionDisplay} ${subPart}` : sectionDisplay;
+
+  let chapter = (basis.chapterLabel || '').normalize('NFC').trim();
+  const secIntMatch = normalizeDigitsToAscii(canonicalKey).match(/(\d+)/);
+  const secInt = secIntMatch ? Number(secIntMatch[1]) : null;
+  if (
+    !chapter ||
+    /^[-—–.\s]+$/.test(chapter) ||
+    /^(?:unknown|none|n\/a|document)$/i.test(chapter) ||
+    (/^chapter\s+i(?:\s+preliminary)?$/i.test(chapter) &&
+      (secInt === null || secInt > 10))
+  ) {
+    chapter = '';
+  }
+
+  if (chapter) {
+    return `${sectionWithSub} · ${chapter}`;
+  }
+  return sectionWithSub;
+}
+
+/**
+ * Ensures assistant prose addresses the user directly as "আপনি" / "আপনার"
+ * (or "you" / "your" in English), never referring to the user in third person
+ * as "শ্রমিক" or "the worker". Never call this on quoted statute text.
+ */
+export function normalizeAssistantUserAddressing(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/শ্রমিক\s+জানতে\s+চেয়েছেন/g, 'আপনি জানতে চেয়েছেন')
+    .replace(/শ্রমিক\s+জানতে\s+চেয়েছেন/g, 'আপনি জানতে চেয়েছেন')
+    .replace(/শ্রমিক\s+জানিয়েছেন/g, 'আপনি জানিয়েছেন')
+    .replace(/শ্রমিক\s+জানিয়েছেন/g, 'আপনি জানিয়েছেন')
+    .replace(/শ্রমিক\s+বলেছেন/g, 'আপনি বলেছেন')
+    .replace(/শ্রমিক\s+উল্লেখ\s+করেছেন/g, 'আপনি উল্লেখ করেছেন')
+    .replace(/শ্রমিক\s+অভিযোগ\s+করেছেন/g, 'আপনি জানিয়েছেন')
+    .replace(/(?:একজন\s+)?শ্রমিক\s+হিসেবে/g, 'আপনার ক্ষেত্রে')
+    .replace(/(?:সংশ্লিষ্ট|উক্ত|অভিযোগকারী)\s+শ্রমিক(?:ের)?/g, 'আপনার')
+    .replace(/শ্রমিকের\s+(বেতন|মজুরি|মজুরী|চাকরি|ছুটি|অধিকার|বকেয়া|বকেয়া|সমস্যা|ক্ষেত্রে|পাওনা|কাজ)/g, 'আপনার $1')
+    .replace(/শ্রমিককে(?=$|[\s.,;:!?()[\]।|—–\-/'"])/g, 'আপনাকে')
+    .replace(/শ্রমিকের(?=$|[\s.,;:!?()[\]।|—–\-/'"])/g, 'আপনার')
+    .replace(/(^|[।\n.!?]\s*)শ্রমিক\s+/g, '$1আপনি ')
+    .replace(/\b[Tt]he worker is asking\b/g, 'You are asking')
+    .replace(/\b[Tt]he worker asks\b/g, 'You ask')
+    .replace(/\b[Tt]he worker says\b/g, 'You say')
+    .replace(/\b[Tt]he worker states\b/g, 'You state')
+    .replace(/\bthe worker's\b/g, 'your')
+    .replace(/\bThe worker's\b/g, 'Your')
+    .replace(/\bfor the worker\b/g, 'for you')
+    .replace(/\bthe worker\b/g, 'you')
+    .replace(/\bThe worker\b/g, 'You');
+}
+
+const WORD_NUMBER_MAP: Array<{ pattern: RegExp; num: string }> = [
+  { pattern: /\b(one|first)\b|এক(?:টি|বার)?(?=\s)/gi, num: '1' },
+  { pattern: /\b(two|twice|double)\b|দুই|দ্বিগুণ/gi, num: '2' },
+  { pattern: /\bthree\b|তিন/gi, num: '3' },
+  { pattern: /\bfour\b|চার/gi, num: '4' },
+  { pattern: /\bfive\b|পাঁচ/gi, num: '5' },
+  { pattern: /\bsix\b|ছয়|ছয়/gi, num: '6' },
+  { pattern: /\b(seven|seventh)\b|সাত|সপ্তম/gi, num: '7' },
+  { pattern: /\beight\b|আট/gi, num: '8' },
+  { pattern: /\bten\b|দশ/gi, num: '10' },
+  { pattern: /\btwelve\b|বারো|বার/gi, num: '12' },
+  { pattern: /\bfourteen\b|চৌদ্দ/gi, num: '14' },
+  { pattern: /\bsixteen\b|ষোল/gi, num: '16' },
+  { pattern: /\bthirty\b|ত্রিশ/gi, num: '30' },
+  { pattern: /\bsixty\b|ষাট/gi, num: '60' },
+  { pattern: /\bone hundred(?: and)? twenty\b|একশত\s*বিশ/gi, num: '120' },
+];
+
+function extractAllowedNumbersFromSources(
+  retrievedSources: RetrievedVerifiedSource[]
+): Set<string> {
+  const allowed = new Set<string>(['2006', '999', '16357', '16430']);
+  const corpus = retrievedSources
+    .map((s) => `${s.sectionNumber} ${s.title} ${s.textEn} ${s.textBn}`)
+    .join(' ');
+  const asciiCorpus = normalizeDigitsToAscii(corpus.normalize('NFC'));
+  for (const m of asciiCorpus.matchAll(/\b\d+\b/g)) {
+    allowed.add(m[0]);
+  }
+  for (const entry of WORD_NUMBER_MAP) {
+    if (entry.pattern.test(corpus)) {
+      allowed.add(entry.num);
+    }
+    entry.pattern.lastIndex = 0;
+  }
+  return allowed;
+}
+
+/**
+ * Strips unsupported legal duration/deadline/amount numbers and sweeping
+ * unsupported judgments ("সম্পূর্ণ অন্যায়", "সম্পূর্ণ বেআইনি") from Stage 2 explanation
+ * unless explicitly supported by retrievedSources.
+ */
+export function stripUnsupportedClaimsAndNumbers(params: {
+  text: string;
+  retrievedSources: RetrievedVerifiedSource[];
+  uiLanguage: 'en' | 'bn';
+}): string {
+  const raw = (params.text || '').normalize('NFC');
+  if (!raw.trim()) return '';
+
+  const corpusCombined = params.retrievedSources
+    .map((s) => `${s.textEn}\n${s.textBn}`)
+    .join('\n')
+    .normalize('NFC');
+
+  let updated = raw;
+
+  // Remove sweeping unsupported judgment labels unless verbatim in retrieved text
+  const judgmentChecks: Array<{ regex: RegExp; literal: string; fallback: string }> = [
+    {
+      regex: /সম্পূর্ণ\s*(?:অন্যায়|অন্যায়|বেআইনি|বেআইনী|অবৈধ)/g,
+      literal: 'সম্পূর্ণ অন্যায়',
+      fallback: 'আইনগতভাবে পর্যালোচনাযোগ্য',
+    },
+    {
+      regex: /\b(?:completely|totally|100%)\s+(?:illegal|unlawful|unfair)\b/gi,
+      literal: 'completely illegal',
+      fallback: 'subject to labour law review',
+    },
+  ];
+  for (const jc of judgmentChecks) {
+    if (!corpusCombined.toLowerCase().includes(jc.literal.toLowerCase())) {
+      updated = updated.replace(jc.regex, jc.fallback);
+    }
+  }
+
+  const allowedNumbers = extractAllowedNumbersFromSources(params.retrievedSources);
+  const replacementPeriod =
+    params.uiLanguage === 'bn'
+      ? 'নির্ধারিত সময়সীমা'
+      : 'the applicable statutory period';
+
+  // Scrub numeric duration / amount claims not backed by retrieved verified sections
+  const durationRegex =
+    /([0-9০-৯]+)\s*(?:টি|টা|দিন(?:ের|ে)?|কর্মদিবস(?:ের|ে)?|সপ্তাহ(?:ের|ে)?|মাস(?:ের|ে)?|বছর(?:ের|ে)?|বৎসর(?:ের|ে)?|ঘণ্টা(?:র|য়|য়)?|টাকা(?:র|য়|য়)?|%|working\s+days?|days?|weeks?|months?|years?|hours?|taka|percent)(?=$|[\s.,;:!?()[\]।|—–\-/'"])/gi;
+
+  updated = updated.replace(durationRegex, (fullMatch, numRaw: string) => {
+    const asciiNum = normalizeDigitsToAscii(numRaw);
+    if (params.retrievedSources.length === 0) {
+      return replacementPeriod;
+    }
+    if (allowedNumbers.has(asciiNum)) {
+      return fullMatch;
+    }
+    return replacementPeriod;
+  });
+
+  // Also strip Bangla/English written-word duration claims when no verified section backs them
+  const wordDurationRegex =
+    /(?:^|[\s(])((?:এক|দুই|তিন|চার|পাঁচ|ছয়|ছয়|সাত|আট|দশ|বারো|চৌদ্দ|ষোল|ত্রিশ|ষাট|eight|ten|twelve|fourteen|sixteen|thirty|sixty|seven)\s+(?:দিন(?:ের|ে)?|কর্মদিবস(?:ের|ে)?|সপ্তাহ(?:ের|ে)?|মাস(?:ের|ে)?|বছর(?:ের|ে)?|বৎসর(?:ের|ে)?|days?|working\s+days?|weeks?|months?|years?))(?=$|[\s.,;:!?()[\]।|—–\-/'"])/gi;
+
+  updated = updated.replace(wordDurationRegex, (fullMatch, phrase: string) => {
+    if (params.retrievedSources.length === 0) {
+      return fullMatch.replace(phrase, replacementPeriod);
+    }
+    for (const entry of WORD_NUMBER_MAP) {
+      entry.pattern.lastIndex = 0;
+      if (entry.pattern.test(phrase)) {
+        entry.pattern.lastIndex = 0;
+        if (allowedNumbers.has(entry.num)) {
+          return fullMatch;
+        }
+        return fullMatch.replace(phrase, replacementPeriod);
+      }
+    }
+    return fullMatch;
+  });
+
+  return updated.replace(/\s{2,}/g, ' ').trim();
+}
+
 function normalizeForMatch(text: string): string {
   return normalizeDigitsToAscii((text || '').normalize('NFC'))
     .toLowerCase()
@@ -93,6 +340,16 @@ export function extractSectionCitationsFromText(
   const bnRegex =
     /ধারা\s+([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)/g;
   for (const m of normalized.matchAll(bnRegex)) {
+    const rawNum = m[1]?.split('(')[0] ?? '';
+    const key = normalizeSectionKey(rawNum);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+
+  const bnReverseRegex =
+    /([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)\s*(?:নং\s*)?ধারা(?:য়|য়|র|তে|টি)?/g;
+  for (const m of normalized.matchAll(bnReverseRegex)) {
     const rawNum = m[1]?.split('(')[0] ?? '';
     const key = normalizeSectionKey(rawNum);
     if (key) {
@@ -236,14 +493,22 @@ function findMatchingRetrievedSource(
     const byDocAndNum = retrievedSources.find(
       (s) =>
         s.documentId === basis.documentId?.trim() &&
-        normalizeSectionKey(s.sectionNumber) === requestedKey
+        sectionKeysMatch(normalizeSectionKey(s.sectionNumber), requestedKey)
     );
     if (byDocAndNum) return byDocAndNum;
   }
 
-  return retrievedSources.find(
-    (s) => normalizeSectionKey(s.sectionNumber) === requestedKey
+  return retrievedSources.find((s) =>
+    sectionKeysMatch(normalizeSectionKey(s.sectionNumber), requestedKey)
   );
+}
+
+function isKeyInAllowedSet(key: string, allowedKeys: Set<string>): boolean {
+  if (allowedKeys.has(key)) return true;
+  for (const allowed of allowedKeys) {
+    if (sectionKeysMatch(key, allowed)) return true;
+  }
+  return false;
 }
 
 export function sanitizeFreeTextUnverifiedCitations(params: {
@@ -267,7 +532,7 @@ export function sanitizeFreeTextUnverifiedCitations(params: {
   const uniqueRawMatches = Array.from(
     new Set(
       matches
-        .filter((m) => !allowedKeys.has(m.canonicalKey))
+        .filter((m) => !isKeyInAllowedSet(m.canonicalKey, allowedKeys))
         .map((m) => m.rawMatch)
     )
   ).sort((a, b) => b.length - a.length);
@@ -293,6 +558,38 @@ export function buildCannotVerifyNotice(params: {
     : 'No matching legal section could be confirmed for this question; practical next steps are listed below.';
 }
 
+function buildBasisEntryFromSource(params: {
+  source: RetrievedVerifiedSource;
+  relevanceNote?: string;
+  quotedText?: string;
+  subsection?: string;
+  detectedInputScript: 'en' | 'bn' | 'banglish';
+  uiLanguage: 'en' | 'bn';
+}): AiStatutoryBasis {
+  const { source, detectedInputScript, uiLanguage } = params;
+  const fallbackNote =
+    uiLanguage === 'bn' || detectedInputScript !== 'en'
+      ? 'এই যাচাইকৃত ধারার আলোকে আপনার পরিস্থিতি পর্যালোচনা করুন।'
+      : 'Review this verified statutory provision in relation to your workplace facts.';
+
+  return {
+    sectionNumber: source.sectionNumber,
+    chapterLabel: source.chapterLabel,
+    actName: source.actName,
+    ...(source.documentId ? { documentId: source.documentId } : {}),
+    sectionId: source.sectionId,
+    ...(source.chunkId ? { chunkId: source.chunkId } : {}),
+    ...(typeof source.sourcePage === 'number'
+      ? { sourcePage: source.sourcePage }
+      : {}),
+    ...(params.subsection ? { subsection: params.subsection } : {}),
+    sourceType: 'verified_statute',
+    quotedText:
+      params.quotedText || extractVerbatimSnippet(source, detectedInputScript),
+    relevanceNote: params.relevanceNote || fallbackNote,
+  };
+}
+
 /**
  * Deterministic post-generation citation integrity gate.
  * Ensures:
@@ -300,7 +597,8 @@ export function buildCannotVerifyNotice(params: {
  * - Authoritative metadata (actName, documentId, sectionId, chunkId, sourcePage) restored from Firestore
  * - Quotes strictly match verified statutory text (distorting/fabricated quotes replaced with verbatim snippet)
  * - Unsupported subsection claims flagged
- * - Unverified section citations stripped from free-text explanations and drafts
+ * - Unverified section citations and unsupported numbers/judgments stripped from explanations
+ * - User addressed directly as "আপনি"/"you", never third-person "শ্রমিক"/"worker"
  * - Explicit "cannot verify applicable provision" notice when supporting evidence is absent
  */
 export function verifyAndSanitizeAssistantResponse(params: {
@@ -335,6 +633,7 @@ export function verifyAndSanitizeAssistantResponse(params: {
 
   const verifiedBasis: AiStatutoryBasis[] = [];
   const seenSectionIds = new Set<string>();
+  const includedSourceIds = new Set<string>();
 
   if (params.retrievedSources.length > 0) {
     for (const rawItem of params.stage2.statutoryBasis ?? []) {
@@ -364,6 +663,7 @@ export function verifyAndSanitizeAssistantResponse(params: {
         continue;
       }
       seenSectionIds.add(dedupeKey);
+      includedSourceIds.add(matchedSource.sectionId);
 
       // Verify subsection marker if explicitly cited in subsection or sectionNumber
       const citedSubsections = extractNormalizedSubsections(
@@ -399,47 +699,81 @@ export function verifyAndSanitizeAssistantResponse(params: {
       }
 
       const relevanceResult = sanitizeFreeTextUnverifiedCitations({
-        text: (rawItem.relevanceNote ?? '').trim(),
+        text: normalizeAssistantUserAddressing(
+          (rawItem.relevanceNote ?? '').trim()
+        ),
         allowedKeys,
         uiLanguage: params.uiLanguage,
       });
       auditReport.strippedFreeTextCitations.push(...relevanceResult.stripped);
 
-      verifiedBasis.push({
-        sectionNumber: matchedSource.sectionNumber,
-        chapterLabel: matchedSource.chapterLabel,
-        actName: matchedSource.actName,
-        ...(matchedSource.documentId
-          ? { documentId: matchedSource.documentId }
-          : {}),
-        sectionId: matchedSource.sectionId,
-        ...(matchedSource.chunkId ? { chunkId: matchedSource.chunkId } : {}),
-        ...(typeof matchedSource.sourcePage === 'number'
-          ? { sourcePage: matchedSource.sourcePage }
-          : {}),
-        ...(validatedSubsection ? { subsection: validatedSubsection } : {}),
-        sourceType: 'verified_statute',
-        quotedText: safeQuote,
-        relevanceNote:
-          relevanceResult.sanitized ||
-          (params.uiLanguage === 'bn'
-            ? 'এই যাচাইকৃত ধারার আলোকে আপনার পরিস্থিতি পর্যালোচনা করুন।'
-            : 'Review this verified statutory provision in relation to your workplace facts.'),
-      });
+      verifiedBasis.push(
+        buildBasisEntryFromSource({
+          source: matchedSource,
+          quotedText: safeQuote,
+          relevanceNote: relevanceResult.sanitized,
+          subsection: validatedSubsection,
+          detectedInputScript: params.detectedInputScript,
+          uiLanguage: params.uiLanguage,
+        })
+      );
+    }
+
+    // If Gemini failed to list any retrieved verified section, attach top retrieved verified sources
+    if (verifiedBasis.length === 0) {
+      for (const src of params.retrievedSources.slice(0, 3)) {
+        if (!includedSourceIds.has(src.sectionId)) {
+          includedSourceIds.add(src.sectionId);
+          verifiedBasis.push(
+            buildBasisEntryFromSource({
+              source: src,
+              detectedInputScript: params.detectedInputScript,
+              uiLanguage: params.uiLanguage,
+            })
+          );
+        }
+      }
+    } else {
+      // Ensure mandatory retrieved wage-dispute sections (123, 132, 124ক) are never omitted by LLM
+      const mandatoryWageKeys = ['123', '132', '124ক'];
+      for (const src of params.retrievedSources) {
+        if (includedSourceIds.has(src.sectionId)) continue;
+        const srcKey = normalizeSectionKey(src.sectionNumber);
+        if (mandatoryWageKeys.some((mk) => sectionKeysMatch(srcKey, mk))) {
+          includedSourceIds.add(src.sectionId);
+          verifiedBasis.push(
+            buildBasisEntryFromSource({
+              source: src,
+              detectedInputScript: params.detectedInputScript,
+              uiLanguage: params.uiLanguage,
+            })
+          );
+        }
+      }
     }
   }
 
-  // Sanitize free-text fields across Stage 1, 2, 3 so fabricated section citations cannot slip through
+  // Sanitize free-text fields across Stage 1, 2, 3 so fabricated citations,
+  // unsupported day/amount claims, and third-person "শ্রমিক" phrasing cannot slip through
   const s1Result = sanitizeFreeTextUnverifiedCitations({
-    text: params.issueSummary,
+    text: normalizeAssistantUserAddressing(params.issueSummary),
     allowedKeys,
     uiLanguage: params.uiLanguage,
   });
+  const s2ExplainRaw = normalizeAssistantUserAddressing(
+    params.stage2.plainExplanation ?? ''
+  );
   const s2ExplainResult = sanitizeFreeTextUnverifiedCitations({
-    text: params.stage2.plainExplanation ?? '',
+    text: s2ExplainRaw,
     allowedKeys,
     uiLanguage: params.uiLanguage,
   });
+  const s2HardenedExplanation = stripUnsupportedClaimsAndNumbers({
+    text: s2ExplainResult.sanitized,
+    retrievedSources: params.retrievedSources,
+    uiLanguage: params.uiLanguage,
+  });
+
   const s3DraftResult = sanitizeFreeTextUnverifiedCitations({
     text: params.stage3.communicationDraft ?? '',
     allowedKeys,
@@ -449,12 +783,12 @@ export function verifyAndSanitizeAssistantResponse(params: {
   const sanitizedActions: AiActionStep[] = params.stage3.initialActions.map(
     (step) => {
       const tRes = sanitizeFreeTextUnverifiedCitations({
-        text: step.title,
+        text: normalizeAssistantUserAddressing(step.title),
         allowedKeys,
         uiLanguage: params.uiLanguage,
       });
       const dRes = sanitizeFreeTextUnverifiedCitations({
-        text: step.detail,
+        text: normalizeAssistantUserAddressing(step.detail),
         allowedKeys,
         uiLanguage: params.uiLanguage,
       });
@@ -542,7 +876,7 @@ export function verifyAndSanitizeAssistantResponse(params: {
   return {
     stage1IssueSummary: s1Result.sanitized,
     stage2Analyze: {
-      plainExplanation: s2ExplainResult.sanitized,
+      plainExplanation: s2HardenedExplanation,
       statutoryBasis: verifiedBasis,
       uncertaintyAndGaps,
     },

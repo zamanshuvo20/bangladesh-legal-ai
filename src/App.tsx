@@ -1123,6 +1123,7 @@ export default function App() {
           onLanguageChange={setLanguage}
           occupation={userProfile?.occupation}
           isFirebaseAuthenticated={isFirebaseAuthenticated}
+          isAdmin={isAdmin}
           userLabel={
             userProfile?.displayName ||
             userProfile?.email ||

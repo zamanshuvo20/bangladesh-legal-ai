@@ -1187,7 +1187,7 @@ const BN_ORDINAL_CHAPTER_WORDS =
 const EN_CHAPTER_REGEX =
   /^(CHAPTER\s+(?:[IVXLCDM]+|\d+))\s*[:.—–-]?\s*(.*)$/i;
 const BN_CHAPTER_REGEX = new RegExp(
-  `^((?:(?:${BN_ORDINAL_CHAPTER_WORDS})|[০-৯\\d]+(?:ম|য়|য়|র্থ|ষ্ঠ|শ)?)\\s*অধ্যা(?:য়|য়)|অধ্যা(?:য়|য়)\\s*[-:—–]?\\s*(?:${BN_ORDINAL_CHAPTER_WORDS}|[০-৯\\d]+))\\s*[:।.—–-]?\\s*(.*)$`
+  `^((?:(?:${BN_ORDINAL_CHAPTER_WORDS})|[০-৯\\d]+(?:ম|য়|য়|র্থ|ষ্ঠ|শ)?)\\s*অধ্যা(?:য়|য়)|অধ্যা(?:য়|য়)\\s*[-:—–]?\\s*(?:${BN_ORDINAL_CHAPTER_WORDS}|[০-৯\\d]+))\\s*[:।\\u09F7.—–-]?\\s*(.*)$`
 );
 const EN_SECTION_WITH_PREFIX_REGEX =
   /^(?:Section|Sec\.?)\s*[-:—–]?\s*(\d+[A-Za-z]?)(?:\s*[.:—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/i;
@@ -1195,15 +1195,18 @@ const EN_RULE_WITH_PREFIX_REGEX =
   /^(?:Rules?)\s*[-:—–]?\s*(\d+[A-Za-z]?)(?:\s*[.:—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/i;
 const EN_SECTION_NUMBERED_REGEX =
   /^(\d+[A-Za-z]?)[.)]\s+([A-Z][^\n]{2,})$/;
+// Strict Bangla prefixed heading: requires terminator (।, ৷, :, ঃ) right after section number;
+// explicitly rejects cross-references like "ধারা ২(৪৫) এ ..." or "ধারা ১২১ এর অধীন ...".
 const BN_SECTION_WITH_PREFIX_REGEX =
-  /^ধারা\s*[-:—–ঃ]?\s*([০-৯\d]+[ক-হ]?)(?:\s*[।|॥.:ঃ—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/;
+  /^(?:[০-৯0-9]{1,4}\s*\[\s*)?ধারা\s*[-—–]?\s*([০-৯0-9]+[ক-হ]?)\s*[।\u09F7:ঃ]\s*(.*)$/;
 const BN_RULE_WITH_PREFIX_REGEX =
-  /^(?:বিধি|উপ-?বিধি)\s*[-:—–ঃ]?\s*([০-৯\d]+[ক-হ]?)(?:\s*[।|॥.:ঃ—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/;
+  /^(?:[০-৯0-9]{1,4}\s*\[\s*)?(?:বিধি|উপ-?বিধি)\s*[-:—–ঃ]?\s*([০-৯\d]+[ক-হ]?)\s*[।\u09F7:ঃ—–-]\s*(.*)$/;
 const BN_ORDINAL_HEADING_REGEX =
-  /^([০-৯\d]+[ক-হ]?)\s*নং\s*(ধারা|বিধি)\s*[।|॥.:ঃ—–-]?\s*(.*)$/;
-// Tolerates OCR substitutions for '।' ('.', '|', ':', 'ঃ', '॥') and optional space before delimiter
+  /^(?:[০-৯0-9]{1,4}\s*\[\s*)?([০-৯\d]+[ক-হ]?)\s*নং\s*(ধারা|বিধি)\s*[।\u09F7:ঃ]\s*(.*)$/;
+// Strict Bangla numbered section start: optional footnote marker like 162[, Bangla digits + optional letter (e.g. ১২৪ক),
+// followed ONLY by '।' (\u0964) or '৷' (\u09F7). Rejects '.', '|', subsections (১)/(ক), etc.
 const BN_SECTION_NUMBERED_REGEX =
-  /^([০-৯\d]+[ক-হ]?)\s*[।|॥.:ঃ]\s*[—–-]?\s*([^\n]{2,})$/;
+  /^(?:[০-৯0-9]{1,4}\s*\[\s*)?([০-৯]+[ক-হ]?)\s*[।\u09F7]\s*[—–-]?\s*([^\n]{2,})$/;
 
 function cleanLineForHeadingMatch(raw: string): string {
   return raw
@@ -1220,6 +1223,72 @@ function isValidStatutorySectionToken(token: string): boolean {
   return num !== null && num >= 1 && num <= 500;
 }
 
+function matchesAnySectionHeading(matchLine: string): boolean {
+  const enSec = matchLine.match(EN_SECTION_WITH_PREFIX_REGEX);
+  if (enSec && isValidStatutorySectionToken(enSec[1])) return true;
+  const enRule = matchLine.match(EN_RULE_WITH_PREFIX_REGEX);
+  if (enRule && isValidStatutorySectionToken(enRule[1])) return true;
+  const bnSec = matchLine.match(BN_SECTION_WITH_PREFIX_REGEX);
+  if (bnSec && isValidStatutorySectionToken(bnSec[1])) return true;
+  const bnRule = matchLine.match(BN_RULE_WITH_PREFIX_REGEX);
+  if (bnRule && isValidStatutorySectionToken(bnRule[1])) return true;
+  const bnOrd = matchLine.match(BN_ORDINAL_HEADING_REGEX);
+  if (bnOrd && isValidStatutorySectionToken(bnOrd[1])) return true;
+  const enNum = matchLine.match(EN_SECTION_NUMBERED_REGEX);
+  if (enNum && isValidStatutorySectionToken(enNum[1])) return true;
+  const bnNum = matchLine.match(BN_SECTION_NUMBERED_REGEX);
+  if (
+    bnNum &&
+    isValidStatutorySectionToken(bnNum[1]) &&
+    /[\u0980-\u09FF]{2,}/.test(bnNum[2])
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const BANGLA_SUFFIX_ORDER: Record<string, number> = {
+  ক: 0.01,
+  খ: 0.02,
+  গ: 0.03,
+  ঘ: 0.04,
+  ঙ: 0.05,
+  চ: 0.06,
+  ছ: 0.07,
+  জ: 0.08,
+  ঝ: 0.09,
+  ঞ: 0.1,
+};
+
+function computeSectionOrderInfo(sectionNumber: string): {
+  kind: 'section' | 'rule';
+  script: 'bn' | 'en';
+  value: number;
+} | null {
+  const trimmed = (sectionNumber || '').normalize('NFC').trim();
+  const kind: 'section' | 'rule' = /^(?:Rule|বিধি)/i.test(trimmed)
+    ? 'rule'
+    : 'section';
+  const script: 'bn' | 'en' = /[\u0980-\u09FF]/.test(trimmed) ? 'bn' : 'en';
+  const match = trimmed.match(/([০-৯\d]+)([ক-হA-Za-z])?$/);
+  if (!match) return null;
+  const base = parseBengaliOrAsciiInt(match[1]);
+  if (base === null) return null;
+  const suffix = match[2] ?? '';
+  let frac = 0;
+  if (suffix) {
+    if (suffix in BANGLA_SUFFIX_ORDER) {
+      frac = BANGLA_SUFFIX_ORDER[suffix];
+    } else {
+      const code = suffix.toLowerCase().charCodeAt(0) - 96;
+      if (code >= 1 && code <= 26) {
+        frac = code * 0.01;
+      }
+    }
+  }
+  return { kind, script, value: base + frac };
+}
+
 /**
  * Splits Gazette inline headings like "সংক্ষিপ্ত শিরোনাম ও প্রবর্তন।—(১) এই আইন..."
  * into title + body line without inventing or altering any words.
@@ -1231,9 +1300,13 @@ function splitInlineSectionHeadingAndBody(rawRest: string): {
   const trimmed = rawRest.trim();
   if (!trimmed) return { title: '' };
 
+  if (/^\((?:[০-৯\d]+)\)\s+/.test(trimmed)) {
+    return { title: '', inlineBody: trimmed };
+  }
+
   // Match official Gazette em-dash or sub-clause start right after heading punctuation
   const dashSplit =
-    trimmed.match(/^(.{2,160}?[।|.ঃ॥:])\s*[—–-]+\s*(.+)$/) ||
+    trimmed.match(/^(.{2,160}?[।|\u09F7.ঃ॥:])\s*[—–-]+\s*(.+)$/) ||
     trimmed.match(/^(.{2,120}?)\s+[—–]+\s+(.+)$/);
   if (dashSplit) {
     return {
@@ -1244,7 +1317,7 @@ function splitInlineSectionHeadingAndBody(rawRest: string): {
 
   // Match inline subsection start "(১)" or "(1)" after heading punctuation or at start
   const subsecSplit = trimmed.match(
-    /^(.{2,160}?(?:[।|.]|\s))\s*(\((?:[০-৯\d]+)\)\s+.+)$/
+    /^(.{2,160}?(?:[।|\u09F7.]|\s))\s*(\((?:[০-৯\d]+)\)\s+.+)$/
   );
   if (subsecSplit) {
     return {
@@ -1297,6 +1370,7 @@ export function parseExtractedLegalPages(
   fullText: string;
   sections: DetectedLegalSection[];
   encodingReport: BanglaEncodingReport;
+  outOfOrderWarnings: string[];
 } {
   const safePages = Array.isArray(pages) ? pages : [];
   const normalizedPages = safePages.map((p, idx) => ({
@@ -1316,8 +1390,9 @@ export function parseExtractedLegalPages(
   const sourceLanguage = detectTextLanguage(fullText);
   const encodingReport = analyzeBanglaEncodingQuality(normalizedPages);
 
-  let currentChapterNumber = 'Chapter I';
-  let currentChapterTitle = actName || 'Document';
+  // Never default unknown chapters to 'Chapter I'
+  let currentChapterNumber = '';
+  let currentChapterTitle = '';
   let expectingChapterTitle = false;
 
   interface WorkingSection {
@@ -1349,18 +1424,12 @@ export function parseExtractedLegalPages(
       const matchLine = cleanLineForHeadingMatch(rawLine);
 
       if (expectingChapterTitle) {
-        const looksLikeSec =
-          EN_SECTION_WITH_PREFIX_REGEX.test(matchLine) ||
-          EN_RULE_WITH_PREFIX_REGEX.test(matchLine) ||
-          BN_SECTION_WITH_PREFIX_REGEX.test(matchLine) ||
-          BN_RULE_WITH_PREFIX_REGEX.test(matchLine) ||
-          BN_ORDINAL_HEADING_REGEX.test(matchLine) ||
-          EN_SECTION_NUMBERED_REGEX.test(matchLine) ||
-          (BN_SECTION_NUMBERED_REGEX.test(matchLine) &&
-            isValidStatutorySectionToken(
-              matchLine.match(BN_SECTION_NUMBERED_REGEX)?.[1] ?? ''
-            ));
-        if (!looksLikeSec && !EN_CHAPTER_REGEX.test(matchLine) && !BN_CHAPTER_REGEX.test(matchLine)) {
+        const looksLikeSec = matchesAnySectionHeading(matchLine);
+        if (
+          !looksLikeSec &&
+          !EN_CHAPTER_REGEX.test(matchLine) &&
+          !BN_CHAPTER_REGEX.test(matchLine)
+        ) {
           currentChapterTitle = line.slice(0, 200);
           expectingChapterTitle = false;
           continue;
@@ -1376,7 +1445,7 @@ export function parseExtractedLegalPages(
           currentChapterTitle = enChapter[2].trim().slice(0, 200);
           expectingChapterTitle = false;
         } else {
-          currentChapterTitle = currentChapterNumber;
+          currentChapterTitle = '';
           expectingChapterTitle = true;
         }
         continue;
@@ -1390,7 +1459,7 @@ export function parseExtractedLegalPages(
           currentChapterTitle = bnChapter[2].trim().slice(0, 200);
           expectingChapterTitle = false;
         } else {
-          currentChapterTitle = currentChapterNumber;
+          currentChapterTitle = '';
           expectingChapterTitle = true;
         }
         continue;
@@ -1515,7 +1584,7 @@ export function parseExtractedLegalPages(
           chapterNumber: currentChapterNumber,
           chapterTitle: currentChapterTitle,
           sectionNumber: `ধারা ${bnSecNum[1]}`,
-          sectionTitle: split.title.slice(0, 300),
+          sectionTitle: (split.title || `ধারা ${bnSecNum[1]}`).slice(0, 300),
           sourcePage: page.pageNumber,
           lines: split.inlineBody ? [split.inlineBody] : [],
         };
@@ -1529,6 +1598,15 @@ export function parseExtractedLegalPages(
   }
 
   flushActive();
+
+  const outOfOrderWarnings: string[] = [];
+  const lastSeenByKind: Record<
+    'section' | 'rule',
+    { value: number; label: string; script: 'bn' | 'en' } | undefined
+  > = {
+    section: undefined,
+    rule: undefined,
+  };
 
   const sections: DetectedLegalSection[] = workingSections
     .map((sec, idx) => {
@@ -1558,7 +1636,33 @@ export function parseExtractedLegalPages(
     .filter(
       (sec) =>
         sec.contentBangla.length >= 5 || sec.contentEnglish.length >= 5
-    );
+    )
+    .map((sec) => {
+      const info = computeSectionOrderInfo(sec.sectionNumber);
+      if (!info) return sec;
+      const prev = lastSeenByKind[info.kind];
+      const outOfOrder =
+        prev !== undefined &&
+        (info.value < prev.value ||
+          (info.value === prev.value && info.script === prev.script));
+
+      if (outOfOrder && prev) {
+        const warning = `Page ${sec.sourcePage}: "${sec.sectionNumber}" is out of ascending order after "${prev.label}". Review before saving.`;
+        outOfOrderWarnings.push(warning);
+        return {
+          ...sec,
+          isOutOfOrder: true,
+          orderWarning: warning,
+        };
+      }
+
+      lastSeenByKind[info.kind] = {
+        value: info.value,
+        label: sec.sectionNumber,
+        script: info.script,
+      };
+      return sec;
+    });
 
   return {
     actName,
@@ -1566,6 +1670,7 @@ export function parseExtractedLegalPages(
     fullText,
     sections,
     encodingReport,
+    outOfOrderWarnings,
   };
 }
 

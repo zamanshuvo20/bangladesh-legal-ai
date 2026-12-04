@@ -357,6 +357,7 @@ export function LegalDocumentManager({
   const [isBackfillingMissingPages, setIsBackfillingMissingPages] =
     useState(false);
   const [detectedDrafts, setDetectedDrafts] = useState<DetectedLegalSection[]>([]);
+  const [acknowledgeOutOfOrderSave, setAcknowledgeOutOfOrderSave] = useState(false);
   const [readOnlyPreviewSections, setReadOnlyPreviewSections] = useState<
     DetectedLegalSection[] | null
   >(null);
@@ -759,17 +760,21 @@ export function LegalDocumentManager({
         'This document currently has no extracted text. Enter or correct text manually below.'
       );
       setDetectedDrafts([]);
+      setAcknowledgeOutOfOrderSave(false);
     } else if (parsed.encodingReport.hasCorruptedBangla) {
       setOcrWarning(parsed.encodingReport.warningMessage ?? null);
       setDetectedDrafts([]);
+      setAcknowledgeOutOfOrderSave(false);
     } else if (uncertain || unapprovedOcrCount > 0) {
       setOcrWarning(
         `${unapprovedOcrCount} OCR page(s) remain Pending Verification (${pages.filter((p) => isUncertainOcrPage(p)).length} flagged/uncertain). Legal sections are held back until every OCR page is visually compared and manually approved.`
       );
       setDetectedDrafts([]);
+      setAcknowledgeOutOfOrderSave(false);
     } else {
       setOcrWarning(null);
       setDetectedDrafts(Array.isArray(parsed.sections) ? parsed.sections : []);
+      setAcknowledgeOutOfOrderSave(false);
     }
 
     let latestPages = pages;
@@ -808,16 +813,19 @@ export function LegalDocumentManager({
           if (mergedParsed.encodingReport.hasCorruptedBangla) {
             setOcrWarning(mergedParsed.encodingReport.warningMessage ?? null);
             setDetectedDrafts([]);
+            setAcknowledgeOutOfOrderSave(false);
           } else if (mergedUncertain || mergedUnapprovedOcr > 0) {
             setOcrWarning(
               `${mergedUnapprovedOcr} OCR page(s) remain Pending Verification (${mergedPages.filter((p) => isUncertainOcrPage(p)).length} flagged/uncertain). Legal sections are held back until every OCR page is visually compared and manually approved.`
             );
             setDetectedDrafts([]);
+            setAcknowledgeOutOfOrderSave(false);
           } else {
             setOcrWarning(null);
             setDetectedDrafts(
               Array.isArray(mergedParsed.sections) ? mergedParsed.sections : []
             );
+            setAcknowledgeOutOfOrderSave(false);
           }
         }
       } catch (err) {
@@ -1358,6 +1366,7 @@ export function LegalDocumentManager({
       setEditorViewMode('pages');
       setShowVisualComparison(true);
       setDetectedDrafts(initialDrafts);
+      setAcknowledgeOutOfOrderSave(false);
       setRecalibrationSummary(null);
       setReadOnlyPreviewSections(null);
       setReadOnlyRulesPreview(null);
@@ -1602,6 +1611,7 @@ export function LegalDocumentManager({
       setEditorText(syncedFullText);
       if (holdSections) {
         setDetectedDrafts([]);
+        setAcknowledgeOutOfOrderSave(false);
         setOcrWarning(
           `Saved text edits (Pending Verification). ${pages.filter((p) => p.extractionMethod === 'OCR' || isUncertainOcrPage(p)).length} OCR/flagged page(s) still require visual comparison and manual approval before detecting sections.${
             trunc.isTruncated && trunc.warningMessage ? ` ${trunc.warningMessage}` : ''
@@ -1609,6 +1619,7 @@ export function LegalDocumentManager({
         );
       } else {
         setDetectedDrafts(parsed.sections);
+        setAcknowledgeOutOfOrderSave(false);
         setOcrWarning(trunc.isTruncated ? trunc.warningMessage ?? null : null);
       }
 
@@ -1814,6 +1825,7 @@ export function LegalDocumentManager({
 
     if (uncertain || pendingOcrCount > 0) {
       setDetectedDrafts([]);
+      setAcknowledgeOutOfOrderSave(false);
       setReadOnlyPreviewSections(parsed.sections);
       setOcrWarning(
         `Cannot stage sections for saving while ${pendingOcrCount} OCR page(s) remain Pending Verification or ${pages.filter((p) => isUncertainOcrPage(p)).length} page(s) are flagged. Use the Read-Only Candidate Preview below to inspect parser output without modifying records.`
@@ -1822,11 +1834,14 @@ export function LegalDocumentManager({
     }
 
     setDetectedDrafts(parsed.sections);
+    setAcknowledgeOutOfOrderSave(false);
     setReadOnlyPreviewSections(null);
     setOcrWarning(null);
     setDocError(null);
     setDocSuccess(
-      `Detected ${parsed.sections.length} candidate sections from the manually reviewed text. Verify fields below before saving as Pending Verification.`
+      parsed.outOfOrderWarnings.length > 0
+        ? `Detected ${parsed.sections.length} candidate sections (${parsed.outOfOrderWarnings.length} out-of-order section warning(s) flagged below). Review before saving.`
+        : `Detected ${parsed.sections.length} candidate sections from the manually reviewed text. Verify fields below before saving as Pending Verification.`
     );
   };
 
@@ -1987,9 +2002,9 @@ export function LegalDocumentManager({
       {
         id: `manual-${Date.now()}`,
         actName: editorActName.trim() || activeDocument?.actName || '',
-        chapterNumber: 'Chapter I',
-        chapterTitle: 'Preliminary',
-        sectionNumber: 'Section 1',
+        chapterNumber: '',
+        chapterTitle: '',
+        sectionNumber: '',
         sectionTitle: '',
         contentBangla: '',
         contentEnglish: '',
@@ -2021,12 +2036,23 @@ export function LegalDocumentManager({
       return;
     }
 
+    const outOfOrderDrafts = detectedDrafts.filter((d) => d.isOutOfOrder);
+    if (outOfOrderDrafts.length > 0 && !acknowledgeOutOfOrderSave) {
+      setDocError(
+        `${outOfOrderDrafts.length} detected section(s) are flagged out of ascending order (${outOfOrderDrafts
+          .map((d) => d.sectionNumber)
+          .slice(0, 5)
+          .join(', ')}). Fix or remove them, or check the review confirmation box below before saving.`
+      );
+      return;
+    }
+
     const payload: LegalSectionSaveInput[] = [];
     for (const draft of detectedDrafts) {
       const check = validateLegalSectionSaveInput({
         actName: draft.actName,
-        chapterNumber: draft.chapterNumber,
-        chapterTitle: draft.chapterTitle,
+        chapterNumber: draft.chapterNumber.trim() || '-',
+        chapterTitle: draft.chapterTitle.trim() || '-',
         sectionNumber: draft.sectionNumber,
         sectionTitle: draft.sectionTitle,
         contentBangla: draft.contentBangla,
@@ -2072,8 +2098,8 @@ export function LegalDocumentManager({
         sec.actName ||
         activeDocument?.actName ||
         (sec.isDemo ? 'Bangladesh Labour Act, 2006' : ''),
-      chapterNumber: sec.chapterNumber || 'Chapter I',
-      chapterTitle: sec.chapterTitle || '',
+      chapterNumber: sec.chapterNumber === '-' ? '' : sec.chapterNumber || '',
+      chapterTitle: sec.chapterTitle === '-' ? '' : sec.chapterTitle || '',
       sectionNumber: sec.sectionNumber,
       sectionTitle: sec.sectionTitle || sec.titleEn || sec.titleBn,
       contentBangla: sec.contentBangla ?? sec.bodyBn,
@@ -2092,7 +2118,11 @@ export function LegalDocumentManager({
     setDocSuccess(null);
     setIsUpdatingSection(true);
     try {
-      await onUpdateLabourSection(editingSectionId, editSecForm);
+      await onUpdateLabourSection(editingSectionId, {
+        ...editSecForm,
+        chapterNumber: editSecForm.chapterNumber.trim() || '-',
+        chapterTitle: editSecForm.chapterTitle.trim() || '-',
+      });
       setEditingSectionId(null);
       setDocSuccess('Updated legal section in Cloud Firestore.');
     } catch (err) {
@@ -4194,12 +4224,22 @@ export function LegalDocumentManager({
                               className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-mono font-semibold text-blue-700">
-                                  Page {sec.sourcePage} · {sec.chapterNumber} · {sec.sectionNumber}
-                                  {sec.subsections && sec.subsections.length > 0
-                                    ? ` (${sec.subsections.length} subsections)`
-                                    : ''}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono font-semibold text-blue-700">
+                                    Page {sec.sourcePage}
+                                    {sec.chapterNumber ? ` · ${sec.chapterNumber}` : ''}
+                                    {' · '}
+                                    {sec.sectionNumber}
+                                    {sec.subsections && sec.subsections.length > 0
+                                      ? ` (${sec.subsections.length} subsections)`
+                                      : ''}
+                                  </span>
+                                  {sec.isOutOfOrder && (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                                      Out of Order
+                                    </span>
+                                  )}
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -4266,6 +4306,32 @@ export function LegalDocumentManager({
                 </div>
               )}
 
+              {(() => {
+                const outOfOrderDrafts = detectedDrafts.filter((d) => d.isOutOfOrder);
+                return outOfOrderDrafts.length > 0 ? (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1.5">
+                    <p className="font-semibold">
+                      Out-of-Order Section Warning ({outOfOrderDrafts.length} flagged)
+                    </p>
+                    <p className="text-[11px] text-amber-900">
+                      Sections should appear in ascending order. Review or remove flagged cross-reference false detections before saving:
+                    </p>
+                    <ul className="list-disc pl-4 text-[11px] space-y-0.5">
+                      {outOfOrderDrafts.slice(0, 5).map((d) => (
+                        <li key={`warn-${d.id}`}>
+                          {d.orderWarning ?? `Page ${d.sourcePage}: ${d.sectionNumber}`}
+                        </li>
+                      ))}
+                    </ul>
+                    {outOfOrderDrafts.length > 5 && (
+                      <p className="text-[11px] font-medium">
+                        ...and {outOfOrderDrafts.length - 5} more flagged draft(s).
+                      </p>
+                    )}
+                  </div>
+                ) : null;
+              })()}
+
               <div className="max-h-[380px] space-y-3 overflow-y-auto pr-1">
                 {detectedDrafts.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-xs text-slate-600">
@@ -4282,11 +4348,12 @@ export function LegalDocumentManager({
                         draft.contentEnglish,
                       ].join('\n')
                     );
+                    const hasDraftWarning = draftCorrupted || Boolean(draft.isOutOfOrder);
                     return (
                     <div
                       key={draft.id}
                       className={`rounded-lg border p-3.5 space-y-2.5 ${
-                        draftCorrupted
+                        hasDraftWarning
                           ? 'border-amber-300 bg-amber-50/40'
                           : 'border-slate-200 bg-slate-50/50'
                       }`}
@@ -4296,6 +4363,11 @@ export function LegalDocumentManager({
                           <span className="font-mono text-xs font-semibold text-blue-700">
                             Page {draft.sourcePage} · {draft.sectionNumber}
                           </span>
+                          {draft.isOutOfOrder && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                              Out of Order
+                            </span>
+                          )}
                           {draftCorrupted && (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
                               Encoding Check Needed
@@ -4311,6 +4383,11 @@ export function LegalDocumentManager({
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
+                      {draft.orderWarning && (
+                        <p className="text-[11px] font-medium text-amber-900">
+                          {draft.orderWarning}
+                        </p>
+                      )}
 
                       <div className="grid gap-2 sm:grid-cols-3">
                         <input
@@ -4424,6 +4501,20 @@ export function LegalDocumentManager({
                   })
                 )}
               </div>
+
+              {detectedDrafts.some((d) => d.isOutOfOrder) && (
+                <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                  <input
+                    type="checkbox"
+                    checked={acknowledgeOutOfOrderSave}
+                    onChange={(e) => setAcknowledgeOutOfOrderSave(e.target.checked)}
+                    className="mt-0.5 rounded border-amber-400"
+                  />
+                  <span>
+                    I reviewed the out-of-order section warnings above and confirm saving these drafts as Pending Verification.
+                  </span>
+                </label>
+              )}
 
               <button
                 type="button"

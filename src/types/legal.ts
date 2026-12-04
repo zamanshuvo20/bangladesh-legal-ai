@@ -178,6 +178,8 @@ export interface DetectedLegalSection {
   contentEnglish: string;
   sourcePage: number;
   subsections?: Array<{ marker: string; text: string }>;
+  isOutOfOrder?: boolean;
+  orderWarning?: string;
 }
 
 export interface LegalDocumentPageRecord {

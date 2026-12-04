@@ -35,8 +35,46 @@ const BANGLA_TO_ASCII_DIGITS: Record<string, string> = {
   '৯': '9',
 };
 
+const BANGLA_TO_ASCII_SECTION_LETTERS: Record<string, string> = {
+  'ক': 'a',
+  'খ': 'b',
+  'গ': 'c',
+  'ঘ': 'd',
+  'ঙ': 'e',
+  'চ': 'f',
+  'ছ': 'g',
+  'জ': 'h',
+};
+
 export function normalizeDigitsToAscii(input: string): string {
   return (input || '').replace(/[০-৯]/g, (d) => BANGLA_TO_ASCII_DIGITS[d] ?? d);
+}
+
+/**
+ * Strips zero-width characters, footnote markers (e.g. 158[, 162[, ]),
+ * normalizes Bangla/English digits, and aligns common Bangla spelling variants
+ * for reliable retrieval matching without altering displayed text.
+ */
+export function stripLegalNoiseForMatching(input: string): string {
+  return normalizeDigitsToAscii((input || '').normalize('NFC'))
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\d{1,4}\[/g, ' ')
+    .replace(/[\[\]]/g, ' ')
+    .replace(/মজুরী/g, 'মজুরি')
+    .replace(/ছাটাই/g, 'ছাঁটাই')
+    .replace(/প্রসূতী/g, 'প্রসূতি')
+    .replace(/চাকরী/g, 'চাকরি');
+}
+
+export function sectionKeysMatch(keyA: string, keyB: string): boolean {
+  const a = (keyA || '').trim().toLowerCase();
+  const b = (keyB || '').trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const foldSuffix = (val: string) =>
+    val.replace(/[ক-জ]/g, (ch) => BANGLA_TO_ASCII_SECTION_LETTERS[ch] ?? ch);
+  return foldSuffix(a) === foldSuffix(b);
 }
 
 /**
@@ -44,37 +82,68 @@ export function normalizeDigitsToAscii(input: string): string {
  * Returns empty string if no section number token exists.
  */
 export function normalizeSectionKey(raw: string): string {
-  const ascii = normalizeDigitsToAscii((raw || '').normalize('NFC')).trim();
-  if (!ascii) return '';
-  const ruleMatch = ascii.match(
-    /(?:rule|rules|বিধি|উপ-?বিধি)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  const cleaned = normalizeDigitsToAscii(
+    (raw || '')
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\d{1,4}\[/g, ' ')
+      .replace(/[\[\]]/g, ' ')
+  ).trim();
+  if (!cleaned) return '';
+  const ruleMatch = cleaned.match(
+    /(?:rule|rules|বিধি|উপ-?বিধি)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
   );
   if (ruleMatch) {
     return `rule:${ruleMatch[1].toLowerCase()}`;
   }
-  const match = ascii.match(
-    /(?:section|sec\.?|sections|ধারা)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  const bnOrdinalRuleMatch = cleaned.match(
+    /([0-9]{1,3}[a-zA-Zক-হ]?)\s*নং\s*(?:বিধি|উপ-?বিধি)/i
+  );
+  if (bnOrdinalRuleMatch) {
+    return `rule:${bnOrdinalRuleMatch[1].toLowerCase()}`;
+  }
+  const match = cleaned.match(
+    /(?:section|sec\.?|sections|ধারা)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
   );
   if (match) {
     return match[1].toLowerCase();
   }
-  const bareMatch = ascii.match(/^([0-9]{1,3}[a-zA-Zক-হ]?)$/);
+  const bnOrdinalSecMatch = cleaned.match(
+    /([0-9]{1,3}[a-zA-Zক-হ]?)\s*নং\s*ধারা/i
+  );
+  if (bnOrdinalSecMatch) {
+    return bnOrdinalSecMatch[1].toLowerCase();
+  }
+  const bareMatch = cleaned.match(/^([0-9]{1,3}[a-zA-Zক-হ]?)[।.\u09F7]?$/);
   return bareMatch ? bareMatch[1].toLowerCase() : '';
 }
 
 export function extractExplicitSectionKeysFromQuery(query: string): string[] {
-  const ascii = normalizeDigitsToAscii((query || '').normalize('NFC'));
+  const cleaned = normalizeDigitsToAscii(
+    (query || '')
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\d{1,4}\[/g, ' ')
+      .replace(/[\[\]]/g, ' ')
+  );
   const keys = new Set<string>();
   const secRegex =
-    /(?:section|sec\.?|sections|ধারা)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
-  for (const m of ascii.matchAll(secRegex)) {
+    /(?:section|sec\.?|sections|ধারা)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of cleaned.matchAll(secRegex)) {
+    if (m[1]) {
+      keys.add(m[1].toLowerCase());
+    }
+  }
+  const bnOrdinalSecRegex =
+    /([0-9]{1,3}[a-zA-Zক-হ]?)\s*নং\s*ধারা(?![0-9a-zA-Z])/gi;
+  for (const m of cleaned.matchAll(bnOrdinalSecRegex)) {
     if (m[1]) {
       keys.add(m[1].toLowerCase());
     }
   }
   const ruleRegex =
-    /(?:rule|rules|বিধি)\s*[-:.]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
-  for (const m of ascii.matchAll(ruleRegex)) {
+    /(?:rule|rules|বিধি|উপ-?বিধি)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of cleaned.matchAll(ruleRegex)) {
     if (m[1]) {
       keys.add(`rule:${m[1].toLowerCase()}`);
     }
@@ -82,9 +151,10 @@ export function extractExplicitSectionKeysFromQuery(query: string): string[] {
   return Array.from(keys);
 }
 
-// Pure semantic bilingual expansions — zero hardcoded section numbers!
+// Semantic bilingual expansions — generic terms stay separated from specific legal-topic expansions
 const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
   {
+    // Generic salary/wage terms (kept in searchTokens for callers, ignored by topical scoring unless paired with specific issue)
     patterns: [
       'beton',
       'betan',
@@ -93,28 +163,62 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'salary',
       'wage',
       'wages',
-      'pay',
-      'unpaid',
-      'bokea',
-      'bokeya',
       'বেতন',
       'মজুরি',
+      'মজুরী',
+    ],
+    expansions: ['wages', 'wage', 'salary', 'মজুরি', 'মজুরী', 'বেতন'],
+  },
+  {
+    // Specific unpaid / late / delayed / disputed wage payment & claim terms
+    patterns: [
+      'unpaid',
+      'not paid',
+      'no pay',
+      'payment',
+      'late payment',
+      'delay',
+      'delayed',
+      'overdue',
+      'withheld',
+      'withhold',
+      'arrears',
+      'deduction',
+      'deduct',
+      'bokeya',
+      'bokea',
+      'পরিশোধ',
       'বকেয়া',
       'বকেয়া',
+      'অপরিশোধিত',
+      'বিলম্ব',
+      'আটকে',
+      'কর্তন',
+      'মজুরীকাল',
+      'মজুরিকাল',
     ],
     expansions: [
-      'wages',
-      'wage',
-      'salary',
       'payment',
+      'paid',
+      'unpaid',
+      'arrears',
       'seventh',
       'working day',
+      'wage period',
       'deduction',
-      'মজুরি',
-      'বেতন',
+      'labour court',
+      'chief inspector',
       'পরিশোধ',
-      'সপ্তম কর্মদিবস',
       'বকেয়া',
+      'মজুরি',
+      'মজুরী',
+      'মজুরিকাল',
+      'মজুরীকাল',
+      'কর্মদিবস',
+      'সপ্তম কর্মদিবস',
+      'ত্রিশ কর্মদিবস',
+      'শ্রম আদালত',
+      'মহাপরিদর্শক',
     ],
   },
   {
@@ -124,7 +228,10 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'ghonta',
       'hours',
       'overwork',
+      'odhikkal',
+      'adhikal',
       'ওভারটাইম',
+      'অধিকাল',
       'কর্মঘণ্টা',
       'অতিরিক্ত',
     ],
@@ -136,29 +243,37 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'working hours',
       'allowance',
       'ওভারটাইম',
+      'অধিকাল',
       'দ্বিগুণ',
       'কর্মঘণ্টা',
       'অতিরিক্ত',
     ],
   },
   {
+    // Generic leave tokens (ignored in scoring so unrelated leave types don't false-match)
+    patterns: ['chhuti', 'chuti', 'leave', 'ছুটি'],
+    expansions: ['leave', 'ছুটি'],
+  },
+  {
+    // Specific leave categories
     patterns: [
-      'chhuti',
-      'chuti',
-      'leave',
       'holiday',
       'sick',
       'osustho',
       'casual',
       'noimittik',
       'earned',
-      'ছুটি',
+      'annual',
+      'festival',
+      'medical',
+      'doctor',
       'নৈমিত্তিক',
       'অসুস্থতা',
       'অর্জিত',
+      'উৎসব',
+      'সাপ্তাহিক',
     ],
     expansions: [
-      'leave',
       'casual',
       'sick',
       'medical',
@@ -166,28 +281,34 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'annual',
       'holiday',
       'festival',
-      'ছুটি',
       'নৈমিত্তিক',
       'অসুস্থতা',
       'অর্জিত',
+      'উৎসব',
+      'সাপ্তাহিক',
     ],
   },
   {
     patterns: [
-      'chakri',
       'termination',
       'terminate',
+      'terminated',
       'fired',
+      'sacked',
       'chatai',
       'satai',
+      'opsaron',
       'dismiss',
       'dismissal',
+      'dismissed',
       'retrench',
       'retrenchment',
       'notice',
       'gratuity',
       'চাকরিচ্যুতি',
       'ছাঁটাই',
+      'ছাটাই',
+      'অপসারণ',
       'বরখাস্ত',
       'অবসান',
       'গ্র্যাচুইটি',
@@ -202,6 +323,7 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'service benefit',
       'চাকরি অবসান',
       'ছাঁটাই',
+      'অপসারণ',
       'নোটিশ',
       'ক্ষতিপূরণ',
       'বরখাস্ত',
@@ -210,13 +332,17 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
   {
     patterns: [
       'proshuti',
+      'prosuti',
       'maternity',
       'pregnant',
       'pregnancy',
       'delivery',
+      'childbirth',
       'প্রসূতি',
+      'প্রসূতী',
       'মাতৃত্ব',
       'গর্ভবতী',
+      'সন্তান প্রসব',
       'সন্তান',
     ],
     expansions: [
@@ -227,7 +353,10 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'sixteen weeks',
       'benefit',
       'প্রসূতি',
+      'মাতৃত্ব',
+      'সন্তান প্রসব',
       'সন্তান',
+      'প্রসব',
       'নারী',
       'কল্যাণ',
     ],
@@ -273,6 +402,9 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'নিরাপত্তা',
       'দুর্ঘটনা',
       'আগুন',
+      'অগ্নিকাণ্ড',
+      'তালাবদ্ধ',
+      'বহির্গমন',
       'স্বাস্থ্য',
     ],
     expansions: [
@@ -289,6 +421,9 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'স্বাস্থ্য',
       'কারখানা',
       'দুর্ঘটনা',
+      'অগ্নিকাণ্ড',
+      'তালাবদ্ধ',
+      'বহির্গমন',
     ],
   },
   {
@@ -299,7 +434,6 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'grievance',
       'misconduct',
       'হয়রানি',
-      'অভিযোগ',
       'দুব্যবহার',
       'দুর্ব্যবহার',
     ],
@@ -309,9 +443,34 @@ const BANGLISH_SYNONYMS: Array<{ patterns: string[]; expansions: string[] }> = [
       'misconduct',
       'redress',
       'complaint',
-      'অভিযোগ',
       'হয়রানি',
       'প্রতিকার',
+    ],
+  },
+  {
+    patterns: [
+      'dife',
+      'inspector',
+      'chief inspector',
+      'labour court',
+      'labor court',
+      'complain',
+      'complaint',
+      'মহাপরিদর্শক',
+      'পরিদর্শক',
+      'শ্রম আদালত',
+      'অভিযোগ',
+    ],
+    expansions: [
+      'chief inspector',
+      'inspector',
+      'labour court',
+      'complaint',
+      'application',
+      'মহাপরিদর্শক',
+      'শ্রম আদালত',
+      'অভিযোগ',
+      'দরখাস্ত',
     ],
   },
 ];
@@ -460,6 +619,7 @@ const QUERY_STOPWORDS = new Set([
   'employees',
   'employer',
   'employers',
+  'boss',
   'workplace',
   'factory',
   'company',
@@ -526,6 +686,7 @@ const QUERY_STOPWORDS = new Set([
   'ami',
   'korbo',
   'korte',
+  'korar',
   'parbo',
   'parbona',
   'ki',
@@ -533,6 +694,10 @@ const QUERY_STOPWORDS = new Set([
   'kivabe',
   'kibhabe',
   'kothay',
+  'koto',
+  'din',
+  'mash',
+  'mas',
   'ekhono',
   'dicche',
   'diche',
@@ -545,6 +710,15 @@ const QUERY_STOPWORDS = new Set([
   'er',
   'na',
   'ne',
+  'সহজ',
+  'বাংলায়',
+  'বাংলায়',
+  'বুঝাও',
+  'বলুন',
+  'দিন',
+  'কত',
+  'মাস',
+  'ধরে',
   'case',
   'cases',
   'apply',
@@ -582,12 +756,56 @@ const QUERY_STOPWORDS = new Set([
   'বিধান',
 ]);
 
+// Generic high-frequency legal terms ignored during relevance scoring so
+// unrelated sections are never pulled just because both mention "leave", "wages", "worker", etc.
+const GENERIC_SCORING_STOPWORDS = new Set([
+  ...QUERY_STOPWORDS,
+  'ছুটি',
+  'leave',
+  'chhuti',
+  'chuti',
+  'মজুরি',
+  'মজুরী',
+  'wages',
+  'wage',
+  'salary',
+  'বেতন',
+  'beton',
+  'betan',
+  'mojuri',
+  'mojury',
+  'work',
+  'কাজ',
+  'kaj',
+  'time',
+  'সময়',
+  'সময়',
+  'day',
+  'days',
+  'month',
+  'months',
+  'year',
+  'years',
+  'বৎসর',
+  'বছর',
+  'benefit',
+  'কল্যাণ',
+  'establishment',
+  'establishments',
+  'service',
+  'চাকরি',
+  'chakri',
+  'pay',
+]);
+
+const MINIMUM_TOPICAL_RELEVANCE_SCORE = 6;
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function matchesPatternInText(textLower: string, rawTokens: string[], pat: string): boolean {
-  const patLower = pat.toLowerCase();
+  const patLower = stripLegalNoiseForMatching(pat).toLowerCase();
   if (rawTokens.includes(patLower)) {
     return true;
   }
@@ -601,8 +819,7 @@ function matchesPatternInText(textLower: string, rawTokens: string[], pat: strin
 }
 
 function tokenizeWords(text: string): string[] {
-  return text
-    .normalize('NFC')
+  return stripLegalNoiseForMatching(text)
     .toLowerCase()
     .split(/[\s,.;:!?()"'\/\-—–।|[\]{}]+/)
     .map((t) => t.trim())
@@ -653,15 +870,139 @@ export function detectQueryScript(query: string): 'en' | 'bn' | 'banglish' {
     'kibhabe',
     'keno',
     'koto',
+    'mash',
+    'mas',
   ];
   const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
   const hasBanglish = tokens.some((t) => banglishMarkers.includes(t));
   return hasBanglish ? 'banglish' : 'en';
 }
 
+export function detectWageDisputeIntent(query: string): {
+  isWageDispute: boolean;
+  includesAuthorityComplaint: boolean;
+} {
+  const cleanedLower = stripLegalNoiseForMatching(query).toLowerCase();
+  const rawTokens = tokenizeWords(cleanedLower);
+
+  const wagePatterns = [
+    'beton',
+    'betan',
+    'mojuri',
+    'mojury',
+    'salary',
+    'wage',
+    'wages',
+    'বেতন',
+    'মজুরি',
+    'পাওনা',
+    'বকেয়া',
+    'বকেয়া',
+    'bokeya',
+    'bokea',
+  ];
+  const disputePatterns = [
+    'unpaid',
+    'not paid',
+    'no pay',
+    'paid',
+    'payment',
+    'late payment',
+    'delay',
+    'delayed',
+    'overdue',
+    'withheld',
+    'withhold',
+    'arrears',
+    'bokeya',
+    'bokea',
+    'dicche na',
+    'diche na',
+    'dey na',
+    'den na',
+    'pay na',
+    'pacchi na',
+    'pachhi na',
+    'ki korbo',
+    'what should i do',
+    'what can i do',
+    'what steps',
+    'complain',
+    'complaint',
+    'claim',
+    'dife',
+    'inspector',
+    'labour court',
+    'labor court',
+    'বকেয়া',
+    'বকেয়া',
+    'অপরিশোধিত',
+    'পরিশোধ',
+    'বিলম্ব',
+    'আটকে',
+    'দিচ্ছে না',
+    'দেয় না',
+    'দেয় না',
+    'পাই না',
+    'পাচ্ছি না',
+    'কী করবো',
+    'কি করবো',
+    'কি করব',
+    'কী করব',
+    'করণীয়',
+    'অভিযোগ',
+    'আদালত',
+    'মহাপরিদর্শক',
+  ];
+  const escalationPatterns = [
+    'ki korbo',
+    'korte pari',
+    'what should i do',
+    'what can i do',
+    'what steps',
+    'complain',
+    'complaint',
+    'dife',
+    'inspector',
+    'chief inspector',
+    'labour court',
+    'labor court',
+    'file',
+    'remedy',
+    'claim',
+    'কী করবো',
+    'কি করবো',
+    'কি করব',
+    'কী করব',
+    'করণীয়',
+    'অভিযোগ',
+    'মহাপরিদর্শক',
+    'আদালত',
+    'পদক্ষেপ',
+  ];
+
+  const hasWage = wagePatterns.some((p) =>
+    matchesPatternInText(cleanedLower, rawTokens, p)
+  );
+  if (!hasWage) {
+    return { isWageDispute: false, includesAuthorityComplaint: false };
+  }
+
+  const isWageDispute = disputePatterns.some((p) =>
+    matchesPatternInText(cleanedLower, rawTokens, p)
+  );
+  const includesAuthorityComplaint =
+    isWageDispute &&
+    escalationPatterns.some((p) =>
+      matchesPatternInText(cleanedLower, rawTokens, p)
+    );
+
+  return { isWageDispute, includesAuthorityComplaint };
+}
+
 export function expandBilingualLegalQuery(query: string): ExpandedLegalQuery {
   const trimmed = query.trim();
-  const lower = trimmed.normalize('NFC').toLowerCase();
+  const lower = stripLegalNoiseForMatching(trimmed).toLowerCase();
   const detectedInputScript = detectQueryScript(trimmed);
 
   const rawTokens = tokenizeWords(trimmed).filter((t) => t.length >= 2);
@@ -708,104 +1049,171 @@ export function rankLegalContextItems(
   hasVerifiedStatutes: boolean;
 } {
   const expanded = expandBilingualLegalQuery(query);
-  const meaningfulTokens = expanded.searchTokens.filter(
-    (t) => t.length >= 2 && !QUERY_STOPWORDS.has(t) && !/^\d+$/.test(t)
-  );
+  const wageIntent = detectWageDisputeIntent(query);
+
+  // Only specific (non-generic) topic terms can drive relevance matching
+  const specificTokens = expanded.searchTokens.filter((t) => {
+    const norm = stripLegalNoiseForMatching(t).toLowerCase();
+    return (
+      norm.length >= 2 &&
+      !GENERIC_SCORING_STOPWORDS.has(t.toLowerCase()) &&
+      !GENERIC_SCORING_STOPWORDS.has(norm) &&
+      !/^\d+$/.test(norm)
+    );
+  });
+
+  const normalizedQueryLower = stripLegalNoiseForMatching(
+    expanded.original
+  ).toLowerCase();
+  const normalizedQueryTokens = tokenizeWords(expanded.original);
 
   const scored = candidates.map((item) => {
     const candidateSectionKey = normalizeSectionKey(item.sectionNumber);
-    const titleLower = item.title.normalize('NFC').toLowerCase();
-    const keywordsLower = item.keywords.map((k) => k.normalize('NFC').toLowerCase());
-    const haystackText = [
-      item.chapterLabel,
-      item.title,
-      item.textEn,
-      item.textBn,
-      ...item.keywords,
-    ]
-      .join(' ')
-      .normalize('NFC')
-      .toLowerCase();
+    const titleLower = stripLegalNoiseForMatching(item.title).toLowerCase();
+    const keywordsLower = item.keywords.map((k) =>
+      stripLegalNoiseForMatching(k).toLowerCase()
+    );
+    const haystackText = stripLegalNoiseForMatching(
+      [
+        item.chapterLabel,
+        item.title,
+        item.textEn,
+        item.textBn,
+        ...item.keywords,
+      ].join(' ')
+    ).toLowerCase();
     const haystackTokens = tokenizeWords(haystackText);
     const titleTokens = tokenizeWords(titleLower);
 
-    let score = item.sourceType === 'verified_statute' ? 5 : 0;
-    let keywordMatches = 0;
+    const verifiedBonus = item.sourceType === 'verified_statute' ? 5 : 0;
+    let topicalScore = 0;
+    let specificTopicMatches = 0;
     let exactSectionMatched = false;
-    const normalizedQueryLower = expanded.original.normalize('NFC').toLowerCase();
 
     if (
       titleLower.length >= 4 &&
-      matchesPatternInText(normalizedQueryLower, tokenizeWords(normalizedQueryLower), titleLower)
+      !GENERIC_SCORING_STOPWORDS.has(titleLower) &&
+      matchesPatternInText(normalizedQueryLower, normalizedQueryTokens, titleLower)
     ) {
-      score += 18;
-      keywordMatches += 2;
+      topicalScore += 18;
+      specificTopicMatches += 2;
     } else {
       for (const kw of keywordsLower) {
-        if (kw.includes(' ') && normalizedQueryLower.includes(kw)) {
-          score += 12;
-          keywordMatches += 1;
+        if (
+          kw.includes(' ') &&
+          !GENERIC_SCORING_STOPWORDS.has(kw) &&
+          normalizedQueryLower.includes(kw)
+        ) {
+          topicalScore += 12;
+          specificTopicMatches += 1;
         }
       }
     }
 
     for (const reqKey of expanded.explicitSectionKeys) {
-      if (candidateSectionKey && candidateSectionKey === reqKey) {
-        score += 25;
-        keywordMatches += 2;
+      if (candidateSectionKey && sectionKeysMatch(candidateSectionKey, reqKey)) {
+        topicalScore += 30;
+        specificTopicMatches += 2;
         exactSectionMatched = true;
       }
     }
 
-    for (const token of meaningfulTokens) {
-      if (token.includes(' ')) {
-        if (titleLower.includes(token)) {
-          score += 9;
-          keywordMatches += 1;
-        } else if (haystackText.includes(token)) {
-          score += 5;
-          keywordMatches += 1;
+    for (const token of specificTokens) {
+      const normToken = stripLegalNoiseForMatching(token).toLowerCase();
+      if (normToken.includes(' ')) {
+        if (titleLower.includes(normToken)) {
+          topicalScore += 9;
+          specificTopicMatches += 1;
+        } else if (haystackText.includes(normToken)) {
+          topicalScore += 6;
+          specificTopicMatches += 1;
         }
         continue;
       }
 
-      if (matchesPatternInText(titleLower, titleTokens, token)) {
-        score += 8;
-        keywordMatches += 1;
-      } else if (keywordsLower.some((k) => k === token || matchesPatternInText(k, [k], token))) {
-        score += 6;
-        keywordMatches += 1;
-      } else if (matchesPatternInText(haystackText, haystackTokens, token)) {
-        score += 4;
-        keywordMatches += 1;
+      if (matchesPatternInText(titleLower, titleTokens, normToken)) {
+        topicalScore += 8;
+        specificTopicMatches += 1;
+      } else if (
+        keywordsLower.some(
+          (k) => k === normToken || matchesPatternInText(k, [k], normToken)
+        )
+      ) {
+        topicalScore += 6;
+        specificTopicMatches += 1;
+      } else if (
+        matchesPatternInText(haystackText, haystackTokens, normToken)
+      ) {
+        topicalScore += 4;
+        specificTopicMatches += 1;
       }
     }
 
     // If user asked explicitly for a specific section number (e.g. "What does Section 999 say?"),
-    // require either an exact section match or strong multi-token topical relevance (>= 2 matches).
+    // require either an exact section match or strong multi-token topical relevance (>= 2 specific matches).
     const suppressedNonMatchingSectionQuery =
       expanded.explicitSectionKeys.length > 0 &&
       !exactSectionMatched &&
-      keywordMatches < 2;
+      specificTopicMatches < 2;
+
+    const passesRelevanceGate =
+      !suppressedNonMatchingSectionQuery &&
+      (exactSectionMatched ||
+        (specificTopicMatches >= 1 &&
+          topicalScore >= MINIMUM_TOPICAL_RELEVANCE_SCORE));
 
     return {
       item,
-      score,
-      keywordMatches: suppressedNonMatchingSectionQuery ? 0 : keywordMatches,
+      score: verifiedBonus + topicalScore,
+      topicalScore,
+      specificTopicMatches,
+      exactSectionMatched,
+      passesRelevanceGate,
     };
   });
 
   scored.sort((a, b) => {
+    if (b.exactSectionMatched !== a.exactSectionMatched) {
+      return a.exactSectionMatched ? -1 : 1;
+    }
     if (b.score !== a.score) return b.score - a.score;
-    return b.keywordMatches - a.keywordMatches;
+    return b.specificTopicMatches - a.specificTopicMatches;
   });
 
   // CRITICAL ANTI-HALLUCINATION RULE:
-  // Never fall back to arbitrary unrelated sections when keywordMatches === 0.
-  const selected = scored
-    .filter((s) => s.keywordMatches > 0)
+  // Never fall back to unrelated sections when no specific topic matches above threshold.
+  let selected = scored
+    .filter((s) => s.passesRelevanceGate)
     .slice(0, maxResults)
     .map((s) => s.item);
+
+  // For unpaid/late/delayed salary disputes (without explicit section override),
+  // ensure Verified & Published wage sections 123, 132 (and 124ক when escalation/DIFE applies)
+  // are included if present in Verified/Published candidates.
+  if (wageIntent.isWageDispute && expanded.explicitSectionKeys.length === 0) {
+    const requiredKeys = wageIntent.includesAuthorityComplaint
+      ? ['123', '132', '124ক']
+      : ['123', '132'];
+    const pinned: RagCandidateItem[] = [];
+    const seenIds = new Set<string>();
+
+    for (const reqKey of requiredKeys) {
+      const match = candidates.find(
+        (c) =>
+          c.sourceType === 'verified_statute' &&
+          sectionKeysMatch(normalizeSectionKey(c.sectionNumber), reqKey)
+      );
+      if (match && !seenIds.has(match.id)) {
+        pinned.push(match);
+        seenIds.add(match.id);
+      }
+    }
+
+    if (pinned.length > 0) {
+      const rest = selected.filter((item) => !seenIds.has(item.id));
+      selected = [...pinned, ...rest].slice(0, maxResults);
+    }
+  }
 
   return {
     ranked: selected,

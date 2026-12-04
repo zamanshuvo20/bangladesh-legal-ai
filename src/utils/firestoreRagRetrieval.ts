@@ -257,6 +257,68 @@ async function runPaginatedPublishedQuery(params: {
   return { documents, pagesFetched };
 }
 
+function extractNumericSectionOrder(rawSection: string): number | null {
+  const cleaned = (rawSection || '')
+    .normalize('NFC')
+    .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+  const match = cleaned.match(/(\d{1,4})/);
+  return match ? Number(match[1]) : null;
+}
+
+export function formatCleanChapterLabel(params: {
+  chapterNumber?: string;
+  chapterTitleEn?: string;
+  chapterTitleBn?: string;
+  chapterTitle?: string;
+  actName?: string;
+  sectionNumber?: string;
+  hasBanglaText?: boolean;
+}): string {
+  const placeholderRegex = /^[-—–.\s]*$|^(?:unknown|none|n\/a|document)$/i;
+  let num = (params.chapterNumber ?? '').normalize('NFC').trim();
+  if (placeholderRegex.test(num)) num = '';
+
+  const preferBn =
+    Boolean(params.hasBanglaText) || /[\u0980-\u09FF]/.test(num);
+  let title = (
+    (preferBn
+      ? params.chapterTitleBn || params.chapterTitle || params.chapterTitleEn
+      : params.chapterTitleEn || params.chapterTitle || params.chapterTitleBn) ??
+    ''
+  )
+    .normalize('NFC')
+    .trim();
+
+  if (placeholderRegex.test(title)) title = '';
+  const actLower = (params.actName ?? '').normalize('NFC').trim().toLowerCase();
+  if (title && actLower && title.toLowerCase() === actLower) {
+    title = '';
+  }
+  if (title && num && title.toLowerCase() === num.toLowerCase()) {
+    title = '';
+  }
+
+  // Strip bogus default 'Chapter I' when section is beyond Chapter I or lacks a real title on Bangla sections
+  const secOrder = extractNumericSectionOrder(params.sectionNumber ?? '');
+  if (/^chapter\s+i$/i.test(num)) {
+    if (
+      (secOrder !== null && secOrder > 10 && (!title || /^preliminary$/i.test(title))) ||
+      (!title && Boolean(params.hasBanglaText))
+    ) {
+      return '';
+    }
+  }
+
+  if (num && title) {
+    if (/[\u0980-\u09FF]/.test(num) || /অধ্যায়/.test(num)) {
+      const cleanNum = num.replace(/[:।.\u09F7]+$/g, '').trim();
+      return `${cleanNum}: ${title}`;
+    }
+    return `${num} ${title}`;
+  }
+  return num || title || '';
+}
+
 function mapPublishedSectionDoc(
   docItem: FirestoreRestDocument
 ): PublishedSectionRecord | null {
@@ -291,15 +353,25 @@ function mapPublishedSectionDoc(
     return null;
   }
 
+  const actName =
+    f.actName?.stringValue?.trim() || 'Bangladesh Labour Act, 2006';
+  const sectionNumber = f.sectionNumber?.stringValue?.trim() || 'Section';
+  const chapterLabel = formatCleanChapterLabel({
+    chapterNumber: f.chapterNumber?.stringValue,
+    chapterTitleEn: f.chapterTitleEn?.stringValue,
+    chapterTitleBn: f.chapterTitleBn?.stringValue,
+    chapterTitle: f.chapterTitle?.stringValue,
+    actName,
+    sectionNumber,
+    hasBanglaText: textBn.length > 0 && textEn.length === 0,
+  });
+
   return {
     id,
     sourceDocumentId: f.sourceDocumentId?.stringValue?.trim() || undefined,
-    actName:
-      f.actName?.stringValue?.trim() || 'Bangladesh Labour Act, 2006',
-    sectionNumber: f.sectionNumber?.stringValue?.trim() || 'Section',
-    chapterLabel: `${f.chapterNumber?.stringValue ?? ''} ${
-      f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ''
-    }`.trim(),
+    actName,
+    sectionNumber,
+    chapterLabel,
     title:
       f.sectionTitle?.stringValue ??
       f.titleEn?.stringValue ??
@@ -595,9 +667,12 @@ export async function retrieveVerifiedLegalContextFromFirestore(params: {
           item.textBn,
           expanded.searchTokens
         );
+        const headingLine = [item.chapterLabel, item.sectionNumber]
+          .filter(Boolean)
+          .join(' · ');
         return [
           metaLine,
-          `${item.chapterLabel} · ${item.sectionNumber}${pageInfo}`,
+          `${headingLine}${pageInfo}`,
           '[SOURCE TYPE: verified_statute — Official Verified Statutory Text]',
           item.title ? `Title: ${item.title}` : '',
           compactEn ? `Verified English Text: ${compactEn}` : '',

@@ -85,6 +85,23 @@ Under Section 123 and ধারা ৪৫০, you have wage rights.`,
   assert.equal(partial.stage1Understand.issueSummary.includes('Section 999'), false);
   assert.ok(partial.stage2Analyze.plainExplanation.includes('Section 123'));
   assert.equal(partial.stage2Analyze.plainExplanation.includes('ধারা ৪৫০'), false);
+
+  const bnPartial = buildPartialStreamingResponse({
+    rawText: `[[STAGE1_SUMMARY]]
+শ্রমিক জানতে চেয়েছেন বকেয়া বেতন সম্পর্কে।
+[[STAGE2_EXPLANATION]]
+শ্রমিকের বেতন ১৬ সপ্তাহ আটকে রাখা সম্পূর্ণ বেআইনি।`,
+    uiLanguage: 'bn',
+    detectedInputScript: 'banglish',
+    retrievedSources: [],
+    isUrgentSafetyQuery: false,
+  });
+
+  assert.equal(bnPartial.stage1Understand.issueSummary.includes('শ্রমিক'), false);
+  assert.ok(bnPartial.stage1Understand.issueSummary.includes('আপনি'));
+  assert.equal(bnPartial.stage2Analyze.plainExplanation.includes('১৬ সপ্তাহ'), false);
+  assert.equal(bnPartial.stage2Analyze.plainExplanation.includes('সম্পূর্ণ বেআইনি'), false);
+  assert.equal(bnPartial.stage2Analyze.plainExplanation.includes('শ্রমিক'), false);
 });
 
 test('executeAssistantStreamWithTimeoutAndFallback falls back on 429 and on timeout', async () => {

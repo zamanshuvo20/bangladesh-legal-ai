@@ -870,8 +870,8 @@ export const app = express();
       const rawIssueSummary =
         parsed.stage1Understand.issueSummary.trim() ||
         (safeLanguage === 'bn'
-          ? 'বাংলাদেশ শ্রম আইন সংক্রান্ত কর্মক্ষেত্রের প্রশ্ন।'
-          : 'Workplace rights inquiry under Bangladesh labour law.');
+          ? 'আপনার কর্মক্ষেত্রের অধিকার সংক্রান্ত প্রশ্ন।'
+          : 'Your workplace rights inquiry under Bangladesh labour law.');
 
       const verified = verifyAndSanitizeAssistantResponse({
         issueSummary: rawIssueSummary,

@@ -738,3 +738,83 @@ test('Post-generation guard enforces empty statutoryBasis, strips leaked section
   assert.equal(/গেজেট|ডাটাবেস|gazette|database/i.test(verified.stage2Analyze.uncertaintyAndGaps), false);
   assert.ok(verified.stage3Act.initialActions.length >= 2);
 });
+
+test('Assistant addressing uses আপনি/আপনার, strips unsupported numbers and sweeping judgments, and formats clean Statutory Basis headings', async () => {
+  const {
+    formatStatuteDocumentDisplayName,
+    formatStatuteSectionHeading,
+    verifyAndSanitizeAssistantResponse: verifyFn,
+  } = await import('./citationVerification');
+
+  assert.equal(
+    formatStatuteDocumentDisplayName('1775866579893_Bangladesh_Labour_Act_2006.pdf'),
+    'বাংলাদেশ শ্রম আইন, ২০০৬'
+  );
+  assert.equal(
+    formatStatuteSectionHeading({
+      sectionNumber: 'Section 123',
+      chapterLabel: 'দশম অধ্যায়: মজুরী ও উহার পরিশোধ',
+    }),
+    'ধারা ১২৩ · দশম অধ্যায়: মজুরী ও উহার পরিশোধ'
+  );
+  assert.equal(
+    formatStatuteSectionHeading({
+      sectionNumber: 'Section 123',
+      chapterLabel: 'Chapter I',
+    }),
+    'ধারা ১২৩'
+  );
+
+  // Scenario 3: Maternity leave with 0 verified sections strips fabricated "১৬ সপ্তাহ" and "সম্পূর্ণ বেআইনি" and addresses as "আপনি"
+  const maternityOut = verifyFn({
+    issueSummary: 'শ্রমিক জানতে চেয়েছেন মাতৃত্বকালীন ছুটি কত দিন।',
+    stage2: {
+      plainExplanation:
+        'শ্রমিকের ছুটি ১৬ সপ্তাহ প্রাপ্য এবং না দিলে এটি সম্পূর্ণ বেআইনি।',
+      statutoryBasis: [
+        {
+          sectionNumber: 'ধারা ৪৬',
+          chapterLabel: 'Chapter IV',
+          sourceType: 'verified_statute',
+          quotedText: 'Fabricated maternity text.',
+          relevanceNote: 'Fabricated.',
+        },
+      ],
+      uncertaintyAndGaps: '',
+    },
+    stage3: {
+      initialActions: [
+        {
+          title: 'এইচআর-কে লিখিতভাবে জানান',
+          detail: 'শ্রমিককে ৪৬ ধারা অনুযায়ী লিখিত আবেদন করতে হবে।',
+          priority: 'immediate',
+        },
+        {
+          title: 'প্রমাণ রাখুন',
+          detail: 'মেডিকেল কাগজপত্র সংরক্ষণ করুন।',
+          priority: 'next',
+        },
+      ],
+      evidenceToPreserve: [],
+      contactsAndAuthorities: [],
+      communicationDraft: '',
+      furtherGuidanceTopics: [],
+    },
+    retrievedSources: [],
+    totalPublishedCorpusCount: 5,
+    retrievalErrors: [],
+    uiLanguage: 'bn',
+    detectedInputScript: 'banglish',
+  });
+
+  assert.equal(maternityOut.stage2Analyze.statutoryBasis.length, 0);
+  assert.equal(maternityOut.stage1IssueSummary.includes('শ্রমিক'), false);
+  assert.ok(maternityOut.stage1IssueSummary.includes('আপনি'));
+  assert.equal(maternityOut.stage2Analyze.plainExplanation.includes('১৬ সপ্তাহ'), false);
+  assert.equal(maternityOut.stage2Analyze.plainExplanation.includes('সম্পূর্ণ বেআইনি'), false);
+  assert.equal(maternityOut.stage2Analyze.plainExplanation.includes('শ্রমিক'), false);
+  assert.equal(maternityOut.stage3Act.initialActions[0].detail.includes('৪৬'), false);
+  assert.equal(maternityOut.stage3Act.initialActions[0].detail.includes('শ্রমিক'), false);
+  assert.ok(maternityOut.stage2Analyze.uncertaintyAndGaps.length > 0);
+});
+
