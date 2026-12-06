@@ -57,6 +57,19 @@ import {
   PRIMARY_GEMINI_MODEL,
 } from './src/utils/geminiReliability.ts';
 import {
+  COMPLAINT_CONCURRENT_REQUEST_MESSAGE,
+  COMPLAINT_IN_FLIGHT_TTL_MS,
+  COMPLAINT_MAX_OUTPUT_TOKENS,
+  COMPLAINT_ROUTE_MAX_DURATION_SEC,
+  COMPLAINT_SERVER_TIMEOUT_MS,
+  ComplaintTimeoutError,
+  executeComplaintWithFallbackAndBudget,
+  getComplaintThinkingLevelName,
+  sanitizeGeminiDiagnosticError,
+  toComplaintFriendlyError,
+  type ComplaintFallbackDiagnostics,
+} from './src/utils/complaintReliability.ts';
+import {
   ASSISTANT_MAX_OUTPUT_TOKENS,
   ASSISTANT_STREAM_TIMEOUT_MS,
   TtlCache,
@@ -88,8 +101,6 @@ const publishedCorpusCache = new TtlCache<{
   };
 }>(60_000, 2);
 const activeComplaintQueries = new Map<string, number>();
-const COMPLAINT_IN_FLIGHT_TTL_MS = 35_000;
-const COMPLAINT_SERVER_TIMEOUT_MS = 27_500;
 
 dotenv.config();
 
@@ -1268,6 +1279,8 @@ Return compact JSON with:
 
   app.post(['/api/complaint/generate', '/complaint/generate'], async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
+    req.setTimeout?.(COMPLAINT_ROUTE_MAX_DURATION_SEC * 1000);
+    res.setTimeout?.(COMPLAINT_ROUTE_MAX_DURATION_SEC * 1000);
     let callerKeyToClear: string | undefined;
 
     try {
@@ -1329,7 +1342,7 @@ Return compact JSON with:
         nowMs - existingStart < COMPLAINT_IN_FLIGHT_TTL_MS
       ) {
         res.status(429).json({
-          error: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+          error: COMPLAINT_CONCURRENT_REQUEST_MESSAGE,
           code: 'CONCURRENT_REQUEST',
           errorCode: 'CONCURRENT_REQUEST',
           retryable: false,
@@ -1346,6 +1359,7 @@ Return compact JSON with:
         attempt: number;
         status: number | string;
         durationMs: number;
+        errorMessage?: string;
       }
 
       const attemptLog: ComplaintAttemptTrace[] = [];
@@ -1354,14 +1368,23 @@ Return compact JSON with:
       } = { current: null };
       let currentStage: 'rag' | 'gemini' | 'parse' = 'rag';
       let ragDurationMs = 0;
-      const geminiAbortController = new AbortController();
+      const requestAbortController = new AbortController();
+      const onResClose = () => {
+        if (!res.writableEnded) {
+          requestAbortController.abort();
+        }
+      };
+      res.on('close', onResClose);
 
-      let latestDiagnostics: GeminiFallbackDiagnostics = {
+      let latestDiagnostics: ComplaintFallbackDiagnostics = {
         primaryModel: PRIMARY_GEMINI_MODEL,
         primaryStatus: 'unknown',
         fallbackAttempted: false,
         fallbackModel: null,
         fallbackStatus: null,
+        primaryTimedOut: false,
+        fallbackTimedOut: false,
+        fallbackReason: null,
       };
 
       try {
@@ -1392,80 +1415,88 @@ Return compact JSON with:
         });
 
         currentStage = 'gemini';
-        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-        const timeoutPromise = new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(() => {
-            geminiAbortController.abort();
-            const err = new Error(
-              'Complaint letter generation timed out before completing.'
-            ) as Error & { status?: number; isComplaintTimeout?: boolean };
-            err.status = 504;
-            err.isComplaintTimeout = true;
-            reject(err);
-          }, COMPLAINT_SERVER_TIMEOUT_MS);
-        });
-
-        let attemptCounter = 0;
-        const generationPromise = executeGeminiWithQuotaFallback(
-          async (model) => {
-            attemptCounter += 1;
-            const attemptNo = attemptCounter;
-            const attemptStartedAt = Date.now();
-            activeAttemptRef.current = {
-              model,
-              attempt: attemptNo,
-              startedAt: attemptStartedAt,
-            };
-            try {
-              const resObj = await ai.models.generateContent({
-                model,
-                contents: userPrompt,
-                config: {
-                  abortSignal: geminiAbortController.signal,
-                  systemInstruction,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                },
-              });
-              activeAttemptRef.current = null;
-              attemptLog.push({
-                model,
-                attempt: attemptNo,
-                status: 200,
-                durationMs: Date.now() - attemptStartedAt,
-              });
-              return resObj;
-            } catch (attemptErr) {
-              activeAttemptRef.current = null;
-              const rawStatus =
-                (attemptErr as { status?: number; statusCode?: number })?.status ??
-                (attemptErr as { statusCode?: number })?.statusCode ??
-                (attemptErr instanceof Error && attemptErr.name === 'AbortError'
-                  ? 'aborted'
-                  : 'error');
-              attemptLog.push({
-                model,
-                attempt: attemptNo,
-                status: rawStatus,
-                durationMs: Date.now() - attemptStartedAt,
-              });
-              throw attemptErr;
-            }
-          },
-          {
-            primaryModel: PRIMARY_GEMINI_MODEL,
-            fallbackModel: FALLBACK_GEMINI_MODEL,
-            maxRetries: 1,
-            baseDelayMs: 600,
-            jitterMaxMs: 300,
-          }
+        const remainingServerBudgetMs = Math.max(
+          5_000,
+          COMPLAINT_SERVER_TIMEOUT_MS - ragDurationMs
         );
 
-        const { value: response, diagnostics } = await Promise.race([
-          generationPromise,
-          timeoutPromise,
-        ]).finally(() => {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
-        });
+        let attemptCounter = 0;
+        const { value: response, diagnostics } =
+          await executeComplaintWithFallbackAndBudget(
+            async ({ model, signal }) => {
+              attemptCounter += 1;
+              const attemptNo = attemptCounter;
+              const attemptStartedAt = Date.now();
+              activeAttemptRef.current = {
+                model,
+                attempt: attemptNo,
+                startedAt: attemptStartedAt,
+              };
+              const thinkingLevelName = getComplaintThinkingLevelName(model);
+              const thinkingConfig =
+                thinkingLevelName === 'LOW'
+                  ? { thinkingLevel: ThinkingLevel.LOW }
+                  : thinkingLevelName === 'MINIMAL'
+                  ? { thinkingLevel: ThinkingLevel.MINIMAL }
+                  : undefined;
+
+              try {
+                const resObj = await ai.models.generateContent({
+                  model,
+                  contents: userPrompt,
+                  config: {
+                    abortSignal: signal,
+                    systemInstruction,
+                    ...(thinkingConfig ? { thinkingConfig } : {}),
+                    maxOutputTokens: COMPLAINT_MAX_OUTPUT_TOKENS,
+                  },
+                });
+                activeAttemptRef.current = null;
+                attemptLog.push({
+                  model,
+                  attempt: attemptNo,
+                  status: 200,
+                  durationMs: Date.now() - attemptStartedAt,
+                });
+                return resObj;
+              } catch (attemptErr) {
+                activeAttemptRef.current = null;
+                const diagnostic = sanitizeGeminiDiagnosticError(attemptErr);
+                const rawStatus =
+                  diagnostic.status !== 'unknown'
+                    ? diagnostic.status
+                    : attemptErr instanceof Error && attemptErr.name === 'AbortError'
+                    ? 'aborted'
+                    : 'error';
+                const durationMs = Date.now() - attemptStartedAt;
+                attemptLog.push({
+                  model,
+                  attempt: attemptNo,
+                  status: rawStatus,
+                  durationMs,
+                  errorMessage: diagnostic.message,
+                });
+                console.error(
+                  JSON.stringify({
+                    event: 'complaint_gemini_attempt_error',
+                    requestId,
+                    model,
+                    attempt: attemptNo,
+                    status: rawStatus,
+                    message: diagnostic.message,
+                    durationMs,
+                  })
+                );
+                throw attemptErr;
+              }
+            },
+            {
+              primaryModel: PRIMARY_GEMINI_MODEL,
+              fallbackModel: FALLBACK_GEMINI_MODEL,
+              totalBudgetMs: remainingServerBudgetMs,
+              outerSignal: requestAbortController.signal,
+            }
+          );
 
         latestDiagnostics = diagnostics;
         currentStage = 'parse';
@@ -1509,6 +1540,7 @@ Return compact JSON with:
             fallbackAttempted: diagnostics.fallbackAttempted,
             fallbackModel: diagnostics.fallbackModel,
             fallbackStatus: diagnostics.fallbackStatus,
+            fallbackReason: diagnostics.fallbackReason,
             ragDurationMs,
             totalDurationMs: Date.now() - requestStartedAt,
             attemptLog,
@@ -1527,14 +1559,19 @@ Return compact JSON with:
         });
       } catch (innerError) {
         const isTimeout = Boolean(
-          innerError &&
-            typeof innerError === 'object' &&
-            'isComplaintTimeout' in innerError &&
-            (innerError as { isComplaintTimeout?: boolean }).isComplaintTimeout
+          innerError instanceof ComplaintTimeoutError ||
+            (innerError &&
+              typeof innerError === 'object' &&
+              'isComplaintTimeout' in innerError &&
+              (innerError as { isComplaintTimeout?: boolean }).isComplaintTimeout)
         );
         const totalDurationMs = Date.now() - requestStartedAt;
 
         if (isTimeout) {
+          const timeoutDiagnostics =
+            innerError instanceof ComplaintTimeoutError && innerError.diagnostics
+              ? innerError.diagnostics
+              : latestDiagnostics;
           const currentAttempt = activeAttemptRef.current;
           const inFlightSnapshot = currentAttempt
             ? {
@@ -1550,6 +1587,12 @@ Return compact JSON with:
               complaintType: payload.complaintType,
               outputLanguage: payload.outputLanguage,
               timedOutAtStage: currentStage,
+              primaryModel: timeoutDiagnostics.primaryModel,
+              primaryStatus: timeoutDiagnostics.primaryStatus,
+              fallbackAttempted: timeoutDiagnostics.fallbackAttempted,
+              fallbackModel: timeoutDiagnostics.fallbackModel,
+              fallbackStatus: timeoutDiagnostics.fallbackStatus,
+              fallbackReason: timeoutDiagnostics.fallbackReason,
               ragDurationMs,
               totalDurationMs,
               attemptLog,
@@ -1558,20 +1601,23 @@ Return compact JSON with:
               httpStatus: 504,
             })
           );
-          res.status(504).json({
-            error:
-              'The letter generation request took longer than 30 seconds and was stopped. Your details have been preserved — please click Retry.',
-            code: 'MODEL_UNAVAILABLE',
-            errorCode: 'MODEL_UNAVAILABLE',
-            retryable: true,
-          });
+          if (!res.headersSent) {
+            res.status(504).json({
+              error:
+                'The letter generation request took longer than 55 seconds and was stopped. Your details have been preserved — please click Retry.',
+              code: 'MODEL_UNAVAILABLE',
+              errorCode: 'MODEL_UNAVAILABLE',
+              retryable: true,
+            });
+          }
           return;
         }
 
-        const classified =
+        const rawClassified =
           innerError instanceof GeminiExecutionError
             ? innerError.classified
             : classifyGeminiError(innerError);
+        const classified = toComplaintFriendlyError(rawClassified);
         const attempts = innerError instanceof GeminiExecutionError ? innerError.attempts : 1;
         const diagnostics =
           innerError instanceof GeminiExecutionError && innerError.diagnostics
@@ -1599,25 +1645,31 @@ Return compact JSON with:
           })
         );
 
-        res.status(classified.httpStatus).json({
-          error: classified.userMessage,
-          code: classified.code,
-          errorCode: classified.code,
-          retryable: classified.retryable,
-        });
+        if (!res.headersSent) {
+          res.status(classified.httpStatus).json({
+            error: classified.userMessage,
+            code: classified.code,
+            errorCode: classified.code,
+            retryable: classified.retryable,
+          });
+        }
+      } finally {
+        res.off('close', onResClose);
       }
     } catch (outerErr) {
       console.error(
         'Unhandled outer error in /api/complaint/generate:',
         outerErr instanceof Error ? outerErr.message : outerErr
       );
-      res.status(500).json({
-        error:
-          'An unexpected server error occurred while processing the complaint letter. Your form details are preserved — please click Retry.',
-        code: 'INTERNAL_ERROR',
-        errorCode: 'INTERNAL_ERROR',
-        retryable: true,
-      });
+      if (!res.headersSent) {
+        res.status(500).json({
+          error:
+            'An unexpected server error occurred while processing the complaint letter. Your form details are preserved — please click Retry.',
+          code: 'INTERNAL_ERROR',
+          errorCode: 'INTERNAL_ERROR',
+          retryable: true,
+        });
+      }
     } finally {
       if (callerKeyToClear) {
         activeComplaintQueries.delete(callerKeyToClear);

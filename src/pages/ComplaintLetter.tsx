@@ -12,6 +12,7 @@ import { MyVerificationRequestsList } from '../components/lawyer/MyVerificationR
 import type { Language, LetterVerificationRequest } from '../types/legal';
 import { generateComplaintLetter } from '../utils/complaintApi';
 import {
+  COMPLAINT_PROGRESS_TEXT_DELAY_MS,
   getComplaintDisclaimer,
   validateComplaintForm,
   type ComplaintFieldKey,
@@ -63,6 +64,7 @@ export function ComplaintLetter({
   const [usedVerifiedSections, setUsedVerifiedSections] = useState<string[]>(
     []
   );
+  const [showDelayedProgress, setShowDelayedProgress] = useState(false);
 
   const inFlightRef = useRef(false);
   const lastSuccessRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
@@ -74,6 +76,18 @@ export function ComplaintLetter({
       setFormValues((prev) => ({ ...prev, outputLanguage: language }));
     }
   }, [language, generatedLetter, isGenerating]);
+
+  // Show delayed progress text after 5s of active letter generation
+  useEffect(() => {
+    if (!isGenerating) {
+      setShowDelayedProgress(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setShowDelayedProgress(true);
+    }, COMPLAINT_PROGRESS_TEXT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isGenerating]);
 
   const handleFieldChange = <K extends ComplaintFieldKey>(
     field: K,
@@ -246,10 +260,18 @@ export function ComplaintLetter({
                   ? 'আপনার আনুষ্ঠানিক অভিযোগপত্র প্রস্তুত করা হচ্ছে...'
                   : 'Drafting Your Formal Complaint Letter...'}
               </h2>
+              {showDelayedProgress && (
+                <p
+                  data-testid="complaint-progress-text"
+                  className="mt-2 text-sm font-medium text-navy-800"
+                >
+                  {isBn ? 'চিঠি তৈরি হচ্ছে...' : 'Generating letter...'}
+                </p>
+              )}
               <p className="mt-2 text-sm text-slate-600">
                 {isBn
-                  ? 'সর্বোচ্চ ৩০ সেকেন্ডের মধ্যে আপনার চিঠিটি তৈরি হয়ে যাবে। অনুগ্রহ করে অপেক্ষা করুন।'
-                  : 'Structuring your submitted facts respectfully with a 30-second timeout safeguard.'}
+                  ? 'সর্বোচ্চ ৫৫ সেকেন্ডের মধ্যে আপনার চিঠিটি তৈরি হয়ে যাবে। অনুগ্রহ করে অপেক্ষা করুন।'
+                  : 'Structuring your submitted facts respectfully with a 55-second timeout safeguard.'}
               </p>
             </div>
           )}

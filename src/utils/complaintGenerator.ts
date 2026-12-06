@@ -100,7 +100,8 @@ export const COMPLAINT_FIELD_LIMITS = {
   incidentDescriptionMax: 4000,
 } as const;
 
-export const COMPLAINT_REQUEST_TIMEOUT_MS = 30_000;
+export const COMPLAINT_REQUEST_TIMEOUT_MS = 55_000;
+export const COMPLAINT_PROGRESS_TEXT_DELAY_MS = 5_000;
 
 export function isValidComplaintType(value: unknown): value is ComplaintType {
   return (

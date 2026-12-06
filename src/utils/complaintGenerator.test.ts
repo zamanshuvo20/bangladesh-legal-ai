@@ -7,11 +7,33 @@ import {
   buildPdfFromImagePages,
   COMPLAINT_DISCLAIMER_BN,
   COMPLAINT_DISCLAIMER_EN,
+  COMPLAINT_PROGRESS_TEXT_DELAY_MS,
+  COMPLAINT_REQUEST_TIMEOUT_MS,
   getComplaintDisclaimer,
   parseComplaintGeminiOutput,
   validateComplaintForm,
   validateComplaintServerPayload,
 } from './complaintGenerator';
+import {
+  buildComplaintApiErrorFromResponse,
+  getFriendlyComplaintTimeoutMessage,
+} from './complaintApi';
+import {
+  COMPLAINT_MAX_OUTPUT_TOKENS,
+  COMPLAINT_ROUTE_MAX_DURATION_SEC,
+  COMPLAINT_SERVER_TIMEOUT_MS,
+  ComplaintTimeoutError,
+  executeComplaintWithFallbackAndBudget,
+  getComplaintThinkingLevelName,
+  sanitizeGeminiDiagnosticError,
+  toComplaintFriendlyError,
+} from './complaintReliability';
+import {
+  classifyGeminiError,
+  FALLBACK_GEMINI_MODEL,
+  GeminiExecutionError,
+  PRIMARY_GEMINI_MODEL,
+} from './geminiReliability';
 
 test('validateComplaintForm rejects empty and invalid required fields with clear messages', () => {
   const emptyResult = validateComplaintForm(
@@ -232,4 +254,182 @@ test('parseComplaintGeminiOutput safely handles plain JSON, markdown fences, emp
     parseComplaintGeminiOutput({ rawText: '   ', hasVerifiedStatutes: false }).reason,
     'empty_output'
   );
+});
+
+test('complaint timeout and generation configuration constants match 55s client / 60s server / valid thinking / 1200 tokens', () => {
+  assert.equal(COMPLAINT_REQUEST_TIMEOUT_MS, 55_000);
+  assert.equal(COMPLAINT_PROGRESS_TEXT_DELAY_MS, 5_000);
+  assert.equal(COMPLAINT_ROUTE_MAX_DURATION_SEC, 60);
+  assert.equal(COMPLAINT_MAX_OUTPUT_TOKENS, 1200);
+  assert.ok(COMPLAINT_SERVER_TIMEOUT_MS < COMPLAINT_REQUEST_TIMEOUT_MS);
+  assert.equal(getComplaintThinkingLevelName(PRIMARY_GEMINI_MODEL), 'LOW');
+  assert.equal(getComplaintThinkingLevelName(FALLBACK_GEMINI_MODEL), 'MINIMAL');
+  assert.equal(getComplaintThinkingLevelName('gemini-4-hydrogen'), 'LOW');
+  assert.equal(getComplaintThinkingLevelName('gemini-2.5-flash'), undefined);
+  assert.match(getFriendlyComplaintTimeoutMessage('en'), /55 seconds/);
+  assert.match(getFriendlyComplaintTimeoutMessage('en'), /Retry/);
+  assert.match(getFriendlyComplaintTimeoutMessage('bn'), /৫৫ সেকেন্ডের/);
+});
+
+test('complaint error messages never reuse AI Assistant copy and diagnostic logger redacts secrets & AbortError code 20', () => {
+  const internalErr = toComplaintFriendlyError(classifyGeminiError(new Error('400 bad request')));
+  assert.doesNotMatch(internalErr.userMessage, /AI guidance|Your question has been preserved/i);
+  assert.match(internalErr.userMessage, /complaint letter/i);
+  assert.match(internalErr.userMessage, /form details are preserved/i);
+
+  const clientErr = buildComplaintApiErrorFromResponse(
+    500,
+    {
+      error: 'Unable to generate AI guidance right now. Your question has been preserved — please try again shortly.',
+      errorCode: 'GEMINI_INTERNAL_ERROR',
+    },
+    'en'
+  );
+  assert.doesNotMatch(clientErr.message, /AI guidance|Your question has been preserved/i);
+  assert.match(clientErr.message, /complaint letter/i);
+
+  const busyErr = buildComplaintApiErrorFromResponse(503, { errorCode: 'MODEL_UNAVAILABLE' }, 'en');
+  assert.match(busyErr.message, /complaint letter/i);
+  assert.doesNotMatch(busyErr.message, /Your question has been preserved/i);
+
+  const abortErr = Object.assign(new Error('This operation was aborted'), {
+    name: 'AbortError',
+    code: 20,
+  });
+  const abortDiag = sanitizeGeminiDiagnosticError(abortErr);
+  assert.equal(abortDiag.status, 'unknown');
+
+  const keyLeakErr = Object.assign(new Error('Failed with AIzaSyFakeKey1234567890 and Bearer my.jwt.token'), {
+    status: 400,
+  });
+  const leakDiag = sanitizeGeminiDiagnosticError(keyLeakErr);
+  assert.equal(leakDiag.status, 400);
+  assert.doesNotMatch(leakDiag.message, /AIzaSyFakeKey/);
+  assert.doesNotMatch(leakDiag.message, /my\.jwt\.token/);
+});
+
+test('executeComplaintWithFallbackAndBudget succeeds on primary without calling fallback', async () => {
+  const calledModels: string[] = [];
+  const result = await executeComplaintWithFallbackAndBudget(
+    async ({ model }) => {
+      calledModels.push(model);
+      return 'Generated letter content';
+    },
+    { totalBudgetMs: 1000, primaryBudgetMs: 500, minFallbackBudgetMs: 50 }
+  );
+
+  assert.equal(result.value, 'Generated letter content');
+  assert.equal(result.modelUsed, PRIMARY_GEMINI_MODEL);
+  assert.equal(result.usedFallback, false);
+  assert.equal(result.attempts, 1);
+  assert.deepEqual(calledModels, [PRIMARY_GEMINI_MODEL]);
+});
+
+test('executeComplaintWithFallbackAndBudget retries once on fallback when primary times out within remaining budget', async () => {
+  const calledModels: string[] = [];
+  let primarySignalAborted = false;
+
+  const result = await executeComplaintWithFallbackAndBudget(
+    async ({ model, signal, remainingMs }) => {
+      calledModels.push(model);
+      if (model === PRIMARY_GEMINI_MODEL) {
+        signal.addEventListener('abort', () => {
+          primarySignalAborted = true;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return 'too-late';
+      }
+      assert.ok(remainingMs > 50);
+      return 'Fallback letter after primary timeout';
+    },
+    { totalBudgetMs: 300, primaryBudgetMs: 40, minFallbackBudgetMs: 20 }
+  );
+
+  assert.equal(primarySignalAborted, true);
+  assert.deepEqual(calledModels, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  assert.equal(result.value, 'Fallback letter after primary timeout');
+  assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
+  assert.equal(result.usedFallback, true);
+  assert.equal(result.attempts, 2);
+  assert.equal(result.diagnostics.primaryTimedOut, true);
+  assert.equal(result.diagnostics.fallbackReason, 'timeout');
+});
+
+test('executeComplaintWithFallbackAndBudget retries once on fallback when primary returns 429 or 503', async () => {
+  for (const status of [429, 503] as const) {
+    const calledModels: string[] = [];
+    const result = await executeComplaintWithFallbackAndBudget(
+      async ({ model }) => {
+        calledModels.push(model);
+        if (model === PRIMARY_GEMINI_MODEL) {
+          const err = new Error(`Upstream HTTP ${status}`) as Error & { status?: number };
+          err.status = status;
+          throw err;
+        }
+        return `Recovered on fallback after ${status}`;
+      },
+      { totalBudgetMs: 1000, primaryBudgetMs: 500, minFallbackBudgetMs: 50 }
+    );
+
+    assert.deepEqual(calledModels, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+    assert.equal(result.value, `Recovered on fallback after ${status}`);
+    assert.equal(result.usedFallback, true);
+    assert.equal(result.attempts, 2);
+    assert.equal(result.diagnostics.fallbackReason, String(status));
+  }
+});
+
+test('executeComplaintWithFallbackAndBudget retries at most once on fallback and does not mask non-retryable 400 errors', async () => {
+  const badRequestCalls: string[] = [];
+  await assert.rejects(
+    () =>
+      executeComplaintWithFallbackAndBudget(
+        async ({ model }) => {
+          badRequestCalls.push(model);
+          const err = new Error('400 Bad Request') as Error & { status?: number };
+          err.status = 400;
+          throw err;
+        },
+        { totalBudgetMs: 1000, primaryBudgetMs: 500, minFallbackBudgetMs: 50 }
+      ),
+    (err: unknown) => err instanceof GeminiExecutionError && err.attempts === 1
+  );
+  assert.deepEqual(badRequestCalls, [PRIMARY_GEMINI_MODEL]);
+
+  const bothFailCalls: string[] = [];
+  await assert.rejects(
+    () =>
+      executeComplaintWithFallbackAndBudget(
+        async ({ model }) => {
+          bothFailCalls.push(model);
+          const err = new Error('503 Service Unavailable') as Error & { status?: number };
+          err.status = 503;
+          throw err;
+        },
+        { totalBudgetMs: 1000, primaryBudgetMs: 500, minFallbackBudgetMs: 50 }
+      ),
+    (err: unknown) =>
+      err instanceof GeminiExecutionError &&
+      err.attempts === 2 &&
+      err.classified.httpStatus === 503
+  );
+  assert.deepEqual(bothFailCalls, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+
+  const bothTimeoutCalls: string[] = [];
+  await assert.rejects(
+    () =>
+      executeComplaintWithFallbackAndBudget(
+        async ({ model }) => {
+          bothTimeoutCalls.push(model);
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          return 'never';
+        },
+        { totalBudgetMs: 90, primaryBudgetMs: 35, minFallbackBudgetMs: 15 }
+      ),
+    (err: unknown) =>
+      err instanceof ComplaintTimeoutError &&
+      err.status === 504 &&
+      err.diagnostics?.fallbackTimedOut === true
+  );
+  assert.deepEqual(bothTimeoutCalls, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
 });

@@ -4,6 +4,10 @@
   "buildCommand": "npm run build && npm run build:vercel-api",
   "outputDirectory": "dist",
   "functions": {
+    "api/complaint/generate.ts": {
+      "maxDuration": 60,
+      "includeFiles": "firebase-applet-config.json"
+    },
     "api/**/*.ts": {
       "includeFiles": "firebase-applet-config.json"
     }

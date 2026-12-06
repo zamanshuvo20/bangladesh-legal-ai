@@ -8,7 +8,7 @@ import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel as ThinkingLevel2, Type } from "@google/genai";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 
 // src/data/demoData.ts
@@ -634,23 +634,90 @@ function splitLineLanguages(lines) {
 var BN_ORDINAL_CHAPTER_WORDS = "\u09AA\u09CD\u09B0\u09A5\u09AE|\u09A6\u09CD\u09AC\u09BF\u09A4\u09C0\u09AF\u09BC|\u09A6\u09CD\u09AC\u09BF\u09A4\u09C0\u09DF|\u09A4\u09C3\u09A4\u09C0\u09AF\u09BC|\u09A4\u09C3\u09A4\u09C0\u09DF|\u099A\u09A4\u09C1\u09B0\u09CD\u09A5|\u09AA\u099E\u09CD\u099A\u09AE|\u09B7\u09B7\u09CD\u09A0|\u09B8\u09AA\u09CD\u09A4\u09AE|\u0985\u09B7\u09CD\u099F\u09AE|\u09A8\u09AC\u09AE|\u09A6\u09B6\u09AE|\u098F\u0995\u09BE\u09A6\u09B6|\u09A6\u09CD\u09AC\u09BE\u09A6\u09B6|\u09A4\u09CD\u09B0\u09AF\u09BC\u09CB\u09A6\u09B6|\u09A4\u09CD\u09B0\u09DF\u09CB\u09A6\u09B6|\u099A\u09A4\u09C1\u09B0\u09CD\u09A6\u09B6|\u09AA\u099E\u09CD\u099A\u09A6\u09B6|\u09B7\u09CB\u09A1\u09BC\u09B6|\u09B7\u09CB\u09DC\u09B6|\u09B8\u09AA\u09CD\u09A4\u09A6\u09B6|\u0985\u09B7\u09CD\u099F\u09BE\u09A6\u09B6|\u0989\u09A8\u09AC\u09BF\u0982\u09B6|\u098A\u09A8\u09AC\u09BF\u0982\u09B6|\u09AC\u09BF\u0982\u09B6|\u098F\u0995\u09AC\u09BF\u0982\u09B6|\u09A6\u09CD\u09AC\u09BE\u09AC\u09BF\u0982\u09B6";
 var EN_CHAPTER_REGEX = /^(CHAPTER\s+(?:[IVXLCDM]+|\d+))\s*[:.—–-]?\s*(.*)$/i;
 var BN_CHAPTER_REGEX = new RegExp(
-  `^((?:(?:${BN_ORDINAL_CHAPTER_WORDS})|[\u09E6-\u09EF\\d]+(?:\u09AE|\u09AF\u09BC|\u09DF|\u09B0\u09CD\u09A5|\u09B7\u09CD\u09A0|\u09B6)?)\\s*\u0985\u09A7\u09CD\u09AF\u09BE(?:\u09AF\u09BC|\u09DF)|\u0985\u09A7\u09CD\u09AF\u09BE(?:\u09AF\u09BC|\u09DF)\\s*[-:\u2014\u2013]?\\s*(?:${BN_ORDINAL_CHAPTER_WORDS}|[\u09E6-\u09EF\\d]+))\\s*[:\u0964.\u2014\u2013-]?\\s*(.*)$`
+  `^((?:(?:${BN_ORDINAL_CHAPTER_WORDS})|[\u09E6-\u09EF\\d]+(?:\u09AE|\u09AF\u09BC|\u09DF|\u09B0\u09CD\u09A5|\u09B7\u09CD\u09A0|\u09B6)?)\\s*\u0985\u09A7\u09CD\u09AF\u09BE(?:\u09AF\u09BC|\u09DF)|\u0985\u09A7\u09CD\u09AF\u09BE(?:\u09AF\u09BC|\u09DF)\\s*[-:\u2014\u2013]?\\s*(?:${BN_ORDINAL_CHAPTER_WORDS}|[\u09E6-\u09EF\\d]+))\\s*[:\u0964\\u09F7.\u2014\u2013-]?\\s*(.*)$`
 );
-var EN_SECTION_WITH_PREFIX_REGEX = /^(?:Section|Sec\.?)\s+(\d+[A-Za-z]?)\s*[.:—–-]?\s*(.*)$/i;
-var EN_SECTION_NUMBERED_REGEX = /^(\d+[A-Za-z]?)\.\s+([A-Z][^\n]{2,})$/;
-var BN_SECTION_WITH_PREFIX_REGEX = /^ধারা\s+([০-৯\d]+[ক-হ]?)\s*[।|.:—–-]?\s*(.*)$/;
-var BN_SECTION_NUMBERED_REGEX = /^([০-৯]+[ক-হ]?)\s*[।|.:]\s*[—–-]?\s*([^\n]{2,})$/;
+var EN_SECTION_WITH_PREFIX_REGEX = /^(?:Section|Sec\.?)\s*[-:—–]?\s*(\d+[A-Za-z]?)(?:\s*[.:—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/i;
+var EN_RULE_WITH_PREFIX_REGEX = /^(?:Rules?)\s*[-:—–]?\s*(\d+[A-Za-z]?)(?:\s*[.:—–-]+\s*|\s*(?=\()|\s+|$)(.*)$/i;
+var EN_SECTION_NUMBERED_REGEX = /^(\d+[A-Za-z]?)[.)]\s+([A-Z][^\n]{2,})$/;
+var BN_SECTION_WITH_PREFIX_REGEX = /^(?:[০-৯0-9]{1,4}\s*\[\s*)?ধারা\s*[-—–]?\s*([০-৯0-9]+[ক-হ]?)\s*[।\u09F7:ঃ]\s*(.*)$/;
+var BN_RULE_WITH_PREFIX_REGEX = /^(?:[০-৯0-9]{1,4}\s*\[\s*)?(?:বিধি|উপ-?বিধি)\s*[-:—–ঃ]?\s*([০-৯\d]+[ক-হ]?)\s*[।\u09F7:ঃ—–-]\s*(.*)$/;
+var BN_ORDINAL_HEADING_REGEX = /^(?:[০-৯0-9]{1,4}\s*\[\s*)?([০-৯\d]+[ক-হ]?)\s*নং\s*(ধারা|বিধি)\s*[।\u09F7:ঃ]\s*(.*)$/;
+var BN_SECTION_NUMBERED_REGEX = /^(?:[০-৯0-9]{1,4}\s*\[\s*)?([০-৯]+[ক-হ]?)\s*[।\u09F7]\s*[—–-]?\s*([^\n]{2,})$/;
+var BN_AMENDMENT_SECTION_REGEX = /^(?:([^\n[\]]{2,120}?)\s+)?\[\s*([০-৯\d]+[ক-হ]?)\s*[।\u09F7:ঃ]\s*(.*)$/;
+function isFragmentArtifactTitle(title) {
+  const t = (title || "").normalize("NFC").trim();
+  return /^(?:এর|দ্বারা|প্রতি|হতে|থেকে|সহ|এবং|বা|অথবা|অধীন)$/.test(t) || t.length < 2;
+}
+function cleanLineForHeadingMatch(raw) {
+  return raw.normalize("NFC").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00A0/g, " ").replace(/^[•▪●■►➤\-–—*]\s+/, "").trim();
+}
 function isValidStatutorySectionToken(token) {
   const numericPrefix = token.match(/^[০-৯\d]+/)?.[0] ?? "";
   const num = parseBengaliOrAsciiInt(numericPrefix);
-  return num !== null && num >= 1 && num <= 450;
+  return num !== null && num >= 1 && num <= 500;
+}
+function matchesAnySectionHeading(matchLine) {
+  const enSec = matchLine.match(EN_SECTION_WITH_PREFIX_REGEX);
+  if (enSec && isValidStatutorySectionToken(enSec[1])) return true;
+  const enRule = matchLine.match(EN_RULE_WITH_PREFIX_REGEX);
+  if (enRule && isValidStatutorySectionToken(enRule[1])) return true;
+  const bnSec = matchLine.match(BN_SECTION_WITH_PREFIX_REGEX);
+  if (bnSec && isValidStatutorySectionToken(bnSec[1])) return true;
+  const bnRule = matchLine.match(BN_RULE_WITH_PREFIX_REGEX);
+  if (bnRule && isValidStatutorySectionToken(bnRule[1])) return true;
+  const bnOrd = matchLine.match(BN_ORDINAL_HEADING_REGEX);
+  if (bnOrd && isValidStatutorySectionToken(bnOrd[1])) return true;
+  const enNum = matchLine.match(EN_SECTION_NUMBERED_REGEX);
+  if (enNum && isValidStatutorySectionToken(enNum[1])) return true;
+  const bnNum = matchLine.match(BN_SECTION_NUMBERED_REGEX);
+  if (bnNum && isValidStatutorySectionToken(bnNum[1]) && /[\u0980-\u09FF]{2,}/.test(bnNum[2])) {
+    return true;
+  }
+  const bnAmend = matchLine.match(BN_AMENDMENT_SECTION_REGEX);
+  if (bnAmend && isValidStatutorySectionToken(bnAmend[2])) return true;
+  return false;
+}
+var BANGLA_SUFFIX_ORDER = {
+  \u0995: 0.01,
+  \u0996: 0.02,
+  \u0997: 0.03,
+  \u0998: 0.04,
+  \u0999: 0.05,
+  \u099A: 0.06,
+  \u099B: 0.07,
+  \u099C: 0.08,
+  \u099D: 0.09,
+  \u099E: 0.1
+};
+function computeSectionOrderInfo(sectionNumber) {
+  const trimmed = (sectionNumber || "").normalize("NFC").trim();
+  const kind = /^(?:Rule|বিধি)/i.test(trimmed) ? "rule" : "section";
+  const script = /[\u0980-\u09FF]/.test(trimmed) ? "bn" : "en";
+  const match = trimmed.match(/([০-৯\d]+)([ক-হA-Za-z])?$/);
+  if (!match) return null;
+  const base = parseBengaliOrAsciiInt(match[1]);
+  if (base === null) return null;
+  const suffix = match[2] ?? "";
+  let frac = 0;
+  if (suffix) {
+    if (suffix in BANGLA_SUFFIX_ORDER) {
+      frac = BANGLA_SUFFIX_ORDER[suffix];
+    } else {
+      const code = suffix.toLowerCase().charCodeAt(0) - 96;
+      if (code >= 1 && code <= 26) {
+        frac = code * 0.01;
+      }
+    }
+  }
+  return { kind, script, value: base + frac };
 }
 function splitInlineSectionHeadingAndBody(rawRest) {
   const trimmed = rawRest.trim();
   if (!trimmed) return { title: "" };
-  const dashSplit = trimmed.match(
-    /^(.{2,160}?[।|.])\s*[—–-]+\s*(.+)$/
-  );
+  if (/^\((?:[০-৯\d]+)\)\s+/.test(trimmed)) {
+    return { title: "", inlineBody: trimmed };
+  }
+  const dashSplit = trimmed.match(/^(.{2,160}?[।|\u09F7.ঃ॥:])\s*[—–-]+\s*(.+)$/) || trimmed.match(/^(.{2,120}?)\s+[—–]+\s+(.+)$/);
   if (dashSplit) {
     return {
       title: dashSplit[1].trim(),
@@ -658,7 +725,7 @@ function splitInlineSectionHeadingAndBody(rawRest) {
     };
   }
   const subsecSplit = trimmed.match(
-    /^(.{2,160}?(?:[।|.]|\s))\s*(\((?:[০-৯\d]+)\)\s+.+)$/
+    /^(.{2,160}?(?:[।|\u09F7.]|\s))\s*(\((?:[০-৯\d]+)\)\s+.+)$/
   );
   if (subsecSplit) {
     return {
@@ -698,8 +765,8 @@ ${p.text.trim()}`).join("\n\n").trim();
   const actName = detectActNameFromPages(normalizedPages, actNameOverride);
   const sourceLanguage = detectTextLanguage(fullText);
   const encodingReport = analyzeBanglaEncodingQuality(normalizedPages);
-  let currentChapterNumber = "Chapter I";
-  let currentChapterTitle = actName || "Document";
+  let currentChapterNumber = "";
+  let currentChapterTitle = "";
   let expectingChapterTitle = false;
   const workingSections = [];
   let activeSection = null;
@@ -714,18 +781,17 @@ ${p.text.trim()}`).join("\n\n").trim();
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
+      const matchLine = cleanLineForHeadingMatch(rawLine);
       if (expectingChapterTitle) {
-        const looksLikeSec = EN_SECTION_WITH_PREFIX_REGEX.test(line) || BN_SECTION_WITH_PREFIX_REGEX.test(line) || EN_SECTION_NUMBERED_REGEX.test(line) || BN_SECTION_NUMBERED_REGEX.test(line) && isValidStatutorySectionToken(
-          line.match(BN_SECTION_NUMBERED_REGEX)?.[1] ?? ""
-        );
-        if (!looksLikeSec && !EN_CHAPTER_REGEX.test(line) && !BN_CHAPTER_REGEX.test(line)) {
+        const looksLikeSec = matchesAnySectionHeading(matchLine);
+        if (!looksLikeSec && !EN_CHAPTER_REGEX.test(matchLine) && !BN_CHAPTER_REGEX.test(matchLine)) {
           currentChapterTitle = line.slice(0, 200);
           expectingChapterTitle = false;
           continue;
         }
         expectingChapterTitle = false;
       }
-      const enChapter = line.match(EN_CHAPTER_REGEX);
+      const enChapter = matchLine.match(EN_CHAPTER_REGEX);
       if (enChapter) {
         flushActive();
         currentChapterNumber = enChapter[1].replace(/\s+/g, " ").trim();
@@ -733,12 +799,12 @@ ${p.text.trim()}`).join("\n\n").trim();
           currentChapterTitle = enChapter[2].trim().slice(0, 200);
           expectingChapterTitle = false;
         } else {
-          currentChapterTitle = currentChapterNumber;
+          currentChapterTitle = "";
           expectingChapterTitle = true;
         }
         continue;
       }
-      const bnChapter = line.match(BN_CHAPTER_REGEX);
+      const bnChapter = matchLine.match(BN_CHAPTER_REGEX);
       if (bnChapter) {
         flushActive();
         currentChapterNumber = bnChapter[1].replace(/\s+/g, " ").trim();
@@ -746,12 +812,12 @@ ${p.text.trim()}`).join("\n\n").trim();
           currentChapterTitle = bnChapter[2].trim().slice(0, 200);
           expectingChapterTitle = false;
         } else {
-          currentChapterTitle = currentChapterNumber;
+          currentChapterTitle = "";
           expectingChapterTitle = true;
         }
         continue;
       }
-      const enSecPrefixed = line.match(EN_SECTION_WITH_PREFIX_REGEX);
+      const enSecPrefixed = matchLine.match(EN_SECTION_WITH_PREFIX_REGEX);
       if (enSecPrefixed && isValidStatutorySectionToken(enSecPrefixed[1])) {
         flushActive();
         const secNum = `Section ${enSecPrefixed[1]}`;
@@ -768,7 +834,24 @@ ${p.text.trim()}`).join("\n\n").trim();
         };
         continue;
       }
-      const bnSecPrefixed = line.match(BN_SECTION_WITH_PREFIX_REGEX);
+      const enRulePrefixed = matchLine.match(EN_RULE_WITH_PREFIX_REGEX);
+      if (enRulePrefixed && isValidStatutorySectionToken(enRulePrefixed[1])) {
+        flushActive();
+        const ruleNum = `Rule ${enRulePrefixed[1]}`;
+        const split = splitInlineSectionHeadingAndBody(enRulePrefixed[2] ?? "");
+        const ruleTitle = split.title || ruleNum;
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: ruleNum,
+          sectionTitle: ruleTitle.slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : []
+        };
+        continue;
+      }
+      const bnSecPrefixed = matchLine.match(BN_SECTION_WITH_PREFIX_REGEX);
       if (bnSecPrefixed && isValidStatutorySectionToken(bnSecPrefixed[1])) {
         flushActive();
         const secNum = `\u09A7\u09BE\u09B0\u09BE ${bnSecPrefixed[1]}`;
@@ -785,7 +868,41 @@ ${p.text.trim()}`).join("\n\n").trim();
         };
         continue;
       }
-      const enSecNum = line.match(EN_SECTION_NUMBERED_REGEX);
+      const bnRulePrefixed = matchLine.match(BN_RULE_WITH_PREFIX_REGEX);
+      if (bnRulePrefixed && isValidStatutorySectionToken(bnRulePrefixed[1])) {
+        flushActive();
+        const ruleNum = `\u09AC\u09BF\u09A7\u09BF ${bnRulePrefixed[1]}`;
+        const split = splitInlineSectionHeadingAndBody(bnRulePrefixed[2] ?? "");
+        const ruleTitle = split.title || ruleNum;
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: ruleNum,
+          sectionTitle: ruleTitle.slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : []
+        };
+        continue;
+      }
+      const bnOrdinalHeading = matchLine.match(BN_ORDINAL_HEADING_REGEX);
+      if (bnOrdinalHeading && isValidStatutorySectionToken(bnOrdinalHeading[1])) {
+        flushActive();
+        const secNum = `${bnOrdinalHeading[2]} ${bnOrdinalHeading[1]}`;
+        const split = splitInlineSectionHeadingAndBody(bnOrdinalHeading[3] ?? "");
+        const secTitle = split.title || secNum;
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: secNum,
+          sectionTitle: secTitle.slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : []
+        };
+        continue;
+      }
+      const enSecNum = matchLine.match(EN_SECTION_NUMBERED_REGEX);
       if (enSecNum && isValidStatutorySectionToken(enSecNum[1])) {
         flushActive();
         const split = splitInlineSectionHeadingAndBody(enSecNum[2]);
@@ -800,16 +917,43 @@ ${p.text.trim()}`).join("\n\n").trim();
         };
         continue;
       }
-      const bnSecNum = line.match(BN_SECTION_NUMBERED_REGEX);
+      const bnSecNum = matchLine.match(BN_SECTION_NUMBERED_REGEX);
       if (bnSecNum && isValidStatutorySectionToken(bnSecNum[1]) && /[\u0980-\u09FF]{2,}/.test(bnSecNum[2])) {
-        flushActive();
         const split = splitInlineSectionHeadingAndBody(bnSecNum[2]);
+        if (isFragmentArtifactTitle(split.title) && activeSection) {
+          activeSection.lines.push(line);
+          continue;
+        }
+        flushActive();
         activeSection = {
           actName,
           chapterNumber: currentChapterNumber,
           chapterTitle: currentChapterTitle,
           sectionNumber: `\u09A7\u09BE\u09B0\u09BE ${bnSecNum[1]}`,
-          sectionTitle: split.title.slice(0, 300),
+          sectionTitle: (split.title || `\u09A7\u09BE\u09B0\u09BE ${bnSecNum[1]}`).slice(0, 300),
+          sourcePage: page.pageNumber,
+          lines: split.inlineBody ? [split.inlineBody] : []
+        };
+        continue;
+      }
+      const bnAmendmentSec = matchLine.match(BN_AMENDMENT_SECTION_REGEX);
+      if (bnAmendmentSec && isValidStatutorySectionToken(bnAmendmentSec[2])) {
+        const rawSecNum = bnAmendmentSec[2];
+        const secNum = `\u09A7\u09BE\u09B0\u09BE ${rawSecNum}`;
+        const marginTitle = (bnAmendmentSec[1] ?? "").trim();
+        const split = splitInlineSectionHeadingAndBody(bnAmendmentSec[3] ?? "");
+        const secTitle = marginTitle || split.title || secNum;
+        if (isFragmentArtifactTitle(secTitle) && activeSection) {
+          activeSection.lines.push(line);
+          continue;
+        }
+        flushActive();
+        activeSection = {
+          actName,
+          chapterNumber: currentChapterNumber,
+          chapterTitle: currentChapterTitle,
+          sectionNumber: secNum,
+          sectionTitle: secTitle.slice(0, 300),
           sourcePage: page.pageNumber,
           lines: split.inlineBody ? [split.inlineBody] : []
         };
@@ -821,8 +965,13 @@ ${p.text.trim()}`).join("\n\n").trim();
     }
   }
   flushActive();
+  const outOfOrderWarnings = [];
+  const lastSeenByKind = {
+    section: void 0,
+    rule: void 0
+  };
   const sections = workingSections.map((sec, idx) => {
-    const effectiveLines = sec.lines.length > 0 ? sec.lines : sec.sectionTitle !== sec.sectionNumber && sec.sectionTitle.length >= 12 ? [sec.sectionTitle] : [];
+    const effectiveLines = sec.lines.length > 0 ? sec.lines : sec.sectionTitle !== sec.sectionNumber && sec.sectionTitle.length >= 5 ? [sec.sectionTitle] : [];
     const { contentBangla, contentEnglish } = splitLineLanguages(effectiveLines);
     const subsections = extractSubsectionsFromSectionText(
       [contentBangla, contentEnglish].filter(Boolean).join("\n")
@@ -841,13 +990,34 @@ ${p.text.trim()}`).join("\n\n").trim();
     };
   }).filter(
     (sec) => sec.contentBangla.length >= 5 || sec.contentEnglish.length >= 5
-  );
+  ).map((sec) => {
+    const info = computeSectionOrderInfo(sec.sectionNumber);
+    if (!info) return sec;
+    const prev = lastSeenByKind[info.kind];
+    const outOfOrder = prev !== void 0 && (info.value < prev.value || info.value === prev.value && info.script === prev.script);
+    if (outOfOrder && prev) {
+      const warning = `Page ${sec.sourcePage}: "${sec.sectionNumber}" is out of ascending order after "${prev.label}". Review before saving.`;
+      outOfOrderWarnings.push(warning);
+      return {
+        ...sec,
+        isOutOfOrder: true,
+        orderWarning: warning
+      };
+    }
+    lastSeenByKind[info.kind] = {
+      value: info.value,
+      label: sec.sectionNumber,
+      script: info.script
+    };
+    return sec;
+  });
   return {
     actName,
     sourceLanguage,
     fullText,
     sections,
-    encodingReport
+    encodingReport,
+    outOfOrderWarnings
   };
 }
 
@@ -864,34 +1034,90 @@ var BANGLA_TO_ASCII_DIGITS = {
   "\u09EE": "8",
   "\u09EF": "9"
 };
+var BANGLA_TO_ASCII_SECTION_LETTERS = {
+  "\u0995": "a",
+  "\u0996": "b",
+  "\u0997": "c",
+  "\u0998": "d",
+  "\u0999": "e",
+  "\u099A": "f",
+  "\u099B": "g",
+  "\u099C": "h"
+};
 function normalizeDigitsToAscii(input) {
   return (input || "").replace(/[০-৯]/g, (d) => BANGLA_TO_ASCII_DIGITS[d] ?? d);
 }
+function stripLegalNoiseForMatching(input) {
+  return normalizeDigitsToAscii((input || "").normalize("NFC")).replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00A0/g, " ").replace(/\d{1,4}\[/g, " ").replace(/[\[\]]/g, " ").replace(/মজুরী/g, "\u09AE\u099C\u09C1\u09B0\u09BF").replace(/ছাটাই/g, "\u099B\u09BE\u0981\u099F\u09BE\u0987").replace(/প্রসূতী/g, "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09BF").replace(/চাকরী/g, "\u099A\u09BE\u0995\u09B0\u09BF");
+}
+function sectionKeysMatch(keyA, keyB) {
+  const a = (keyA || "").trim().toLowerCase();
+  const b = (keyB || "").trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const foldSuffix = (val) => val.replace(/[ক-জ]/g, (ch) => BANGLA_TO_ASCII_SECTION_LETTERS[ch] ?? ch);
+  return foldSuffix(a) === foldSuffix(b);
+}
 function normalizeSectionKey(raw) {
-  const ascii = normalizeDigitsToAscii((raw || "").normalize("NFC")).trim();
-  if (!ascii) return "";
-  const match = ascii.match(
-    /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  const cleaned = normalizeDigitsToAscii(
+    (raw || "").normalize("NFC").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\d{1,4}\[/g, " ").replace(/[\[\]]/g, " ")
+  ).trim();
+  if (!cleaned) return "";
+  const ruleMatch = cleaned.match(
+    /(?:rule|rules|বিধি|উপ-?বিধি)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
+  );
+  if (ruleMatch) {
+    return `rule:${ruleMatch[1].toLowerCase()}`;
+  }
+  const bnOrdinalRuleMatch = cleaned.match(
+    /([0-9]{1,3}[a-zA-Zক-হ]?)\s*নং\s*(?:বিধি|উপ-?বিধি)/i
+  );
+  if (bnOrdinalRuleMatch) {
+    return `rule:${bnOrdinalRuleMatch[1].toLowerCase()}`;
+  }
+  const match = cleaned.match(
+    /(?:section|sec\.?|sections|ধারা)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)/i
   );
   if (match) {
     return match[1].toLowerCase();
   }
-  const bareMatch = ascii.match(/^([0-9]{1,3}[a-zA-Zক-হ]?)$/);
+  const bnOrdinalSecMatch = cleaned.match(
+    /([0-9]{1,3}[a-zA-Zক-হ]?)\s*নং\s*ধারা/i
+  );
+  if (bnOrdinalSecMatch) {
+    return bnOrdinalSecMatch[1].toLowerCase();
+  }
+  const bareMatch = cleaned.match(/^([0-9]{1,3}[a-zA-Zক-হ]?)[।.\u09F7]?$/);
   return bareMatch ? bareMatch[1].toLowerCase() : "";
 }
 function extractExplicitSectionKeysFromQuery(query) {
-  const ascii = normalizeDigitsToAscii((query || "").normalize("NFC"));
+  const cleaned = normalizeDigitsToAscii(
+    (query || "").normalize("NFC").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\d{1,4}\[/g, " ").replace(/[\[\]]/g, " ")
+  );
   const keys = /* @__PURE__ */ new Set();
-  const regex = /(?:section|sec\.?|sections|ধারা)\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
-  for (const m of ascii.matchAll(regex)) {
+  const secRegex = /(?:section|sec\.?|sections|ধারা)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of cleaned.matchAll(secRegex)) {
     if (m[1]) {
       keys.add(m[1].toLowerCase());
+    }
+  }
+  const bnOrdinalSecRegex = /([0-9]{1,3}[a-zA-Zক-হ]?)\s*নং\s*ধারা(?![0-9a-zA-Z])/gi;
+  for (const m of cleaned.matchAll(bnOrdinalSecRegex)) {
+    if (m[1]) {
+      keys.add(m[1].toLowerCase());
+    }
+  }
+  const ruleRegex = /(?:rule|rules|বিধি|উপ-?বিধি)\s*[-:.ঃ]?\s*([0-9]{1,3}[a-zA-Zক-হ]?)(?![0-9a-zA-Z])/gi;
+  for (const m of cleaned.matchAll(ruleRegex)) {
+    if (m[1]) {
+      keys.add(`rule:${m[1].toLowerCase()}`);
     }
   }
   return Array.from(keys);
 }
 var BANGLISH_SYNONYMS = [
   {
+    // Generic salary/wage terms (kept in searchTokens for callers, ignored by topical scoring unless paired with specific issue)
     patterns: [
       "beton",
       "betan",
@@ -900,28 +1126,62 @@ var BANGLISH_SYNONYMS = [
       "salary",
       "wage",
       "wages",
-      "pay",
-      "unpaid",
-      "bokea",
-      "bokeya",
       "\u09AC\u09C7\u09A4\u09A8",
       "\u09AE\u099C\u09C1\u09B0\u09BF",
+      "\u09AE\u099C\u09C1\u09B0\u09C0"
+    ],
+    expansions: ["wages", "wage", "salary", "\u09AE\u099C\u09C1\u09B0\u09BF", "\u09AE\u099C\u09C1\u09B0\u09C0", "\u09AC\u09C7\u09A4\u09A8"]
+  },
+  {
+    // Specific unpaid / late / delayed / disputed wage payment & claim terms
+    patterns: [
+      "unpaid",
+      "not paid",
+      "no pay",
+      "payment",
+      "late payment",
+      "delay",
+      "delayed",
+      "overdue",
+      "withheld",
+      "withhold",
+      "arrears",
+      "deduction",
+      "deduct",
+      "bokeya",
+      "bokea",
+      "\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7",
       "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE",
-      "\u09AC\u0995\u09C7\u09DF\u09BE"
+      "\u09AC\u0995\u09C7\u09DF\u09BE",
+      "\u0985\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7\u09BF\u09A4",
+      "\u09AC\u09BF\u09B2\u09AE\u09CD\u09AC",
+      "\u0986\u099F\u0995\u09C7",
+      "\u0995\u09B0\u09CD\u09A4\u09A8",
+      "\u09AE\u099C\u09C1\u09B0\u09C0\u0995\u09BE\u09B2",
+      "\u09AE\u099C\u09C1\u09B0\u09BF\u0995\u09BE\u09B2"
     ],
     expansions: [
-      "wages",
-      "wage",
-      "salary",
       "payment",
+      "paid",
+      "unpaid",
+      "arrears",
       "seventh",
       "working day",
+      "wage period",
       "deduction",
-      "\u09AE\u099C\u09C1\u09B0\u09BF",
-      "\u09AC\u09C7\u09A4\u09A8",
+      "labour court",
+      "chief inspector",
       "\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7",
+      "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE",
+      "\u09AE\u099C\u09C1\u09B0\u09BF",
+      "\u09AE\u099C\u09C1\u09B0\u09C0",
+      "\u09AE\u099C\u09C1\u09B0\u09BF\u0995\u09BE\u09B2",
+      "\u09AE\u099C\u09C1\u09B0\u09C0\u0995\u09BE\u09B2",
+      "\u0995\u09B0\u09CD\u09AE\u09A6\u09BF\u09AC\u09B8",
       "\u09B8\u09AA\u09CD\u09A4\u09AE \u0995\u09B0\u09CD\u09AE\u09A6\u09BF\u09AC\u09B8",
-      "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE"
+      "\u09A4\u09CD\u09B0\u09BF\u09B6 \u0995\u09B0\u09CD\u09AE\u09A6\u09BF\u09AC\u09B8",
+      "\u09B6\u09CD\u09B0\u09AE \u0986\u09A6\u09BE\u09B2\u09A4",
+      "\u09AE\u09B9\u09BE\u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u0995"
     ]
   },
   {
@@ -931,7 +1191,10 @@ var BANGLISH_SYNONYMS = [
       "ghonta",
       "hours",
       "overwork",
+      "odhikkal",
+      "adhikal",
       "\u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE",
+      "\u0985\u09A7\u09BF\u0995\u09BE\u09B2",
       "\u0995\u09B0\u09CD\u09AE\u0998\u09A3\u09CD\u099F\u09BE",
       "\u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4"
     ],
@@ -943,29 +1206,37 @@ var BANGLISH_SYNONYMS = [
       "working hours",
       "allowance",
       "\u0993\u09AD\u09BE\u09B0\u099F\u09BE\u0987\u09AE",
+      "\u0985\u09A7\u09BF\u0995\u09BE\u09B2",
       "\u09A6\u09CD\u09AC\u09BF\u0997\u09C1\u09A3",
       "\u0995\u09B0\u09CD\u09AE\u0998\u09A3\u09CD\u099F\u09BE",
       "\u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4"
     ]
   },
   {
+    // Generic leave tokens (ignored in scoring so unrelated leave types don't false-match)
+    patterns: ["chhuti", "chuti", "leave", "\u099B\u09C1\u099F\u09BF"],
+    expansions: ["leave", "\u099B\u09C1\u099F\u09BF"]
+  },
+  {
+    // Specific leave categories
     patterns: [
-      "chhuti",
-      "chuti",
-      "leave",
       "holiday",
       "sick",
       "osustho",
       "casual",
       "noimittik",
       "earned",
-      "\u099B\u09C1\u099F\u09BF",
+      "annual",
+      "festival",
+      "medical",
+      "doctor",
       "\u09A8\u09C8\u09AE\u09BF\u09A4\u09CD\u09A4\u09BF\u0995",
       "\u0985\u09B8\u09C1\u09B8\u09CD\u09A5\u09A4\u09BE",
-      "\u0985\u09B0\u09CD\u099C\u09BF\u09A4"
+      "\u0985\u09B0\u09CD\u099C\u09BF\u09A4",
+      "\u0989\u09CE\u09B8\u09AC",
+      "\u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995"
     ],
     expansions: [
-      "leave",
       "casual",
       "sick",
       "medical",
@@ -973,28 +1244,34 @@ var BANGLISH_SYNONYMS = [
       "annual",
       "holiday",
       "festival",
-      "\u099B\u09C1\u099F\u09BF",
       "\u09A8\u09C8\u09AE\u09BF\u09A4\u09CD\u09A4\u09BF\u0995",
       "\u0985\u09B8\u09C1\u09B8\u09CD\u09A5\u09A4\u09BE",
-      "\u0985\u09B0\u09CD\u099C\u09BF\u09A4"
+      "\u0985\u09B0\u09CD\u099C\u09BF\u09A4",
+      "\u0989\u09CE\u09B8\u09AC",
+      "\u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995"
     ]
   },
   {
     patterns: [
-      "chakri",
       "termination",
       "terminate",
+      "terminated",
       "fired",
+      "sacked",
       "chatai",
       "satai",
+      "opsaron",
       "dismiss",
       "dismissal",
+      "dismissed",
       "retrench",
       "retrenchment",
       "notice",
       "gratuity",
       "\u099A\u09BE\u0995\u09B0\u09BF\u099A\u09CD\u09AF\u09C1\u09A4\u09BF",
       "\u099B\u09BE\u0981\u099F\u09BE\u0987",
+      "\u099B\u09BE\u099F\u09BE\u0987",
+      "\u0985\u09AA\u09B8\u09BE\u09B0\u09A3",
       "\u09AC\u09B0\u0996\u09BE\u09B8\u09CD\u09A4",
       "\u0985\u09AC\u09B8\u09BE\u09A8",
       "\u0997\u09CD\u09B0\u09CD\u09AF\u09BE\u099A\u09C1\u0987\u099F\u09BF"
@@ -1009,6 +1286,7 @@ var BANGLISH_SYNONYMS = [
       "service benefit",
       "\u099A\u09BE\u0995\u09B0\u09BF \u0985\u09AC\u09B8\u09BE\u09A8",
       "\u099B\u09BE\u0981\u099F\u09BE\u0987",
+      "\u0985\u09AA\u09B8\u09BE\u09B0\u09A3",
       "\u09A8\u09CB\u099F\u09BF\u09B6",
       "\u0995\u09CD\u09B7\u09A4\u09BF\u09AA\u09C2\u09B0\u09A3",
       "\u09AC\u09B0\u0996\u09BE\u09B8\u09CD\u09A4"
@@ -1017,13 +1295,17 @@ var BANGLISH_SYNONYMS = [
   {
     patterns: [
       "proshuti",
+      "prosuti",
       "maternity",
       "pregnant",
       "pregnancy",
       "delivery",
+      "childbirth",
       "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09BF",
+      "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09C0",
       "\u09AE\u09BE\u09A4\u09C3\u09A4\u09CD\u09AC",
       "\u0997\u09B0\u09CD\u09AD\u09AC\u09A4\u09C0",
+      "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8 \u09AA\u09CD\u09B0\u09B8\u09AC",
       "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8"
     ],
     expansions: [
@@ -1034,7 +1316,10 @@ var BANGLISH_SYNONYMS = [
       "sixteen weeks",
       "benefit",
       "\u09AA\u09CD\u09B0\u09B8\u09C2\u09A4\u09BF",
+      "\u09AE\u09BE\u09A4\u09C3\u09A4\u09CD\u09AC",
+      "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8 \u09AA\u09CD\u09B0\u09B8\u09AC",
       "\u09B8\u09A8\u09CD\u09A4\u09BE\u09A8",
+      "\u09AA\u09CD\u09B0\u09B8\u09AC",
       "\u09A8\u09BE\u09B0\u09C0",
       "\u0995\u09B2\u09CD\u09AF\u09BE\u09A3"
     ]
@@ -1080,6 +1365,9 @@ var BANGLISH_SYNONYMS = [
       "\u09A8\u09BF\u09B0\u09BE\u09AA\u09A4\u09CD\u09A4\u09BE",
       "\u09A6\u09C1\u09B0\u09CD\u0998\u099F\u09A8\u09BE",
       "\u0986\u0997\u09C1\u09A8",
+      "\u0985\u0997\u09CD\u09A8\u09BF\u0995\u09BE\u09A3\u09CD\u09A1",
+      "\u09A4\u09BE\u09B2\u09BE\u09AC\u09A6\u09CD\u09A7",
+      "\u09AC\u09B9\u09BF\u09B0\u09CD\u0997\u09AE\u09A8",
       "\u09B8\u09CD\u09AC\u09BE\u09B8\u09CD\u09A5\u09CD\u09AF"
     ],
     expansions: [
@@ -1095,7 +1383,10 @@ var BANGLISH_SYNONYMS = [
       "\u09A8\u09BF\u09B0\u09BE\u09AA\u09A4\u09CD\u09A4\u09BE",
       "\u09B8\u09CD\u09AC\u09BE\u09B8\u09CD\u09A5\u09CD\u09AF",
       "\u0995\u09BE\u09B0\u0996\u09BE\u09A8\u09BE",
-      "\u09A6\u09C1\u09B0\u09CD\u0998\u099F\u09A8\u09BE"
+      "\u09A6\u09C1\u09B0\u09CD\u0998\u099F\u09A8\u09BE",
+      "\u0985\u0997\u09CD\u09A8\u09BF\u0995\u09BE\u09A3\u09CD\u09A1",
+      "\u09A4\u09BE\u09B2\u09BE\u09AC\u09A6\u09CD\u09A7",
+      "\u09AC\u09B9\u09BF\u09B0\u09CD\u0997\u09AE\u09A8"
     ]
   },
   {
@@ -1106,7 +1397,6 @@ var BANGLISH_SYNONYMS = [
       "grievance",
       "misconduct",
       "\u09B9\u09AF\u09BC\u09B0\u09BE\u09A8\u09BF",
-      "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
       "\u09A6\u09C1\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0",
       "\u09A6\u09C1\u09B0\u09CD\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0"
     ],
@@ -1116,9 +1406,34 @@ var BANGLISH_SYNONYMS = [
       "misconduct",
       "redress",
       "complaint",
-      "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
       "\u09B9\u09AF\u09BC\u09B0\u09BE\u09A8\u09BF",
       "\u09AA\u09CD\u09B0\u09A4\u09BF\u0995\u09BE\u09B0"
+    ]
+  },
+  {
+    patterns: [
+      "dife",
+      "inspector",
+      "chief inspector",
+      "labour court",
+      "labor court",
+      "complain",
+      "complaint",
+      "\u09AE\u09B9\u09BE\u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u0995",
+      "\u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u0995",
+      "\u09B6\u09CD\u09B0\u09AE \u0986\u09A6\u09BE\u09B2\u09A4",
+      "\u0985\u09AD\u09BF\u09AF\u09CB\u0997"
+    ],
+    expansions: [
+      "chief inspector",
+      "inspector",
+      "labour court",
+      "complaint",
+      "application",
+      "\u09AE\u09B9\u09BE\u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u0995",
+      "\u09B6\u09CD\u09B0\u09AE \u0986\u09A6\u09BE\u09B2\u09A4",
+      "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
+      "\u09A6\u09B0\u0996\u09BE\u09B8\u09CD\u09A4"
     ]
   }
 ];
@@ -1265,6 +1580,7 @@ var QUERY_STOPWORDS = /* @__PURE__ */ new Set([
   "employees",
   "employer",
   "employers",
+  "boss",
   "workplace",
   "factory",
   "company",
@@ -1331,6 +1647,7 @@ var QUERY_STOPWORDS = /* @__PURE__ */ new Set([
   "ami",
   "korbo",
   "korte",
+  "korar",
   "parbo",
   "parbona",
   "ki",
@@ -1338,6 +1655,10 @@ var QUERY_STOPWORDS = /* @__PURE__ */ new Set([
   "kivabe",
   "kibhabe",
   "kothay",
+  "koto",
+  "din",
+  "mash",
+  "mas",
   "ekhono",
   "dicche",
   "diche",
@@ -1350,6 +1671,15 @@ var QUERY_STOPWORDS = /* @__PURE__ */ new Set([
   "er",
   "na",
   "ne",
+  "\u09B8\u09B9\u099C",
+  "\u09AC\u09BE\u0982\u09B2\u09BE\u09AF\u09BC",
+  "\u09AC\u09BE\u0982\u09B2\u09BE\u09DF",
+  "\u09AC\u09C1\u099D\u09BE\u0993",
+  "\u09AC\u09B2\u09C1\u09A8",
+  "\u09A6\u09BF\u09A8",
+  "\u0995\u09A4",
+  "\u09AE\u09BE\u09B8",
+  "\u09A7\u09B0\u09C7",
   "case",
   "cases",
   "apply",
@@ -1386,11 +1716,51 @@ var QUERY_STOPWORDS = /* @__PURE__ */ new Set([
   "\u0985\u09A7\u09C0\u09A8",
   "\u09AC\u09BF\u09A7\u09BE\u09A8"
 ]);
+var GENERIC_SCORING_STOPWORDS = /* @__PURE__ */ new Set([
+  ...QUERY_STOPWORDS,
+  "\u099B\u09C1\u099F\u09BF",
+  "leave",
+  "chhuti",
+  "chuti",
+  "\u09AE\u099C\u09C1\u09B0\u09BF",
+  "\u09AE\u099C\u09C1\u09B0\u09C0",
+  "wages",
+  "wage",
+  "salary",
+  "\u09AC\u09C7\u09A4\u09A8",
+  "beton",
+  "betan",
+  "mojuri",
+  "mojury",
+  "work",
+  "\u0995\u09BE\u099C",
+  "kaj",
+  "time",
+  "\u09B8\u09AE\u09AF\u09BC",
+  "\u09B8\u09AE\u09DF",
+  "day",
+  "days",
+  "month",
+  "months",
+  "year",
+  "years",
+  "\u09AC\u09CE\u09B8\u09B0",
+  "\u09AC\u099B\u09B0",
+  "benefit",
+  "\u0995\u09B2\u09CD\u09AF\u09BE\u09A3",
+  "establishment",
+  "establishments",
+  "service",
+  "\u099A\u09BE\u0995\u09B0\u09BF",
+  "chakri",
+  "pay"
+]);
+var MINIMUM_TOPICAL_RELEVANCE_SCORE = 6;
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function matchesPatternInText(textLower, rawTokens, pat) {
-  const patLower = pat.toLowerCase();
+  const patLower = stripLegalNoiseForMatching(pat).toLowerCase();
   if (rawTokens.includes(patLower)) {
     return true;
   }
@@ -1402,7 +1772,7 @@ function matchesPatternInText(textLower, rawTokens, pat) {
   return regex.test(textLower);
 }
 function tokenizeWords(text) {
-  return text.normalize("NFC").toLowerCase().split(/[\s,.;:!?()"'\/\-—–।|[\]{}]+/).map((t) => t.trim()).filter(Boolean);
+  return stripLegalNoiseForMatching(text).toLowerCase().split(/[\s,.;:!?()"'\/\-—–।|[\]{}]+/).map((t) => t.trim()).filter(Boolean);
 }
 function detectQueryScript(query) {
   if (/[\u0980-\u09FF]/.test(query)) {
@@ -1447,15 +1817,129 @@ function detectQueryScript(query) {
     "kivabe",
     "kibhabe",
     "keno",
-    "koto"
+    "koto",
+    "mash",
+    "mas"
   ];
   const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
   const hasBanglish = tokens.some((t) => banglishMarkers.includes(t));
   return hasBanglish ? "banglish" : "en";
 }
+function detectWageDisputeIntent(query) {
+  const cleanedLower = stripLegalNoiseForMatching(query).toLowerCase();
+  const rawTokens = tokenizeWords(cleanedLower);
+  const wagePatterns = [
+    "beton",
+    "betan",
+    "mojuri",
+    "mojury",
+    "salary",
+    "wage",
+    "wages",
+    "\u09AC\u09C7\u09A4\u09A8",
+    "\u09AE\u099C\u09C1\u09B0\u09BF",
+    "\u09AA\u09BE\u0993\u09A8\u09BE",
+    "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE",
+    "\u09AC\u0995\u09C7\u09DF\u09BE",
+    "bokeya",
+    "bokea"
+  ];
+  const disputePatterns = [
+    "unpaid",
+    "not paid",
+    "no pay",
+    "paid",
+    "payment",
+    "late payment",
+    "delay",
+    "delayed",
+    "overdue",
+    "withheld",
+    "withhold",
+    "arrears",
+    "bokeya",
+    "bokea",
+    "dicche na",
+    "diche na",
+    "dey na",
+    "den na",
+    "pay na",
+    "pacchi na",
+    "pachhi na",
+    "ki korbo",
+    "what should i do",
+    "what can i do",
+    "what steps",
+    "complain",
+    "complaint",
+    "claim",
+    "dife",
+    "inspector",
+    "labour court",
+    "labor court",
+    "\u09AC\u0995\u09C7\u09AF\u09BC\u09BE",
+    "\u09AC\u0995\u09C7\u09DF\u09BE",
+    "\u0985\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7\u09BF\u09A4",
+    "\u09AA\u09B0\u09BF\u09B6\u09CB\u09A7",
+    "\u09AC\u09BF\u09B2\u09AE\u09CD\u09AC",
+    "\u0986\u099F\u0995\u09C7",
+    "\u09A6\u09BF\u099A\u09CD\u099B\u09C7 \u09A8\u09BE",
+    "\u09A6\u09C7\u09AF\u09BC \u09A8\u09BE",
+    "\u09A6\u09C7\u09DF \u09A8\u09BE",
+    "\u09AA\u09BE\u0987 \u09A8\u09BE",
+    "\u09AA\u09BE\u099A\u09CD\u099B\u09BF \u09A8\u09BE",
+    "\u0995\u09C0 \u0995\u09B0\u09AC\u09CB",
+    "\u0995\u09BF \u0995\u09B0\u09AC\u09CB",
+    "\u0995\u09BF \u0995\u09B0\u09AC",
+    "\u0995\u09C0 \u0995\u09B0\u09AC",
+    "\u0995\u09B0\u09A3\u09C0\u09AF\u09BC",
+    "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
+    "\u0986\u09A6\u09BE\u09B2\u09A4",
+    "\u09AE\u09B9\u09BE\u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u0995"
+  ];
+  const escalationPatterns = [
+    "ki korbo",
+    "korte pari",
+    "what should i do",
+    "what can i do",
+    "what steps",
+    "complain",
+    "complaint",
+    "dife",
+    "inspector",
+    "chief inspector",
+    "labour court",
+    "labor court",
+    "file",
+    "remedy",
+    "claim",
+    "\u0995\u09C0 \u0995\u09B0\u09AC\u09CB",
+    "\u0995\u09BF \u0995\u09B0\u09AC\u09CB",
+    "\u0995\u09BF \u0995\u09B0\u09AC",
+    "\u0995\u09C0 \u0995\u09B0\u09AC",
+    "\u0995\u09B0\u09A3\u09C0\u09AF\u09BC",
+    "\u0985\u09AD\u09BF\u09AF\u09CB\u0997",
+    "\u09AE\u09B9\u09BE\u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u0995",
+    "\u0986\u09A6\u09BE\u09B2\u09A4",
+    "\u09AA\u09A6\u0995\u09CD\u09B7\u09C7\u09AA"
+  ];
+  const hasWage = wagePatterns.some(
+    (p) => matchesPatternInText(cleanedLower, rawTokens, p)
+  );
+  if (!hasWage) {
+    return { isWageDispute: false, includesAuthorityComplaint: false };
+  }
+  const isWageDispute = disputePatterns.some(
+    (p) => matchesPatternInText(cleanedLower, rawTokens, p)
+  );
+  const includesAuthorityComplaint = isWageDispute && escalationPatterns.some(
+    (p) => matchesPatternInText(cleanedLower, rawTokens, p)
+  );
+  return { isWageDispute, includesAuthorityComplaint };
+}
 function expandBilingualLegalQuery(query) {
   const trimmed = query.trim();
-  const lower = trimmed.normalize("NFC").toLowerCase();
+  const lower = stripLegalNoiseForMatching(trimmed).toLowerCase();
   const detectedInputScript = detectQueryScript(trimmed);
   const rawTokens = tokenizeWords(trimmed).filter((t) => t.length >= 2);
   const explicitSectionKeys = extractExplicitSectionKeysFromQuery(trimmed);
@@ -1486,80 +1970,118 @@ function expandBilingualLegalQuery(query) {
     isUrgentSafetyQuery
   };
 }
-function rankLegalContextItems(query, candidates, maxResults = 8) {
+function rankLegalContextItems(query, candidates, maxResults = 5) {
   const expanded = expandBilingualLegalQuery(query);
-  const meaningfulTokens = expanded.searchTokens.filter(
-    (t) => t.length >= 2 && !QUERY_STOPWORDS.has(t) && !/^\d+$/.test(t)
-  );
+  const wageIntent = detectWageDisputeIntent(query);
+  const specificTokens = expanded.searchTokens.filter((t) => {
+    const norm = stripLegalNoiseForMatching(t).toLowerCase();
+    return norm.length >= 2 && !GENERIC_SCORING_STOPWORDS.has(t.toLowerCase()) && !GENERIC_SCORING_STOPWORDS.has(norm) && !/^\d+$/.test(norm);
+  });
+  const normalizedQueryLower = stripLegalNoiseForMatching(
+    expanded.original
+  ).toLowerCase();
+  const normalizedQueryTokens = tokenizeWords(expanded.original);
   const scored = candidates.map((item) => {
     const candidateSectionKey = normalizeSectionKey(item.sectionNumber);
-    const titleLower = item.title.normalize("NFC").toLowerCase();
-    const keywordsLower = item.keywords.map((k) => k.normalize("NFC").toLowerCase());
-    const haystackText = [
-      item.chapterLabel,
-      item.title,
-      item.textEn,
-      item.textBn,
-      ...item.keywords
-    ].join(" ").normalize("NFC").toLowerCase();
+    const titleLower = stripLegalNoiseForMatching(item.title).toLowerCase();
+    const keywordsLower = item.keywords.map(
+      (k) => stripLegalNoiseForMatching(k).toLowerCase()
+    );
+    const haystackText = stripLegalNoiseForMatching(
+      [
+        item.chapterLabel,
+        item.title,
+        item.textEn,
+        item.textBn,
+        ...item.keywords
+      ].join(" ")
+    ).toLowerCase();
     const haystackTokens = tokenizeWords(haystackText);
     const titleTokens = tokenizeWords(titleLower);
-    let score = item.sourceType === "verified_statute" ? 5 : 0;
-    let keywordMatches = 0;
+    const verifiedBonus = item.sourceType === "verified_statute" ? 5 : 0;
+    let topicalScore = 0;
+    let specificTopicMatches = 0;
     let exactSectionMatched = false;
-    const normalizedQueryLower = expanded.original.normalize("NFC").toLowerCase();
-    if (titleLower.length >= 4 && matchesPatternInText(normalizedQueryLower, tokenizeWords(normalizedQueryLower), titleLower)) {
-      score += 18;
-      keywordMatches += 2;
+    if (titleLower.length >= 4 && !GENERIC_SCORING_STOPWORDS.has(titleLower) && matchesPatternInText(normalizedQueryLower, normalizedQueryTokens, titleLower)) {
+      topicalScore += 18;
+      specificTopicMatches += 2;
     } else {
       for (const kw of keywordsLower) {
-        if (kw.includes(" ") && normalizedQueryLower.includes(kw)) {
-          score += 12;
-          keywordMatches += 1;
+        if (kw.includes(" ") && !GENERIC_SCORING_STOPWORDS.has(kw) && normalizedQueryLower.includes(kw)) {
+          topicalScore += 12;
+          specificTopicMatches += 1;
         }
       }
     }
     for (const reqKey of expanded.explicitSectionKeys) {
-      if (candidateSectionKey && candidateSectionKey === reqKey) {
-        score += 25;
-        keywordMatches += 2;
+      if (candidateSectionKey && sectionKeysMatch(candidateSectionKey, reqKey)) {
+        topicalScore += 30;
+        specificTopicMatches += 2;
         exactSectionMatched = true;
       }
     }
-    for (const token of meaningfulTokens) {
-      if (token.includes(" ")) {
-        if (titleLower.includes(token)) {
-          score += 9;
-          keywordMatches += 1;
-        } else if (haystackText.includes(token)) {
-          score += 5;
-          keywordMatches += 1;
+    for (const token of specificTokens) {
+      const normToken = stripLegalNoiseForMatching(token).toLowerCase();
+      if (normToken.includes(" ")) {
+        if (titleLower.includes(normToken)) {
+          topicalScore += 9;
+          specificTopicMatches += 1;
+        } else if (haystackText.includes(normToken)) {
+          topicalScore += 6;
+          specificTopicMatches += 1;
         }
         continue;
       }
-      if (matchesPatternInText(titleLower, titleTokens, token)) {
-        score += 8;
-        keywordMatches += 1;
-      } else if (keywordsLower.some((k) => k === token || matchesPatternInText(k, [k], token))) {
-        score += 6;
-        keywordMatches += 1;
-      } else if (matchesPatternInText(haystackText, haystackTokens, token)) {
-        score += 4;
-        keywordMatches += 1;
+      if (matchesPatternInText(titleLower, titleTokens, normToken)) {
+        topicalScore += 8;
+        specificTopicMatches += 1;
+      } else if (keywordsLower.some(
+        (k) => k === normToken || matchesPatternInText(k, [k], normToken)
+      )) {
+        topicalScore += 6;
+        specificTopicMatches += 1;
+      } else if (matchesPatternInText(haystackText, haystackTokens, normToken)) {
+        topicalScore += 4;
+        specificTopicMatches += 1;
       }
     }
-    const suppressedNonMatchingSectionQuery = expanded.explicitSectionKeys.length > 0 && !exactSectionMatched && keywordMatches < 2;
+    const suppressedNonMatchingSectionQuery = expanded.explicitSectionKeys.length > 0 && !exactSectionMatched && specificTopicMatches < 2;
+    const passesRelevanceGate = !suppressedNonMatchingSectionQuery && (exactSectionMatched || specificTopicMatches >= 1 && topicalScore >= MINIMUM_TOPICAL_RELEVANCE_SCORE);
     return {
       item,
-      score,
-      keywordMatches: suppressedNonMatchingSectionQuery ? 0 : keywordMatches
+      score: verifiedBonus + topicalScore,
+      topicalScore,
+      specificTopicMatches,
+      exactSectionMatched,
+      passesRelevanceGate
     };
   });
   scored.sort((a, b) => {
+    if (b.exactSectionMatched !== a.exactSectionMatched) {
+      return a.exactSectionMatched ? -1 : 1;
+    }
     if (b.score !== a.score) return b.score - a.score;
-    return b.keywordMatches - a.keywordMatches;
+    return b.specificTopicMatches - a.specificTopicMatches;
   });
-  const selected = scored.filter((s) => s.keywordMatches > 0).slice(0, maxResults).map((s) => s.item);
+  let selected = scored.filter((s) => s.passesRelevanceGate).slice(0, maxResults).map((s) => s.item);
+  if (wageIntent.isWageDispute && expanded.explicitSectionKeys.length === 0) {
+    const requiredKeys = wageIntent.includesAuthorityComplaint ? ["123", "132", "124\u0995"] : ["123", "132"];
+    const pinned = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    for (const reqKey of requiredKeys) {
+      const match = candidates.find(
+        (c) => c.sourceType === "verified_statute" && sectionKeysMatch(normalizeSectionKey(c.sectionNumber), reqKey)
+      );
+      if (match && !seenIds.has(match.id)) {
+        pinned.push(match);
+        seenIds.add(match.id);
+      }
+    }
+    if (pinned.length > 0) {
+      const rest = selected.filter((item) => !seenIds.has(item.id));
+      selected = [...pinned, ...rest].slice(0, maxResults);
+    }
+  }
   return {
     ranked: selected,
     expanded,
@@ -1694,6 +2216,40 @@ async function runPaginatedPublishedQuery(params) {
   }
   return { documents, pagesFetched };
 }
+function extractNumericSectionOrder(rawSection) {
+  const cleaned = (rawSection || "").normalize("NFC").replace(/[০-৯]/g, (d) => String("\u09E6\u09E7\u09E8\u09E9\u09EA\u09EB\u09EC\u09ED\u09EE\u09EF".indexOf(d)));
+  const match = cleaned.match(/(\d{1,4})/);
+  return match ? Number(match[1]) : null;
+}
+function formatCleanChapterLabel(params) {
+  const placeholderRegex = /^[-—–.\s]*$|^(?:unknown|none|n\/a|document)$/i;
+  let num = (params.chapterNumber ?? "").normalize("NFC").trim();
+  if (placeholderRegex.test(num)) num = "";
+  const preferBn = Boolean(params.hasBanglaText) || /[\u0980-\u09FF]/.test(num);
+  let title = ((preferBn ? params.chapterTitleBn || params.chapterTitle || params.chapterTitleEn : params.chapterTitleEn || params.chapterTitle || params.chapterTitleBn) ?? "").normalize("NFC").trim();
+  if (placeholderRegex.test(title)) title = "";
+  const actLower = (params.actName ?? "").normalize("NFC").trim().toLowerCase();
+  if (title && actLower && title.toLowerCase() === actLower) {
+    title = "";
+  }
+  if (title && num && title.toLowerCase() === num.toLowerCase()) {
+    title = "";
+  }
+  const secOrder = extractNumericSectionOrder(params.sectionNumber ?? "");
+  if (/^chapter\s+i$/i.test(num)) {
+    if (secOrder !== null && secOrder > 10 && (!title || /^preliminary$/i.test(title)) || !title && Boolean(params.hasBanglaText)) {
+      return "";
+    }
+  }
+  if (num && title) {
+    if (/[\u0980-\u09FF]/.test(num) || /অধ্যায়/.test(num)) {
+      const cleanNum = num.replace(/[:।.\u09F7]+$/g, "").trim();
+      return `${cleanNum}: ${title}`;
+    }
+    return `${num} ${title}`;
+  }
+  return num || title || "";
+}
 function mapPublishedSectionDoc(docItem) {
   const f = docItem.fields;
   if (!isRecordEligibleForWorkerRag(f) || !f) {
@@ -1707,12 +2263,23 @@ function mapPublishedSectionDoc(docItem) {
   if (textEn.length < 5 && textBn.length < 5) {
     return null;
   }
+  const actName = f.actName?.stringValue?.trim() || "Bangladesh Labour Act, 2006";
+  const sectionNumber = f.sectionNumber?.stringValue?.trim() || "Section";
+  const chapterLabel = formatCleanChapterLabel({
+    chapterNumber: f.chapterNumber?.stringValue,
+    chapterTitleEn: f.chapterTitleEn?.stringValue,
+    chapterTitleBn: f.chapterTitleBn?.stringValue,
+    chapterTitle: f.chapterTitle?.stringValue,
+    actName,
+    sectionNumber,
+    hasBanglaText: textBn.length > 0 && textEn.length === 0
+  });
   return {
     id,
     sourceDocumentId: f.sourceDocumentId?.stringValue?.trim() || void 0,
-    actName: f.actName?.stringValue?.trim() || "Bangladesh Labour Act, 2006",
-    sectionNumber: f.sectionNumber?.stringValue?.trim() || "Section",
-    chapterLabel: `${f.chapterNumber?.stringValue ?? ""} ${f.chapterTitleEn?.stringValue ?? f.chapterTitle?.stringValue ?? ""}`.trim(),
+    actName,
+    sectionNumber,
+    chapterLabel,
     title: f.sectionTitle?.stringValue ?? f.titleEn?.stringValue ?? f.titleBn?.stringValue ?? "",
     textEn,
     textBn,
@@ -1723,159 +2290,184 @@ function mapPublishedSectionDoc(docItem) {
     isDemo: Boolean(f.isDemo?.booleanValue)
   };
 }
+function compactExcerptForPrompt(text, searchTokens, maxChars = 1100) {
+  const trimmed = (text || "").trim();
+  if (!trimmed || trimmed.length <= maxChars) return trimmed;
+  const lower = trimmed.toLowerCase();
+  let bestIdx = -1;
+  for (const token of searchTokens) {
+    if (token.length < 3) continue;
+    const idx = lower.indexOf(token.toLowerCase());
+    if (idx !== -1) {
+      bestIdx = idx;
+      break;
+    }
+  }
+  if (bestIdx <= 200) {
+    return `${trimmed.slice(0, maxChars).trimEnd()}...`;
+  }
+  const start = Math.max(0, bestIdx - 180);
+  const slice = trimmed.slice(start, start + maxChars).trim();
+  return `${start > 0 ? "..." : ""}${slice}${start + maxChars < trimmed.length ? "..." : ""}`;
+}
 async function retrieveVerifiedLegalContextFromFirestore(params) {
   const fetchImpl = params.fetchImpl ?? ((url, init) => fetch(url, init));
   const retrievalErrors = [];
   const publishedSectionsById = /* @__PURE__ */ new Map();
   const parentVerificationCache = /* @__PURE__ */ new Map();
   const chunkAccumulatorBySectionId = /* @__PURE__ */ new Map();
-  const candidates = [];
-  let pagesFetched = 0;
-  let rejectedChunksCount = 0;
-  let verifiedChunksCount = 0;
-  try {
-    const [sectionsResult, chunksResult] = await Promise.all([
-      runPaginatedPublishedQuery({
-        baseUrl: params.baseUrl,
-        idToken: params.idToken,
-        collectionId: "labour_sections",
-        fetchImpl,
-        pageSize: params.pageSize,
-        maxPages: params.maxPages
-      }),
-      runPaginatedPublishedQuery({
-        baseUrl: params.baseUrl,
-        idToken: params.idToken,
-        collectionId: "legal_chunks",
-        fetchImpl,
-        pageSize: params.pageSize,
-        maxPages: params.maxPages
-      })
-    ]);
-    pagesFetched = sectionsResult.pagesFetched + chunksResult.pagesFetched;
-    if (sectionsResult.error) {
-      retrievalErrors.push(sectionsResult.error);
-    }
-    if (chunksResult.error) {
-      retrievalErrors.push(chunksResult.error);
-    }
-    for (const docItem of sectionsResult.documents) {
-      const mapped = mapPublishedSectionDoc(docItem);
-      if (!mapped) continue;
-      publishedSectionsById.set(mapped.id, mapped);
-      parentVerificationCache.set(mapped.id, mapped);
-    }
-    const verifyParentSection = async (sectionId) => {
-      if (!sectionId) return null;
-      if (parentVerificationCache.has(sectionId)) {
-        return parentVerificationCache.get(sectionId) ?? null;
+  const candidates = Array.isArray(params.preloadedCandidates) ? [...params.preloadedCandidates] : [];
+  let pagesFetched = params.preloadedStats?.pagesFetched ?? 0;
+  let rejectedChunksCount = params.preloadedStats?.rejectedChunksCount ?? 0;
+  let verifiedChunksCount = params.preloadedStats?.verifiedChunksCount ?? 0;
+  let publishedSectionsCount = params.preloadedStats?.publishedSectionsCount ?? 0;
+  if (!Array.isArray(params.preloadedCandidates)) {
+    try {
+      const [sectionsResult, chunksResult] = await Promise.all([
+        runPaginatedPublishedQuery({
+          baseUrl: params.baseUrl,
+          idToken: params.idToken,
+          collectionId: "labour_sections",
+          fetchImpl,
+          pageSize: params.pageSize,
+          maxPages: params.maxPages
+        }),
+        runPaginatedPublishedQuery({
+          baseUrl: params.baseUrl,
+          idToken: params.idToken,
+          collectionId: "legal_chunks",
+          fetchImpl,
+          pageSize: params.pageSize,
+          maxPages: params.maxPages
+        })
+      ]);
+      pagesFetched = sectionsResult.pagesFetched + chunksResult.pagesFetched;
+      if (sectionsResult.error) {
+        retrievalErrors.push(sectionsResult.error);
       }
-      const parentUrl = `${params.baseUrl}/labour_sections/${encodeURIComponent(
-        sectionId
-      )}`;
-      try {
-        const resp = await fetchImpl(parentUrl, {
-          headers: { Authorization: `Bearer ${params.idToken}` }
-        });
-        if (!resp.ok) {
+      if (chunksResult.error) {
+        retrievalErrors.push(chunksResult.error);
+      }
+      for (const docItem of sectionsResult.documents) {
+        const mapped = mapPublishedSectionDoc(docItem);
+        if (!mapped) continue;
+        publishedSectionsById.set(mapped.id, mapped);
+        parentVerificationCache.set(mapped.id, mapped);
+      }
+      const verifyParentSection = async (sectionId) => {
+        if (!sectionId) return null;
+        if (parentVerificationCache.has(sectionId)) {
+          return parentVerificationCache.get(sectionId) ?? null;
+        }
+        const parentUrl = `${params.baseUrl}/labour_sections/${encodeURIComponent(
+          sectionId
+        )}`;
+        try {
+          const resp = await fetchImpl(parentUrl, {
+            headers: { Authorization: `Bearer ${params.idToken}` }
+          });
+          if (!resp.ok) {
+            parentVerificationCache.set(sectionId, null);
+            return null;
+          }
+          const parentDoc = await resp.json();
+          const mapped = mapPublishedSectionDoc(parentDoc);
+          parentVerificationCache.set(sectionId, mapped);
+          return mapped;
+        } catch {
           parentVerificationCache.set(sectionId, null);
           return null;
         }
-        const parentDoc = await resp.json();
-        const mapped = mapPublishedSectionDoc(parentDoc);
-        parentVerificationCache.set(sectionId, mapped);
-        return mapped;
-      } catch {
-        parentVerificationCache.set(sectionId, null);
-        return null;
-      }
-    };
-    for (const chunkDoc of chunksResult.documents) {
-      const f = chunkDoc.fields;
-      if (!isRecordEligibleForWorkerRag(f) || !f) {
-        rejectedChunksCount += 1;
-        continue;
-      }
-      const content = (f.content?.stringValue ?? "").normalize("NFC").trim();
-      const parentSectionId = (f.sectionId?.stringValue ?? "").trim();
-      if (content.length < 5 || !parentSectionId) {
-        rejectedChunksCount += 1;
-        continue;
-      }
-      const parentSection = await verifyParentSection(parentSectionId);
-      if (!parentSection) {
-        rejectedChunksCount += 1;
-        continue;
-      }
-      const lang = f.language?.stringValue === "bn" ? "bn" : "en";
-      const chunkId = extractDocIdFromResourceName(chunkDoc.name);
-      verifiedChunksCount += 1;
-      const existing = chunkAccumulatorBySectionId.get(parentSection.id) ?? {
-        parentSection,
-        chunkIds: [],
-        chunkTextEn: [],
-        chunkTextBn: []
       };
-      if (chunkId) {
-        existing.chunkIds.push(chunkId);
+      for (const chunkDoc of chunksResult.documents) {
+        const f = chunkDoc.fields;
+        if (!isRecordEligibleForWorkerRag(f) || !f) {
+          rejectedChunksCount += 1;
+          continue;
+        }
+        const content = (f.content?.stringValue ?? "").normalize("NFC").trim();
+        const parentSectionId = (f.sectionId?.stringValue ?? "").trim();
+        if (content.length < 5 || !parentSectionId) {
+          rejectedChunksCount += 1;
+          continue;
+        }
+        const parentSection = await verifyParentSection(parentSectionId);
+        if (!parentSection) {
+          rejectedChunksCount += 1;
+          continue;
+        }
+        const lang = f.language?.stringValue === "bn" ? "bn" : "en";
+        const chunkId = extractDocIdFromResourceName(chunkDoc.name);
+        verifiedChunksCount += 1;
+        const existing = chunkAccumulatorBySectionId.get(parentSection.id) ?? {
+          parentSection,
+          chunkIds: [],
+          chunkTextEn: [],
+          chunkTextBn: []
+        };
+        if (chunkId) {
+          existing.chunkIds.push(chunkId);
+        }
+        if (lang === "bn") {
+          existing.chunkTextBn.push(content);
+        } else {
+          existing.chunkTextEn.push(content);
+        }
+        chunkAccumulatorBySectionId.set(parentSection.id, existing);
       }
-      if (lang === "bn") {
-        existing.chunkTextBn.push(content);
-      } else {
-        existing.chunkTextEn.push(content);
-      }
-      chunkAccumulatorBySectionId.set(parentSection.id, existing);
-    }
-    for (const [secId, entry] of chunkAccumulatorBySectionId.entries()) {
-      const p = entry.parentSection;
-      const joinedChunkEn = entry.chunkTextEn.join("\n").trim();
-      const joinedChunkBn = entry.chunkTextBn.join("\n").trim();
-      candidates.push({
-        id: secId,
-        sectionId: secId,
-        sourceDocumentId: p.sourceDocumentId,
-        actName: p.actName,
-        chunkId: entry.chunkIds[0],
-        sectionNumber: p.sectionNumber,
-        chapterLabel: p.chapterLabel,
-        title: p.title,
-        textEn: p.textEn.length >= joinedChunkEn.length ? p.textEn : joinedChunkEn,
-        textBn: p.textBn.length >= joinedChunkBn.length ? p.textBn : joinedChunkBn,
-        keywords: p.keywords,
-        sourceType: "verified_statute",
-        sourcePage: p.sourcePage
-      });
-    }
-    for (const sec of publishedSectionsById.values()) {
-      if (!chunkAccumulatorBySectionId.has(sec.id)) {
+      for (const [secId, entry] of chunkAccumulatorBySectionId.entries()) {
+        const p = entry.parentSection;
+        const joinedChunkEn = entry.chunkTextEn.join("\n").trim();
+        const joinedChunkBn = entry.chunkTextBn.join("\n").trim();
         candidates.push({
-          id: sec.id,
-          sectionId: sec.id,
-          sourceDocumentId: sec.sourceDocumentId,
-          actName: sec.actName,
-          sectionNumber: sec.sectionNumber,
-          chapterLabel: sec.chapterLabel,
-          title: sec.title,
-          textEn: sec.textEn,
-          textBn: sec.textBn,
-          keywords: sec.keywords,
+          id: secId,
+          sectionId: secId,
+          sourceDocumentId: p.sourceDocumentId,
+          actName: p.actName,
+          chunkId: entry.chunkIds[0],
+          sectionNumber: p.sectionNumber,
+          chapterLabel: p.chapterLabel,
+          title: p.title,
+          textEn: p.textEn.length >= joinedChunkEn.length ? p.textEn : joinedChunkEn,
+          textBn: p.textBn.length >= joinedChunkBn.length ? p.textBn : joinedChunkBn,
+          keywords: p.keywords,
           sourceType: "verified_statute",
-          sourcePage: sec.sourcePage
+          sourcePage: p.sourcePage
         });
       }
+      for (const sec of publishedSectionsById.values()) {
+        if (!chunkAccumulatorBySectionId.has(sec.id)) {
+          candidates.push({
+            id: sec.id,
+            sectionId: sec.id,
+            sourceDocumentId: sec.sourceDocumentId,
+            actName: sec.actName,
+            sectionNumber: sec.sectionNumber,
+            chapterLabel: sec.chapterLabel,
+            title: sec.title,
+            textEn: sec.textEn,
+            textBn: sec.textBn,
+            keywords: sec.keywords,
+            sourceType: "verified_statute",
+            sourcePage: sec.sourcePage
+          });
+        }
+      }
+      publishedSectionsCount = publishedSectionsById.size;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unexpected Firestore legal context retrieval error.";
+      retrievalErrors.push(msg);
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unexpected Firestore legal context retrieval error.";
-    retrievalErrors.push(msg);
   }
   if (retrievalErrors.length > 0) {
     console.error("Firestore RAG retrieval errors:", retrievalErrors.join(" | "));
   }
+  const requestedLimit = Math.max(3, Math.min(5, params.maxResults ?? 5));
   const totalPublishedCorpusCount = candidates.length;
   const { ranked, expanded, hasVerifiedStatutes } = rankLegalContextItems(
     params.question,
     candidates,
-    8
+    requestedLimit
   );
   const retrievedSources = ranked.map((item) => ({
     sectionId: item.sectionId || item.id,
@@ -1900,19 +2492,28 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
         item.chunkId ? `[CHUNK_ID: ${item.chunkId}]` : ""
       ].filter(Boolean).join(" ");
       const pageInfo = item.sourcePage ? ` (Source Page ${item.sourcePage})` : "";
+      const compactEn = compactExcerptForPrompt(
+        item.textEn,
+        expanded.searchTokens
+      );
+      const compactBn = compactExcerptForPrompt(
+        item.textBn,
+        expanded.searchTokens
+      );
+      const headingLine = [item.chapterLabel, item.sectionNumber].filter(Boolean).join(" \xB7 ");
       return [
         metaLine,
-        `${item.chapterLabel} \xB7 ${item.sectionNumber}${pageInfo}`,
+        `${headingLine}${pageInfo}`,
         "[SOURCE TYPE: verified_statute \u2014 Official Verified Statutory Text]",
         item.title ? `Title: ${item.title}` : "",
-        item.textEn ? `Verified English Text: ${item.textEn}` : "",
-        item.textBn ? `Verified Bangla Text: ${item.textBn}` : ""
+        compactEn ? `Verified English Text: ${compactEn}` : "",
+        compactBn ? `Verified Bangla Text: ${compactBn}` : ""
       ].filter(Boolean).join("\n");
     }).join("\n\n---\n\n");
   } else if (totalPublishedCorpusCount === 0) {
-    contextText = "NOTICE: No Verified and Published statutory provisions are currently available in the database (all uploaded legal gazettes remain in Pending Verification).\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps, explicitly state that you cannot verify the applicable statutory provision because official statutory text from the Bangladesh Gazette is currently pending human verification in the database.\nProvide general practical workplace guidance without claiming verified statutory citations.";
+    contextText = 'NOTICE: No Verified and Published statutory provisions are currently available.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, fabricate, or cite any statutory section or rule numbers anywhere in your answer. Set statutoryBasis to empty. Do NOT mention "Gazette", "database", or "pending verification" to the user. Give calm, plain-language guidance and practical steps: contact employer/HR in writing, preserve evidence, and reach DIFE (16357), Labour Court, or National Legal Aid (16430).';
   } else {
-    contextText = "NOTICE: Verified and Published statutory sections exist in the database, but NONE of them match or support this specific question.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, guess, or force-fit unrelated statutory sections, chapter numbers, subsections, or legal quotes. You MUST set statutoryBasis to an empty array [].\nIn uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision for this question from the currently verified legal documents.\nProvide general practical guidance without citing unverified or non-matching section numbers.";
+    contextText = 'NOTICE: Verified and Published statutory sections exist, but NONE of them match or support this specific question.\nCRITICAL ANTI-HALLUCINATION RULE: Do NOT invent, guess, or force-fit unrelated section or rule numbers anywhere in your answer. Set statutoryBasis to empty. Do NOT mention "Gazette", "database", or "pending verification" to the user. Give calm, plain-language guidance and practical steps: contact employer/HR in writing, preserve evidence, and reach DIFE (16357), Labour Court, or National Legal Aid (16430).';
   }
   return {
     contextText,
@@ -1923,11 +2524,12 @@ async function retrieveVerifiedLegalContextFromFirestore(params) {
     detectedInputScript: expanded.detectedInputScript,
     retrievalErrors,
     stats: {
-      publishedSectionsCount: publishedSectionsById.size,
+      publishedSectionsCount,
       verifiedChunksCount,
       rejectedChunksCount,
       pagesFetched
-    }
+    },
+    allPublishedCandidates: candidates
   };
 }
 
@@ -2232,6 +2834,97 @@ var CRC32_TABLE = (() => {
 })();
 
 // src/utils/citationVerification.ts
+function normalizeAssistantUserAddressing(text) {
+  if (!text) return "";
+  return text.replace(/শ্রমিক\s+জানতে\s+চেয়েছেন/g, "\u0986\u09AA\u09A8\u09BF \u099C\u09BE\u09A8\u09A4\u09C7 \u099A\u09C7\u09AF\u09BC\u09C7\u099B\u09C7\u09A8").replace(/শ্রমিক\s+জানতে\s+চেয়েছেন/g, "\u0986\u09AA\u09A8\u09BF \u099C\u09BE\u09A8\u09A4\u09C7 \u099A\u09C7\u09AF\u09BC\u09C7\u099B\u09C7\u09A8").replace(/শ্রমিক\s+জানিয়েছেন/g, "\u0986\u09AA\u09A8\u09BF \u099C\u09BE\u09A8\u09BF\u09AF\u09BC\u09C7\u099B\u09C7\u09A8").replace(/শ্রমিক\s+জানিয়েছেন/g, "\u0986\u09AA\u09A8\u09BF \u099C\u09BE\u09A8\u09BF\u09AF\u09BC\u09C7\u099B\u09C7\u09A8").replace(/শ্রমিক\s+বলেছেন/g, "\u0986\u09AA\u09A8\u09BF \u09AC\u09B2\u09C7\u099B\u09C7\u09A8").replace(/শ্রমিক\s+উল্লেখ\s+করেছেন/g, "\u0986\u09AA\u09A8\u09BF \u0989\u09B2\u09CD\u09B2\u09C7\u0996 \u0995\u09B0\u09C7\u099B\u09C7\u09A8").replace(/শ্রমিক\s+অভিযোগ\s+করেছেন/g, "\u0986\u09AA\u09A8\u09BF \u099C\u09BE\u09A8\u09BF\u09AF\u09BC\u09C7\u099B\u09C7\u09A8").replace(/(?:একজন\s+)?শ্রমিক\s+হিসেবে/g, "\u0986\u09AA\u09A8\u09BE\u09B0 \u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7").replace(/(?:সংশ্লিষ্ট|উক্ত|অভিযোগকারী)\s+শ্রমিক(?:ের)?/g, "\u0986\u09AA\u09A8\u09BE\u09B0").replace(/শ্রমিকের\s+(বেতন|মজুরি|মজুরী|চাকরি|ছুটি|অধিকার|বকেয়া|বকেয়া|সমস্যা|ক্ষেত্রে|পাওনা|কাজ)/g, "\u0986\u09AA\u09A8\u09BE\u09B0 $1").replace(/শ্রমিককে(?=$|[\s.,;:!?()[\]।|—–\-/'"])/g, "\u0986\u09AA\u09A8\u09BE\u0995\u09C7").replace(/শ্রমিকের(?=$|[\s.,;:!?()[\]।|—–\-/'"])/g, "\u0986\u09AA\u09A8\u09BE\u09B0").replace(/(^|[।\n.!?]\s*)শ্রমিক\s+/g, "$1\u0986\u09AA\u09A8\u09BF ").replace(/\b[Tt]he worker is asking\b/g, "You are asking").replace(/\b[Tt]he worker asks\b/g, "You ask").replace(/\b[Tt]he worker says\b/g, "You say").replace(/\b[Tt]he worker states\b/g, "You state").replace(/\bthe worker's\b/g, "your").replace(/\bThe worker's\b/g, "Your").replace(/\bfor the worker\b/g, "for you").replace(/\bthe worker\b/g, "you").replace(/\bThe worker\b/g, "You");
+}
+var WORD_NUMBER_MAP = [
+  { pattern: /\b(one|first)\b|এক(?:টি|বার)?(?=\s)/gi, num: "1" },
+  { pattern: /\b(two|twice|double)\b|দুই|দ্বিগুণ/gi, num: "2" },
+  { pattern: /\bthree\b|তিন/gi, num: "3" },
+  { pattern: /\bfour\b|চার/gi, num: "4" },
+  { pattern: /\bfive\b|পাঁচ/gi, num: "5" },
+  { pattern: /\bsix\b|ছয়|ছয়/gi, num: "6" },
+  { pattern: /\b(seven|seventh)\b|সাত|সপ্তম/gi, num: "7" },
+  { pattern: /\beight\b|আট/gi, num: "8" },
+  { pattern: /\bten\b|দশ/gi, num: "10" },
+  { pattern: /\btwelve\b|বারো|বার/gi, num: "12" },
+  { pattern: /\bfourteen\b|চৌদ্দ/gi, num: "14" },
+  { pattern: /\bsixteen\b|ষোল/gi, num: "16" },
+  { pattern: /\bthirty\b|ত্রিশ/gi, num: "30" },
+  { pattern: /\bsixty\b|ষাট/gi, num: "60" },
+  { pattern: /\bone hundred(?: and)? twenty\b|একশত\s*বিশ/gi, num: "120" }
+];
+function extractAllowedNumbersFromSources(retrievedSources) {
+  const allowed = /* @__PURE__ */ new Set(["2006", "999", "16357", "16430"]);
+  const corpus = retrievedSources.map((s) => `${s.sectionNumber} ${s.title} ${s.textEn} ${s.textBn}`).join(" ");
+  const asciiCorpus = normalizeDigitsToAscii(corpus.normalize("NFC"));
+  for (const m of asciiCorpus.matchAll(/\b\d+\b/g)) {
+    allowed.add(m[0]);
+  }
+  for (const entry of WORD_NUMBER_MAP) {
+    if (entry.pattern.test(corpus)) {
+      allowed.add(entry.num);
+    }
+    entry.pattern.lastIndex = 0;
+  }
+  return allowed;
+}
+function stripUnsupportedClaimsAndNumbers(params) {
+  const raw = (params.text || "").normalize("NFC");
+  if (!raw.trim()) return "";
+  const corpusCombined = params.retrievedSources.map((s) => `${s.textEn}
+${s.textBn}`).join("\n").normalize("NFC");
+  let updated = raw;
+  const judgmentChecks = [
+    {
+      regex: /সম্পূর্ণ\s*(?:অন্যায়|অন্যায়|বেআইনি|বেআইনী|অবৈধ)/g,
+      literal: "\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3 \u0985\u09A8\u09CD\u09AF\u09BE\u09AF\u09BC",
+      fallback: "\u0986\u0987\u09A8\u0997\u09A4\u09AD\u09BE\u09AC\u09C7 \u09AA\u09B0\u09CD\u09AF\u09BE\u09B2\u09CB\u099A\u09A8\u09BE\u09AF\u09CB\u0997\u09CD\u09AF"
+    },
+    {
+      regex: /\b(?:completely|totally|100%)\s+(?:illegal|unlawful|unfair)\b/gi,
+      literal: "completely illegal",
+      fallback: "subject to labour law review"
+    }
+  ];
+  for (const jc of judgmentChecks) {
+    if (!corpusCombined.toLowerCase().includes(jc.literal.toLowerCase())) {
+      updated = updated.replace(jc.regex, jc.fallback);
+    }
+  }
+  const allowedNumbers = extractAllowedNumbersFromSources(params.retrievedSources);
+  const replacementPeriod = params.uiLanguage === "bn" ? "\u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09BF\u09A4 \u09B8\u09AE\u09AF\u09BC\u09B8\u09C0\u09AE\u09BE" : "the applicable statutory period";
+  const durationRegex = /([0-9০-৯]+)\s*(?:টি|টা|দিন(?:ের|ে)?|কর্মদিবস(?:ের|ে)?|সপ্তাহ(?:ের|ে)?|মাস(?:ের|ে)?|বছর(?:ের|ে)?|বৎসর(?:ের|ে)?|ঘণ্টা(?:র|য়|য়)?|টাকা(?:র|য়|য়)?|%|working\s+days?|days?|weeks?|months?|years?|hours?|taka|percent)(?=$|[\s.,;:!?()[\]।|—–\-/'"])/gi;
+  updated = updated.replace(durationRegex, (fullMatch, numRaw) => {
+    const asciiNum = normalizeDigitsToAscii(numRaw);
+    if (params.retrievedSources.length === 0) {
+      return replacementPeriod;
+    }
+    if (allowedNumbers.has(asciiNum)) {
+      return fullMatch;
+    }
+    return replacementPeriod;
+  });
+  const wordDurationRegex = /(?:^|[\s(])((?:এক|দুই|তিন|চার|পাঁচ|ছয়|ছয়|সাত|আট|দশ|বারো|চৌদ্দ|ষোল|ত্রিশ|ষাট|eight|ten|twelve|fourteen|sixteen|thirty|sixty|seven)\s+(?:দিন(?:ের|ে)?|কর্মদিবস(?:ের|ে)?|সপ্তাহ(?:ের|ে)?|মাস(?:ের|ে)?|বছর(?:ের|ে)?|বৎসর(?:ের|ে)?|days?|working\s+days?|weeks?|months?|years?))(?=$|[\s.,;:!?()[\]।|—–\-/'"])/gi;
+  updated = updated.replace(wordDurationRegex, (fullMatch, phrase) => {
+    if (params.retrievedSources.length === 0) {
+      return fullMatch.replace(phrase, replacementPeriod);
+    }
+    for (const entry of WORD_NUMBER_MAP) {
+      entry.pattern.lastIndex = 0;
+      if (entry.pattern.test(phrase)) {
+        entry.pattern.lastIndex = 0;
+        if (allowedNumbers.has(entry.num)) {
+          return fullMatch;
+        }
+        return fullMatch.replace(phrase, replacementPeriod);
+      }
+    }
+    return fullMatch;
+  });
+  return updated.replace(/\s{2,}/g, " ").trim();
+}
 function normalizeForMatch(text) {
   return normalizeDigitsToAscii((text || "").normalize("NFC")).toLowerCase().replace(/['"“”‘’`.,;:!?()[\]{}—–\-।|/\\]+/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -2247,10 +2940,34 @@ function extractSectionCitationsFromText(text) {
       results.push({ rawMatch: m[0], canonicalKey: key });
     }
   }
+  const enRuleRegex = /\b(?:Rule|Rules)\s+([0-9০-৯]{1,3}[A-Za-zক-হ]?(?:\([0-9০-৯A-Za-zক-হ]+\))*)/gi;
+  for (const m of normalized.matchAll(enRuleRegex)) {
+    const rawNum = m[1]?.split("(")[0] ?? "";
+    const key = normalizeSectionKey(`Rule ${rawNum}`);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
   const bnRegex = /ধারা\s+([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)/g;
   for (const m of normalized.matchAll(bnRegex)) {
     const rawNum = m[1]?.split("(")[0] ?? "";
     const key = normalizeSectionKey(rawNum);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+  const bnReverseRegex = /([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)\s*(?:নং\s*)?ধারা(?:য়|য়|র|তে|টি)?/g;
+  for (const m of normalized.matchAll(bnReverseRegex)) {
+    const rawNum = m[1]?.split("(")[0] ?? "";
+    const key = normalizeSectionKey(rawNum);
+    if (key) {
+      results.push({ rawMatch: m[0], canonicalKey: key });
+    }
+  }
+  const bnRuleRegex = /(?:বিধি|উপ-?বিধি)\s+([০-৯0-9]{1,3}[ক-হA-Za-z]?(?:\([০-৯0-9ক-হA-Za-z]+\))*)/g;
+  for (const m of normalized.matchAll(bnRuleRegex)) {
+    const rawNum = m[1]?.split("(")[0] ?? "";
+    const key = normalizeSectionKey(`\u09AC\u09BF\u09A7\u09BF ${rawNum}`);
     if (key) {
       results.push({ rawMatch: m[0], canonicalKey: key });
     }
@@ -2279,22 +2996,14 @@ ${source.textBn}`;
   );
   return requested.every((req) => availableMarkers.has(req));
 }
+function cleanStatutoryText(text) {
+  if (!text) return "";
+  return text.replace(/--- Page \d+ ---/g, "").replace(/https?:\/\/[^\s]+/g, "").replace(/\b(doc|section|chunk)-[a-zA-Z0-9_-]+\b/g, "").replace(/\s+/g, " ").trim();
+}
 function extractVerbatimSnippet(source, preferredLang) {
   const preferBn = preferredLang === "bn" || preferredLang === "banglish";
   const raw = preferBn ? source.textBn || source.textEn : source.textEn || source.textBn;
-  const cleaned = raw.replace(/\s+/g, " ").trim();
-  if (cleaned.length <= 360) {
-    return cleaned;
-  }
-  const sentenceCut = cleaned.slice(0, 360);
-  const lastDelim = Math.max(
-    sentenceCut.lastIndexOf("\u0964"),
-    sentenceCut.lastIndexOf(".")
-  );
-  if (lastDelim > 120) {
-    return sentenceCut.slice(0, lastDelim + 1).trim();
-  }
-  return `${sentenceCut.trim()}...`;
+  return cleanStatutoryText(raw);
 }
 function isQuoteFaithfulToSource(quotedText, source) {
   const normQuote = normalizeForMatch(quotedText);
@@ -2338,24 +3047,31 @@ function findMatchingRetrievedSource(basis, retrievedSources) {
   if (!requestedKey) return void 0;
   if (basis.documentId) {
     const byDocAndNum = retrievedSources.find(
-      (s) => s.documentId === basis.documentId?.trim() && normalizeSectionKey(s.sectionNumber) === requestedKey
+      (s) => s.documentId === basis.documentId?.trim() && sectionKeysMatch(normalizeSectionKey(s.sectionNumber), requestedKey)
     );
     if (byDocAndNum) return byDocAndNum;
   }
   return retrievedSources.find(
-    (s) => normalizeSectionKey(s.sectionNumber) === requestedKey
+    (s) => sectionKeysMatch(normalizeSectionKey(s.sectionNumber), requestedKey)
   );
+}
+function isKeyInAllowedSet(key, allowedKeys) {
+  if (allowedKeys.has(key)) return true;
+  for (const allowed of allowedKeys) {
+    if (sectionKeysMatch(key, allowed)) return true;
+  }
+  return false;
 }
 function sanitizeFreeTextUnverifiedCitations(params) {
   const { text, allowedKeys, uiLanguage } = params;
   if (!text) return { sanitized: "", stripped: [] };
   const stripped = [];
   let updated = text;
-  const replacementLabel = uiLanguage === "bn" ? "\u09B6\u09CD\u09B0\u09AE \u0986\u0987\u09A8\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BE\u09B8\u0999\u09CD\u0997\u09BF\u0995 \u09AC\u09BF\u09A7\u09BE\u09A8 (\u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u09A7\u09BE\u09B0\u09BE \u09A8\u09AE\u09CD\u09AC\u09B0 \u09A1\u09BE\u099F\u09BE\u09AC\u09C7\u09B8\u09C7 \u09AA\u09BE\u0993\u09DF\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF)" : "relevant labour law principles (specific section unverified)";
+  const replacementLabel = uiLanguage === "bn" ? "\u09B6\u09CD\u09B0\u09AE \u0986\u0987\u09A8\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BE\u09B8\u0999\u09CD\u0997\u09BF\u0995 \u09A8\u09C0\u09A4\u09BF\u09AE\u09BE\u09B2\u09BE" : "relevant labour law principles";
   const matches = extractSectionCitationsFromText(text);
   const uniqueRawMatches = Array.from(
     new Set(
-      matches.filter((m) => !allowedKeys.has(m.canonicalKey)).map((m) => m.rawMatch)
+      matches.filter((m) => !isKeyInAllowedSet(m.canonicalKey, allowedKeys)).map((m) => m.rawMatch)
     )
   ).sort((a, b) => b.length - a.length);
   for (const rawMatch of uniqueRawMatches) {
@@ -2365,11 +3081,26 @@ function sanitizeFreeTextUnverifiedCitations(params) {
   return { sanitized: updated, stripped };
 }
 function buildCannotVerifyNotice(params) {
-  const useBn = params.uiLanguage === "bn" || params.detectedInputScript !== "en";
-  if (params.totalPublishedCorpusCount === 0) {
-    return useBn ? "\u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE: \u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8\u09C7 \u09A1\u09BE\u099F\u09BE\u09AC\u09C7\u09B8\u09C7 \u0995\u09CB\u09A8\u09CB \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u0993 \u09AA\u09CD\u09B0\u0995\u09BE\u09B6\u09BF\u09A4 (Verified & Published) \u0997\u09C7\u099C\u09C7\u099F \u09A7\u09BE\u09B0\u09BE \u09A8\u09C7\u0987, \u09A4\u09BE\u0987 \u098F\u0987 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8\u09C7 \u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF \u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0986\u0987\u09A8\u09BF \u09A7\u09BE\u09B0\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B8\u09AE\u09CD\u09AD\u09AC \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964" : "Cannot verify applicable statutory provisions: no Verified and Published Bangladesh Gazette sections are currently available in the database (documents remain pending human verification).";
-  }
-  return useBn ? "\u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE: \u09AA\u09CD\u09B0\u0995\u09BE\u09B6\u09BF\u09A4 \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u0986\u0987\u09A8\u09BF \u09A8\u09A5\u09BF\u0997\u09C1\u09B2\u09CB\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u098F\u0987 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09B8\u09B0\u09BE\u09B8\u09B0\u09BF \u09AE\u09BF\u09B2 \u09A5\u09BE\u0995\u09BE \u0995\u09CB\u09A8\u09CB \u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF \u09A7\u09BE\u09B0\u09BE \u09AA\u09BE\u0993\u09DF\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF, \u09A4\u09BE\u0987 \u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0986\u0987\u09A8\u09BF \u09A7\u09BE\u09B0\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B8\u09AE\u09CD\u09AD\u09AC \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964" : "Cannot verify the applicable statutory provision: none of the Verified and Published legal documents in the database confirm a statutory provision for this specific question.";
+  const useBn = params.uiLanguage === "bn";
+  return useBn ? "\u098F\u0987 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0986\u0987\u09A8\u09BF \u09A7\u09BE\u09B0\u09BE \u09A8\u09BF\u09B6\u09CD\u099A\u09BF\u09A4 \u0995\u09B0\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF; \u09A8\u09BF\u099A\u09C7 \u09AC\u09BE\u09B8\u09CD\u09A4\u09AC\u09B8\u09AE\u09CD\u09AE\u09A4 \u0995\u09B0\u09A3\u09C0\u09DF \u09A6\u09C7\u0993\u09DF\u09BE \u09B9\u09B2\u09CB\u0964" : "No matching legal section could be confirmed for this question; practical next steps are listed below.";
+}
+function buildBasisEntryFromSource(params) {
+  const { source, uiLanguage } = params;
+  const fallbackNote = uiLanguage === "bn" ? "\u098F\u0987 \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u09A7\u09BE\u09B0\u09BE\u09B0 \u0986\u09B2\u09CB\u0995\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09B0\u09BF\u09B8\u09CD\u09A5\u09BF\u09A4\u09BF \u09AA\u09B0\u09CD\u09AF\u09BE\u09B2\u09CB\u099A\u09A8\u09BE \u0995\u09B0\u09C1\u09A8\u0964" : "Review this verified statutory provision in relation to your workplace facts.";
+  return {
+    sectionNumber: source.sectionNumber,
+    chapterLabel: source.chapterLabel,
+    actName: source.actName,
+    ...source.documentId ? { documentId: source.documentId } : {},
+    sectionId: source.sectionId,
+    ...source.chunkId ? { chunkId: source.chunkId } : {},
+    ...typeof source.sourcePage === "number" ? { sourcePage: source.sourcePage } : {},
+    ...params.subsection ? { subsection: params.subsection } : {},
+    sourceType: "verified_statute",
+    quotedText: params.quotedText || extractVerbatimSnippet(source, uiLanguage),
+    englishTranslation: source.textEn && source.textEn.trim() && source.textEn !== source.textBn && !/^https?:\/\//i.test(source.textEn.trim()) && !source.textEn.includes("storagePath") ? cleanStatutoryText(source.textEn) : void 0,
+    relevanceNote: params.relevanceNote || fallbackNote
+  };
 }
 function verifyAndSanitizeAssistantResponse(params) {
   const allowedKeys = new Set(
@@ -2384,6 +3115,7 @@ function verifyAndSanitizeAssistantResponse(params) {
   };
   const verifiedBasis = [];
   const seenSectionIds = /* @__PURE__ */ new Set();
+  const includedSourceIds = /* @__PURE__ */ new Set();
   if (params.retrievedSources.length > 0) {
     for (const rawItem of params.stage2.statutoryBasis ?? []) {
       if (rawItem.sourceType && rawItem.sourceType !== "verified_statute") {
@@ -2409,6 +3141,7 @@ function verifyAndSanitizeAssistantResponse(params) {
         continue;
       }
       seenSectionIds.add(dedupeKey);
+      includedSourceIds.add(matchedSource.sectionId);
       const citedSubsections = extractNormalizedSubsections(
         `${rawItem.subsection ?? ""} ${rawItem.sectionNumber ?? ""}`
       );
@@ -2432,41 +3165,78 @@ function verifyAndSanitizeAssistantResponse(params) {
       } else {
         safeQuote = extractVerbatimSnippet(
           matchedSource,
-          params.detectedInputScript
+          params.uiLanguage
         );
         if (rawQuote) {
           auditReport.replacedFabricatedQuotes.push(matchedSource.sectionNumber);
         }
       }
       const relevanceResult = sanitizeFreeTextUnverifiedCitations({
-        text: (rawItem.relevanceNote ?? "").trim(),
+        text: normalizeAssistantUserAddressing(
+          (rawItem.relevanceNote ?? "").trim()
+        ),
         allowedKeys,
         uiLanguage: params.uiLanguage
       });
       auditReport.strippedFreeTextCitations.push(...relevanceResult.stripped);
-      verifiedBasis.push({
-        sectionNumber: matchedSource.sectionNumber,
-        chapterLabel: matchedSource.chapterLabel,
-        actName: matchedSource.actName,
-        ...matchedSource.documentId ? { documentId: matchedSource.documentId } : {},
-        sectionId: matchedSource.sectionId,
-        ...matchedSource.chunkId ? { chunkId: matchedSource.chunkId } : {},
-        ...typeof matchedSource.sourcePage === "number" ? { sourcePage: matchedSource.sourcePage } : {},
-        ...validatedSubsection ? { subsection: validatedSubsection } : {},
-        sourceType: "verified_statute",
-        quotedText: safeQuote,
-        relevanceNote: relevanceResult.sanitized || (params.uiLanguage === "bn" ? "\u098F\u0987 \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u09A7\u09BE\u09B0\u09BE\u09B0 \u0986\u09B2\u09CB\u0995\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09B0\u09BF\u09B8\u09CD\u09A5\u09BF\u09A4\u09BF \u09AA\u09B0\u09CD\u09AF\u09BE\u09B2\u09CB\u099A\u09A8\u09BE \u0995\u09B0\u09C1\u09A8\u0964" : "Review this verified statutory provision in relation to your workplace facts.")
-      });
+      verifiedBasis.push(
+        buildBasisEntryFromSource({
+          source: matchedSource,
+          quotedText: safeQuote,
+          relevanceNote: relevanceResult.sanitized,
+          subsection: validatedSubsection,
+          detectedInputScript: params.detectedInputScript,
+          uiLanguage: params.uiLanguage
+        })
+      );
+    }
+    if (verifiedBasis.length === 0) {
+      for (const src of params.retrievedSources.slice(0, 3)) {
+        if (!includedSourceIds.has(src.sectionId)) {
+          includedSourceIds.add(src.sectionId);
+          verifiedBasis.push(
+            buildBasisEntryFromSource({
+              source: src,
+              detectedInputScript: params.detectedInputScript,
+              uiLanguage: params.uiLanguage
+            })
+          );
+        }
+      }
+    } else {
+      const mandatoryWageKeys = ["123", "132", "124\u0995"];
+      for (const src of params.retrievedSources) {
+        if (includedSourceIds.has(src.sectionId)) continue;
+        const srcKey = normalizeSectionKey(src.sectionNumber);
+        if (mandatoryWageKeys.some((mk) => sectionKeysMatch(srcKey, mk))) {
+          includedSourceIds.add(src.sectionId);
+          verifiedBasis.push(
+            buildBasisEntryFromSource({
+              source: src,
+              detectedInputScript: params.detectedInputScript,
+              uiLanguage: params.uiLanguage
+            })
+          );
+        }
+      }
     }
   }
   const s1Result = sanitizeFreeTextUnverifiedCitations({
-    text: params.issueSummary,
+    text: normalizeAssistantUserAddressing(params.issueSummary),
     allowedKeys,
     uiLanguage: params.uiLanguage
   });
+  const s2ExplainRaw = normalizeAssistantUserAddressing(
+    params.stage2.plainExplanation ?? ""
+  );
   const s2ExplainResult = sanitizeFreeTextUnverifiedCitations({
-    text: params.stage2.plainExplanation ?? "",
+    text: s2ExplainRaw,
     allowedKeys,
+    uiLanguage: params.uiLanguage
+  });
+  const s2HardenedExplanation = stripUnsupportedClaimsAndNumbers({
+    text: s2ExplainResult.sanitized,
+    retrievedSources: params.retrievedSources,
     uiLanguage: params.uiLanguage
   });
   const s3DraftResult = sanitizeFreeTextUnverifiedCitations({
@@ -2477,12 +3247,12 @@ function verifyAndSanitizeAssistantResponse(params) {
   const sanitizedActions = params.stage3.initialActions.map(
     (step) => {
       const tRes = sanitizeFreeTextUnverifiedCitations({
-        text: step.title,
+        text: normalizeAssistantUserAddressing(step.title),
         allowedKeys,
         uiLanguage: params.uiLanguage
       });
       const dRes = sanitizeFreeTextUnverifiedCitations({
-        text: step.detail,
+        text: normalizeAssistantUserAddressing(step.detail),
         allowedKeys,
         uiLanguage: params.uiLanguage
       });
@@ -2502,42 +3272,60 @@ function verifyAndSanitizeAssistantResponse(params) {
   auditReport.strippedFreeTextCitations = Array.from(
     new Set(auditReport.strippedFreeTextCitations)
   );
-  const retrievalErrorNote = params.retrievalErrors.length > 0 && params.retrievedSources.length === 0 ? ` Verified Firestore retrieval notice: ${params.retrievalErrors[0]}.` : "";
-  let uncertaintyAndGaps = (params.stage2.uncertaintyAndGaps ?? "").trim();
+  const defaultPracticalSteps = (useBn2) => useBn2 ? [
+    {
+      title: "\u09A8\u09BF\u09AF\u09BC\u09CB\u0997\u0995\u09B0\u09CD\u09A4\u09BE \u09AC\u09BE \u098F\u0987\u099A\u0986\u09B0-\u0995\u09C7 \u09B2\u09BF\u0996\u09BF\u09A4\u09AD\u09BE\u09AC\u09C7 \u099C\u09BE\u09A8\u09BE\u09A8",
+      detail: "\u0986\u09AA\u09A8\u09BE\u09B0 \u09AC\u09C7\u09A4\u09A8, \u099B\u09C1\u099F\u09BF \u09AC\u09BE \u099A\u09BE\u0995\u09B0\u09BF-\u09B8\u0982\u0995\u09CD\u09B0\u09BE\u09A8\u09CD\u09A4 \u09A6\u09BE\u09AC\u09BF\u099F\u09BF \u09B8\u09CD\u09AA\u09B7\u09CD\u099F\u09AD\u09BE\u09AC\u09C7 \u09B2\u09BF\u0996\u09C7 \u0987\u09AE\u09C7\u0987\u09B2, \u099A\u09BF\u09A0\u09BF \u09AC\u09BE \u09AE\u09C7\u09B8\u09C7\u099C\u09C7\u09B0 \u09AE\u09BE\u09A7\u09CD\u09AF\u09AE\u09C7 HR/\u09AE\u09CD\u09AF\u09BE\u09A8\u09C7\u099C\u09AE\u09C7\u09A8\u09CD\u099F\u09C7\u09B0 \u0995\u09BE\u099B\u09C7 \u099C\u09AE\u09BE \u09A6\u09BF\u09A8 \u098F\u09AC\u0982 \u09A4\u09BE\u09B0 \u0995\u09AA\u09BF \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09C1\u09A8\u0964",
+      priority: "immediate"
+    },
+    {
+      title: "\u09AA\u09CD\u09B0\u09AF\u09BC\u09CB\u099C\u09A8\u09C0\u09AF\u09BC \u09AA\u09CD\u09B0\u09AE\u09BE\u09A3\u09AA\u09A4\u09CD\u09B0 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09C1\u09A8",
+      detail: "\u09A8\u09BF\u09AF\u09BC\u09CB\u0997\u09AA\u09A4\u09CD\u09B0, \u09AC\u09C7\u09A4\u09A8 \u09B8\u09CD\u09B2\u09BF\u09AA, \u09B9\u09BE\u099C\u09BF\u09B0\u09BE \u09B0\u09C7\u0995\u09B0\u09CD\u09A1, \u0986\u0987\u09A1\u09BF \u0995\u09BE\u09B0\u09CD\u09A1 \u098F\u09AC\u0982 \u09AE\u09CD\u09AF\u09BE\u09A8\u09C7\u099C\u09BE\u09B0\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u0995\u09A5\u09CB\u09AA\u0995\u09A5\u09A8\u09C7\u09B0 \u09B8\u09CD\u0995\u09CD\u09B0\u09BF\u09A8\u09B6\u099F \u09AC\u09BE \u09A4\u09BE\u09B0\u09BF\u0996 \u09B2\u09BF\u0996\u09C7 \u09A8\u09BF\u09B0\u09BE\u09AA\u09A6\u09C7 \u09B0\u09BE\u0996\u09C1\u09A8\u0964",
+      priority: "immediate"
+    },
+    {
+      title: "DIFE (\u09E7\u09EC\u09E9\u09EB\u09ED), \u09B6\u09CD\u09B0\u09AE \u0986\u09A6\u09BE\u09B2\u09A4 \u09AC\u09BE \u099C\u09BE\u09A4\u09C0\u09AF\u09BC \u0986\u0987\u09A8\u0997\u09A4 \u09B8\u09B9\u09BE\u09AF\u09BC\u09A4\u09BE\u09AF\u09BC (\u09E7\u09EC\u09EA\u09E9\u09E6) \u09AF\u09CB\u0997\u09BE\u09AF\u09CB\u0997 \u0995\u09B0\u09C1\u09A8",
+      detail: "\u09B8\u09AE\u09BE\u09A7\u09BE\u09A8 \u09A8\u09BE \u09B9\u09B2\u09C7 \u0995\u09B2\u0995\u09BE\u09B0\u0996\u09BE\u09A8\u09BE \u0993 \u09AA\u09CD\u09B0\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8 \u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u09A8 \u0985\u09A7\u09BF\u09A6\u09AA\u09CD\u09A4\u09B0 (DIFE \u09B9\u09C7\u09B2\u09CD\u09AA\u09B2\u09BE\u0987\u09A8 \u09E7\u09EC\u09E9\u09EB\u09ED), \u09B6\u09CD\u09B0\u09AE \u0986\u09A6\u09BE\u09B2\u09A4\u09C7 \u0985\u09AD\u09BF\u09AF\u09CB\u0997 \u09A6\u09BE\u09AF\u09BC\u09C7\u09B0 \u09AC\u09BE \u09AC\u09BF\u09A8\u09BE\u09AE\u09C2\u09B2\u09CD\u09AF\u09C7 \u0986\u0987\u09A8\u09BF \u09B8\u09B9\u09BE\u09AF\u09BC\u09A4\u09BE\u09B0 \u099C\u09A8\u09CD\u09AF \u09E7\u09EC\u09EA\u09E9\u09E6 \u09A8\u09AE\u09CD\u09AC\u09B0\u09C7 \u0995\u09B2 \u0995\u09B0\u09C1\u09A8\u0964",
+      priority: "next"
+    }
+  ] : [
+    {
+      title: "Write to your employer or HR",
+      detail: "Send a polite, clear written message or email to HR/management stating the issue and requested resolution, and keep a dated copy.",
+      priority: "immediate"
+    },
+    {
+      title: "Keep supporting evidence safe",
+      detail: "Preserve your appointment letter, payslips, attendance logs, workplace ID card, and screenshots or notes of supervisor messages.",
+      priority: "immediate"
+    },
+    {
+      title: "Escalate to DIFE (16357), Labour Court, or National Legal Aid (16430)",
+      detail: "If unresolved, file a complaint with the Department of Inspection for Factories and Establishments (DIFE helpline 16357), seek help at the Labour Court, or call National Legal Aid 16430 for free legal support.",
+      priority: "next"
+    }
+  ];
+  const useBn = params.uiLanguage === "bn";
+  const finalActions = sanitizedActions.length >= 2 ? sanitizedActions : defaultPracticalSteps(useBn);
+  let uncertaintyAndGaps = "";
   if (verifiedBasis.length === 0) {
-    const cannotVerifyMsg = buildCannotVerifyNotice({
+    uncertaintyAndGaps = buildCannotVerifyNotice({
       totalPublishedCorpusCount: params.totalPublishedCorpusCount,
       uiLanguage: params.uiLanguage,
       detectedInputScript: params.detectedInputScript
     });
     auditReport.addedNoEvidenceNotice = true;
-    const alreadyStatesCannotVerify = /cannot verify|unable to verify|pending verification|যাচাই করা সম্ভব|যাচাইকৃত.*নেই|পাওয়া যায়নি/i.test(
-      uncertaintyAndGaps
-    );
-    if (!alreadyStatesCannotVerify) {
-      uncertaintyAndGaps = uncertaintyAndGaps ? `${cannotVerifyMsg} ${uncertaintyAndGaps}` : cannotVerifyMsg;
-    } else if (!uncertaintyAndGaps) {
-      uncertaintyAndGaps = cannotVerifyMsg;
-    }
-  } else if (!uncertaintyAndGaps) {
-    uncertaintyAndGaps = params.uiLanguage === "bn" ? "\u0986\u09AA\u09A8\u09BE\u09B0 \u099A\u09BE\u0995\u09B0\u09BF\u09B0 \u099A\u09C1\u0995\u09CD\u09A4\u09BF \u0993 \u09AA\u09CD\u09B0\u09BE\u09B8\u0999\u09CD\u0997\u09BF\u0995 \u0995\u09BE\u0997\u099C\u09AA\u09A4\u09CD\u09B0\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09A4\u09A5\u09CD\u09AF \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C1\u09A8\u0964" : "Verify facts and dates against your employment contract and official workplace records.";
   }
-  if (auditReport.invalidSubsectionFlags.length > 0) {
-    uncertaintyAndGaps += ` Unverified subsection marker(s) omitted (${auditReport.invalidSubsectionFlags.join(
-      ", "
-    )}).`;
-  }
-  uncertaintyAndGaps = `${uncertaintyAndGaps}${retrievalErrorNote}`.trim();
   return {
     stage1IssueSummary: s1Result.sanitized,
     stage2Analyze: {
-      plainExplanation: s2ExplainResult.sanitized,
+      plainExplanation: s2HardenedExplanation,
       statutoryBasis: verifiedBasis,
       uncertaintyAndGaps
     },
     stage3Act: {
       ...params.stage3,
-      initialActions: sanitizedActions,
+      initialActions: finalActions,
       communicationDraft: s3DraftResult.sanitized
     },
     auditReport
@@ -2672,9 +3460,6 @@ function classifyQuota429(err) {
     userMessage: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE
   };
 }
-function isQuotaErrorCode(code) {
-  return code === "DAILY_QUOTA_EXHAUSTED" || code === "RATE_LIMIT_EXCEEDED";
-}
 function isFallbackUnavailableError(err) {
   const status = extractStatusFromError(err);
   if (status === 403 || status === 404) {
@@ -2683,21 +3468,6 @@ function isFallbackUnavailableError(err) {
   const rawMessage = extractMessageFromError(err);
   const lower = rawMessage.toLowerCase();
   return /\b403\b/.test(rawMessage) || /\b404\b/.test(rawMessage) || lower.includes("permission_denied") || lower.includes("permission denied") || lower.includes("not_found") || lower.includes("is not found for api version") || lower.includes("model not found");
-}
-function extractDiagnosticStatusFromError(err, fallbackHttpStatus) {
-  const numeric = extractStatusFromError(err);
-  if (typeof numeric === "number") {
-    return numeric;
-  }
-  const rawMessage = extractMessageFromError(err);
-  const match = rawMessage.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
-  if (match) {
-    return Number(match[1]);
-  }
-  if (typeof fallbackHttpStatus === "number") {
-    return fallbackHttpStatus;
-  }
-  return "unknown";
 }
 function classifyGeminiError(err) {
   const status = extractStatusFromError(err);
@@ -2757,121 +3527,304 @@ var GeminiExecutionError = class extends Error {
     this.diagnostics = diagnostics;
   }
 };
-async function executeGeminiWithRetry(operation, options = {}) {
-  const maxRetries = Math.min(Math.max(0, options.maxRetries ?? 2), 2);
-  const baseDelayMs = options.baseDelayMs ?? 1e3;
-  const jitterMaxMs = options.jitterMaxMs ?? 500;
-  const sleep = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const random = options.random ?? Math.random;
-  const delaysMs = [];
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    try {
-      const value = await operation();
+
+// src/utils/complaintReliability.ts
+var COMPLAINT_ROUTE_MAX_DURATION_SEC = 60;
+var COMPLAINT_SERVER_TIMEOUT_MS = 53e3;
+var COMPLAINT_PRIMARY_ATTEMPT_BUDGET_MS = 25e3;
+var COMPLAINT_MIN_FALLBACK_BUDGET_MS = 3e3;
+var COMPLAINT_MAX_OUTPUT_TOKENS = 1200;
+var COMPLAINT_IN_FLIGHT_TTL_MS = 58e3;
+var COMPLAINT_CONCURRENT_REQUEST_MESSAGE = "Your previous complaint letter request is still being generated. Please wait a moment before submitting again.";
+var COMPLAINT_QUOTA_EXHAUSTED_MESSAGE = "The complaint letter generator has reached its daily limit. Your form details are preserved \u2014 please try again later.";
+var COMPLAINT_RATE_LIMIT_EXCEEDED_MESSAGE = "The complaint letter service is temporarily busy due to request limits. Your form details are preserved \u2014 please wait a moment and click Retry.";
+var COMPLAINT_FALLBACK_UNAVAILABLE_MESSAGE = "The complaint letter service has reached its daily limit and the backup generator is currently unavailable. Your form details are preserved \u2014 please try again later.";
+var COMPLAINT_MODEL_UNAVAILABLE_MESSAGE = "The complaint letter service is temporarily experiencing high demand. Your form details are preserved \u2014 please click Retry in a few moments.";
+var COMPLAINT_GENERIC_ERROR_MESSAGE = "Unable to generate the complaint letter right now. Your form details are preserved \u2014 please click Retry.";
+function toComplaintFriendlyError(classified) {
+  switch (classified.code) {
+    case "DAILY_QUOTA_EXHAUSTED":
+      return { ...classified, userMessage: COMPLAINT_QUOTA_EXHAUSTED_MESSAGE };
+    case "RATE_LIMIT_EXCEEDED":
+      return { ...classified, userMessage: COMPLAINT_RATE_LIMIT_EXCEEDED_MESSAGE };
+    case "FALLBACK_UNAVAILABLE":
+      return { ...classified, userMessage: COMPLAINT_FALLBACK_UNAVAILABLE_MESSAGE };
+    case "MODEL_UNAVAILABLE":
+      return { ...classified, userMessage: COMPLAINT_MODEL_UNAVAILABLE_MESSAGE };
+    case "CONCURRENT_REQUEST":
+      return { ...classified, userMessage: COMPLAINT_CONCURRENT_REQUEST_MESSAGE };
+    case "GEMINI_INTERNAL_ERROR":
+    default:
       return {
-        value,
-        attempts: attempt + 1,
-        delaysMs
+        ...classified,
+        retryable: true,
+        userMessage: COMPLAINT_GENERIC_ERROR_MESSAGE
       };
-    } catch (err) {
-      const classified = classifyGeminiError(err);
-      if (classified.code !== "MODEL_UNAVAILABLE" || !classified.retryable) {
-        throw new GeminiExecutionError(classified, attempt + 1, delaysMs);
-      }
-      if (attempt >= maxRetries) {
-        throw new GeminiExecutionError(classified, attempt + 1, delaysMs);
-      }
-      const exponentialMs = baseDelayMs * Math.pow(2, attempt);
-      const jitterMs = Math.floor(Math.max(0, Math.min(1, random())) * jitterMaxMs);
-      const delayMs = exponentialMs + jitterMs;
-      delaysMs.push(delayMs);
-      await sleep(delayMs);
+  }
+}
+var ComplaintTimeoutError = class extends Error {
+  constructor(message = "Complaint letter generation timed out before completing.", diagnostics) {
+    super(message);
+    this.status = 504;
+    this.isComplaintTimeout = true;
+    this.name = "ComplaintTimeoutError";
+    this.diagnostics = diagnostics;
+  }
+};
+function getComplaintThinkingLevelName(model) {
+  const lower = (model || "").toLowerCase();
+  if (lower.includes("flash-lite")) {
+    return "MINIMAL";
+  }
+  if (lower.includes("gemini-3.7") || lower.includes("gemini-3-") || lower.includes("gemini-4-")) {
+    return "LOW";
+  }
+  return void 0;
+}
+function parseHttpStatusCandidate(val) {
+  if (typeof val === "number" && Number.isFinite(val) && val >= 100 && val <= 599) {
+    return val;
+  }
+  if (typeof val === "string" && /^\d{3}$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    if (parsed >= 100 && parsed <= 599) return parsed;
+  }
+  return void 0;
+}
+function extractRawStatus(err) {
+  if (!err || typeof err !== "object") return "unknown";
+  if (err instanceof Error && err.name === "AbortError") {
+    return "unknown";
+  }
+  const rec = err;
+  for (const key of ["status", "statusCode", "code"]) {
+    const parsed = parseHttpStatusCandidate(rec[key]);
+    if (parsed !== void 0) return parsed;
+  }
+  if (rec.error && typeof rec.error === "object") {
+    const nested = rec.error;
+    for (const key of ["code", "status"]) {
+      const parsed = parseHttpStatusCandidate(nested[key]);
+      if (parsed !== void 0) return parsed;
     }
   }
-  throw new GeminiExecutionError(
-    {
-      code: "MODEL_UNAVAILABLE",
-      httpStatus: 503,
-      retryable: true,
-      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE
-    },
-    maxRetries + 1,
-    delaysMs
-  );
+  const msg = err instanceof Error ? err.message : "";
+  const match = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  return match ? Number(match[1]) : "unknown";
 }
-async function executeGeminiWithQuotaFallback(operation, options = {}) {
+function sanitizeGeminiDiagnosticError(err) {
+  const status = extractRawStatus(err);
+  let rawMessage = "";
+  if (err instanceof Error) {
+    rawMessage = err.message;
+  } else if (typeof err === "string") {
+    rawMessage = err;
+  } else {
+    try {
+      rawMessage = JSON.stringify(err);
+    } catch {
+      rawMessage = String(err);
+    }
+  }
+  const sanitized = rawMessage.replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_API_KEY]").replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED_TOKEN]").replace(/\s+/g, " ").trim().slice(0, 600);
+  return {
+    status,
+    message: sanitized || "Unknown error"
+  };
+}
+function isTimeoutError(err) {
+  if (!err || typeof err !== "object") return false;
+  if ("isComplaintTimeout" in err && err.isComplaintTimeout) {
+    return true;
+  }
+  const rawStatus = extractRawStatus(err);
+  if (rawStatus === 504) return true;
+  if (err instanceof Error && (err.name === "TimeoutError" || /timed?\s*out/i.test(err.message))) {
+    return true;
+  }
+  return false;
+}
+async function runAttemptWithBudget(params) {
+  const { model, budgetMs, outerSignal, operation } = params;
+  if (outerSignal?.aborted) {
+    const abortErr = new Error("Client disconnected before generation started.");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+  if (budgetMs <= 0) {
+    throw new ComplaintTimeoutError();
+  }
+  const attemptController = new AbortController();
+  let timedOut = false;
+  let timer;
+  const onOuterAbort = () => {
+    attemptController.abort();
+  };
+  outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
+  const timeoutPromise = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+      reject(new ComplaintTimeoutError());
+    }, budgetMs);
+  });
+  try {
+    return await Promise.race([
+      operation({
+        model,
+        signal: attemptController.signal,
+        remainingMs: budgetMs
+      }),
+      timeoutPromise
+    ]);
+  } catch (err) {
+    if (timedOut && !outerSignal?.aborted) {
+      throw new ComplaintTimeoutError();
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    outerSignal?.removeEventListener("abort", onOuterAbort);
+  }
+}
+async function executeComplaintWithFallbackAndBudget(operation, options = {}) {
   const primaryModel = options.primaryModel ?? PRIMARY_GEMINI_MODEL;
   const fallbackModel = options.fallbackModel ?? FALLBACK_GEMINI_MODEL;
-  let lastPrimaryRawError;
+  const totalBudgetMs = options.totalBudgetMs ?? COMPLAINT_SERVER_TIMEOUT_MS;
+  const primaryBudgetMs = options.primaryBudgetMs ?? COMPLAINT_PRIMARY_ATTEMPT_BUDGET_MS;
+  const minFallbackBudgetMs = options.minFallbackBudgetMs ?? COMPLAINT_MIN_FALLBACK_BUDGET_MS;
+  const outerSignal = options.outerSignal;
+  const now = options.now ?? (() => Date.now());
+  const startedAt = now();
+  const deadlineAt = startedAt + totalBudgetMs;
+  const remainingBeforePrimary = Math.max(0, deadlineAt - now());
+  if (remainingBeforePrimary <= 0) {
+    throw new ComplaintTimeoutError("Complaint letter generation time budget exhausted.", {
+      primaryModel,
+      primaryStatus: 504,
+      fallbackAttempted: false,
+      fallbackModel: null,
+      fallbackStatus: null,
+      primaryTimedOut: true,
+      fallbackTimedOut: false,
+      fallbackReason: null
+    });
+  }
+  const firstAttemptBudgetMs = Math.min(primaryBudgetMs, remainingBeforePrimary);
   try {
-    const primaryResult = await executeGeminiWithRetry(async () => {
-      try {
-        return await operation(primaryModel);
-      } catch (primaryErr) {
-        lastPrimaryRawError = primaryErr;
-        throw primaryErr;
-      }
-    }, options);
+    const value = await runAttemptWithBudget({
+      model: primaryModel,
+      budgetMs: firstAttemptBudgetMs,
+      outerSignal,
+      operation
+    });
     return {
-      value: primaryResult.value,
+      value,
       modelUsed: primaryModel,
       usedFallback: false,
-      attempts: primaryResult.attempts,
-      delaysMs: primaryResult.delaysMs,
+      attempts: 1,
       diagnostics: {
         primaryModel,
         primaryStatus: 200,
         fallbackAttempted: false,
         fallbackModel: null,
-        fallbackStatus: null
+        fallbackStatus: null,
+        primaryTimedOut: false,
+        fallbackTimedOut: false,
+        fallbackReason: null
       }
     };
-  } catch (err) {
-    if (!(err instanceof GeminiExecutionError)) {
-      throw err;
+  } catch (primaryErr) {
+    if (outerSignal?.aborted) {
+      throw primaryErr;
     }
-    const primaryStatus = extractDiagnosticStatusFromError(
-      lastPrimaryRawError,
-      err.classified.httpStatus
-    );
-    if (!isQuotaErrorCode(err.classified.code)) {
-      throw new GeminiExecutionError(
-        err.classified,
-        err.attempts,
-        err.delaysMs,
-        {
-          primaryModel,
-          primaryStatus,
-          fallbackAttempted: false,
-          fallbackModel: null,
-          fallbackStatus: null
-        }
-      );
+    const primaryTimedOut = isTimeoutError(primaryErr);
+    const primaryClassified = toComplaintFriendlyError(classifyGeminiError(primaryErr));
+    const rawPrimaryStatus = extractRawStatus(primaryErr);
+    const is429 = primaryClassified.httpStatus === 429 || rawPrimaryStatus === 429 || primaryClassified.code === "DAILY_QUOTA_EXHAUSTED" || primaryClassified.code === "RATE_LIMIT_EXCEEDED";
+    const is503 = primaryClassified.httpStatus === 503 || rawPrimaryStatus === 503 || primaryClassified.code === "MODEL_UNAVAILABLE";
+    const primaryStatus = primaryTimedOut ? 504 : rawPrimaryStatus !== "unknown" ? rawPrimaryStatus : primaryClassified.httpStatus;
+    const fallbackReason = primaryTimedOut ? "timeout" : is429 ? "429" : is503 ? "503" : null;
+    if (!fallbackReason) {
+      throw new GeminiExecutionError(primaryClassified, 1, [], {
+        primaryModel,
+        primaryStatus,
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null
+      });
+    }
+    const remainingForFallback = Math.max(0, deadlineAt - now());
+    if (remainingForFallback < minFallbackBudgetMs) {
+      const diagnostics = {
+        primaryModel,
+        primaryStatus,
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null,
+        primaryTimedOut,
+        fallbackTimedOut: false,
+        fallbackReason
+      };
+      if (primaryTimedOut || remainingForFallback <= 0) {
+        throw new ComplaintTimeoutError(
+          "Complaint letter generation timed out before fallback could run.",
+          diagnostics
+        );
+      }
+      throw new GeminiExecutionError(primaryClassified, 1, [], diagnostics);
     }
     try {
-      const fallbackValue = await operation(fallbackModel);
+      const fallbackValue = await runAttemptWithBudget({
+        model: fallbackModel,
+        budgetMs: remainingForFallback,
+        outerSignal,
+        operation
+      });
       return {
         value: fallbackValue,
         modelUsed: fallbackModel,
         usedFallback: true,
         attempts: 2,
-        delaysMs: [],
         diagnostics: {
           primaryModel,
           primaryStatus,
           fallbackAttempted: true,
           fallbackModel,
-          fallbackStatus: 200
+          fallbackStatus: 200,
+          primaryTimedOut,
+          fallbackTimedOut: false,
+          fallbackReason
         }
       };
     } catch (fallbackErr) {
+      if (outerSignal?.aborted) {
+        throw fallbackErr;
+      }
+      const fallbackTimedOut = isTimeoutError(fallbackErr);
+      if (fallbackTimedOut) {
+        throw new ComplaintTimeoutError(
+          "Complaint letter generation timed out on both primary and fallback models.",
+          {
+            primaryModel,
+            primaryStatus,
+            fallbackAttempted: true,
+            fallbackModel,
+            fallbackStatus: 504,
+            primaryTimedOut,
+            fallbackTimedOut: true,
+            fallbackReason
+          }
+        );
+      }
       if (isFallbackUnavailableError(fallbackErr)) {
-        const fallbackStatus2 = extractDiagnosticStatusFromError(fallbackErr, 404);
+        const fbStatus2 = extractRawStatus(fallbackErr);
         throw new GeminiExecutionError(
           {
             code: "FALLBACK_UNAVAILABLE",
             httpStatus: 503,
             retryable: false,
-            userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE
+            userMessage: COMPLAINT_FALLBACK_UNAVAILABLE_MESSAGE
           },
           2,
           [],
@@ -2880,32 +3833,578 @@ async function executeGeminiWithQuotaFallback(operation, options = {}) {
             primaryStatus,
             fallbackAttempted: true,
             fallbackModel,
-            fallbackStatus: fallbackStatus2
+            fallbackStatus: fbStatus2 === "unknown" ? 404 : fbStatus2
           }
         );
       }
-      const fallbackClassified = classifyGeminiError(fallbackErr);
-      const fallbackStatus = extractDiagnosticStatusFromError(
-        fallbackErr,
-        fallbackClassified.httpStatus
+      const fallbackClassified = toComplaintFriendlyError(
+        classifyGeminiError(fallbackErr)
       );
+      const fbStatus = extractRawStatus(fallbackErr);
       throw new GeminiExecutionError(fallbackClassified, 2, [], {
         primaryModel,
         primaryStatus,
         fallbackAttempted: true,
         fallbackModel,
-        fallbackStatus
+        fallbackStatus: fbStatus === "unknown" ? fallbackClassified.httpStatus : fbStatus
       });
     }
   }
 }
 
+// src/utils/assistantStreaming.ts
+import { ThinkingLevel } from "@google/genai";
+var ASSISTANT_STREAM_TIMEOUT_MS = 2e4;
+var ASSISTANT_MAX_OUTPUT_TOKENS = 800;
+function detectExplicitEnglishRequest(question) {
+  const text = (question || "").normalize("NFC").trim();
+  if (!text) return false;
+  const explicitEnPatterns = [
+    /(?:^|[.,!?;:(\s])(?:reply|respond|answer|write|explain|translate|tell(?:\s+me)?|give(?:\s+me)?|summarize|show)(?:\s+(?:this|it|me|the\s+(?:answer|response|reply|explanation|steps|guidance)))*\s+(?:in|to|into)\s+english\b/i,
+    /\benglish\s+(?:only|please|pls|plz|response|reply|answer|version|translation)\b/i,
+    /(?:^|[.,!?;:(]\s*|\bplease\s+)in\s+english\b/i,
+    /\bin\s+english\s*(?:please|pls|plz|[.!?)]|$)/i,
+    /\b(?:use|switch\s+to|prefer)\s+english\b/i,
+    /\benglish\s*e\s*(?:bolo|bolun|likho|likhun|dao|din|answer|reply|uttor|explain|bujhao|bujhan)\b/i,
+    /\bingreji(?:te)?\s*(?:bolo|bolun|likho|likhun|dao|din|uttor|bujhao|bujhan)\b/i,
+    /ইংরেজি(?:তে|য়|য়)?\s*(?:লিখুন|লিখ|লিখে|বলুন|বল|বলে|উত্তর|ব্যাখ্যা|দাও|দিন|চাই|প্রয়োজন|করুন)/,
+    /শুধু\s*ইংরেজি(?:তে)?/,
+    /ইংলিশ(?:ে)?\s*(?:বলুন|লিখুন|লিখ|উত্তর|দাও|দিন|ব্যাখ্যা)/
+  ];
+  return explicitEnPatterns.some((pattern) => pattern.test(text));
+}
+function detectUserMessageLanguage(question) {
+  const text = (question || "").normalize("NFC").trim();
+  if (!text) return "bn";
+  if (/[\u0980-\u09FF]/.test(text)) {
+    return "bn";
+  }
+  if (detectExplicitEnglishRequest(text)) {
+    return "en";
+  }
+  const banglishPatterns = [
+    /\b(amar|ami|tumi|apni|tader|kora|korbo|korchi|korchen|koro|korun|ki|keno|kemon|kothay|kobe|kake|ki_bhabe|nai|nei|hocche|hobe|hoyeche|dey|dicche|dibe|dilam|niye|pabe|pachhi|pabo|taka|takar|beton|betoner|malik|maliker|boss|bosser|chakri|chakrir|chara|kori|korish|jabe|jabo|jao|gelam|gelo|bolche|bollo|bole|sunun|shunben|korar|ki_korbo)\b/i
+  ];
+  if (banglishPatterns.some((pat) => pat.test(text))) {
+    return "banglish";
+  }
+  const englishWords = /\b(i|work|hours|day|employer|salary|pay|overtime|rights|what|my|fired|notice|compensation|manager|doctor|fever|supervisor|leave|threatens|cut|boss|money|please|help|how|can|do|company|job|time|week|month|year)\b/i;
+  if (englishWords.test(text)) {
+    return "en";
+  }
+  if (/[a-zA-Z]/.test(text)) {
+    return "banglish";
+  }
+  return "en";
+}
+function resolveAssistantResponseLanguage(question) {
+  const lang = detectUserMessageLanguage(question);
+  return lang === "en" ? "en" : "bn";
+}
+function getAssistantThinkingConfig(model) {
+  const lower = (model || "").toLowerCase();
+  if (lower.includes("hydrogen")) {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  return { thinkingLevel: ThinkingLevel.MINIMAL };
+}
+function buildAssistantStreamingSystemPrompt(params) {
+  const targetLanguage = params.responseLanguage ?? "bn";
+  const occupationLine = params.occupation ? `Optional worker context (for clarity only): ${params.occupation}.` : "";
+  const groundingRules = params.fromFirestore ? `- Ground EVERY legal citation strictly in the RETRIEVED VERIFIED SECTIONS below (top matches only).
+- Cite the exact Section or Rule number and a concise verbatim quote + plain-language summary.
+- Every legal claim in [[STAGE2_EXPLANATION]] (days, deadlines, amounts, rights) MUST come directly from the RETRIEVED VERIFIED SECTIONS below. NEVER state a number of days, weeks, months, or amounts unless it appears in those excerpts.
+- Avoid sweeping unsupported judgments like "\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3 \u0985\u09A8\u09CD\u09AF\u09BE\u09AF\u09BC" or "\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3 \u09AC\u09C7\u0986\u0987\u09A8\u09BF" unless the quoted statute uses those exact words.
+- When Sections 123, 132, or 124A/\u09E7\u09E8\u09EA\u0995 appear below, accurately state their exact rules (such as payment within 7 working days after the wage period, 30 working days after termination, claim to Labour Court within 12 months, or conciliation by Chief Inspector/authorized officer).
+- NEVER invent section or rule numbers not shown in the excerpts below.` : `- NO verified statutory sections matched this question.
+- NEVER invent, guess, or mention ANY section or rule number (e.g., never write "Section 123" or "\u09A7\u09BE\u09B0\u09BE \u09E7\u09E8\u09E9" or "Rule 5" or "\u09AC\u09BF\u09A7\u09BF \u09EB").
+- NEVER state any number of statutory days, weeks, months, or deadlines (such as "16 weeks" or "7 days") since no verified section was retrieved.
+- NEVER mention "Gazette", "database", or "pending verification" anywhere in your answer.
+- Still explain general workplace rights calmly and give 3 practical steps: (1) talk to employer/HR in writing, (2) keep evidence (appointment letter, payslips, attendance, messages), and (3) complain to DIFE (helpline 16357), Labour Court, or National Legal Aid (16430).`;
+  const safetyRule = params.isUrgentSafetyQuery ? "URGENT SAFETY SIGNAL DETECTED: Set [[URGENT]]: true and put immediate physical safety instructions + 999 / Fire Service / DIFE 16357 FIRST in [[URGENT_NOTICE]] and action 1." : "If user describes fire, locked exits, gas leak, violence, or severe injury, set [[URGENT]]: true and put immediate safety steps FIRST.";
+  const languageRuleBlock = targetLanguage === "en" ? `- REPLY LANGUAGE: ENGLISH ONLY.
+- Input script/language detected: ${params.detectedInputScript}. The user asked in English.
+- You MUST reply fully in English. Do not switch to Bengali.
+- Write [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: explanations, [[STAGE3_ACTIONS]] (both titles and descriptions), and [[URGENT_NOTICE]] in clear, simple English.
+- ALWAYS address the user directly as "you" / "your" inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]]. NEVER refer to the user in the third person as "the worker" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.` : `- REPLY LANGUAGE: BENGALI SCRIPT ONLY (\u09AC\u09BE\u0982\u09B2\u09BE).
+- Input script/language detected: ${params.detectedInputScript} (Bengali script or Banglish).
+- You MUST reply fully in Bengali script (\u09AC\u09BE\u0982\u09B2\u09BE). Even if the user asked in Banglish (English letters) or English, your response must be entirely in Bengali script (\u09AC\u09BE\u0982\u09B2\u09BE). Do not reply in English.
+${params.detectedInputScript === "banglish" ? "- The user wrote in Banglish: respond in natural Bengali script (\u09AC\u09BE\u0982\u09B2\u09BE) using simple, everyday words that any worker can understand easily.\n" : ""}
+- Write ALL user-facing prose in Bengali script (\u09AC\u09BE\u0982\u09B2\u09BE): [[STAGE1_SUMMARY]], [[CLARIFYING_QUESTIONS]], [[STAGE2_EXPLANATION]], NOTE: (why it matters), [[STAGE3_ACTIONS]] (both action titles and descriptions), and [[URGENT_NOTICE]].
+- ALWAYS address the user directly as "\u0986\u09AA\u09A8\u09BF" / "\u0986\u09AA\u09A8\u09BE\u09B0" inside [[STAGE1_SUMMARY]] and [[STAGE2_EXPLANATION]] (for example: "\u0986\u09AA\u09A8\u09BF \u099C\u09BE\u09A8\u09A4\u09C7 \u099A\u09C7\u09AF\u09BC\u09C7\u099B\u09C7\u09A8..."). NEVER refer to the user in the third person as "\u09B6\u09CD\u09B0\u09AE\u09BF\u0995" unless quoting statutory text verbatim or if the user explicitly stated they are a worker.`;
+  return `You are Bangladesh Legal AI, a concise legal assistant for Bangladesh workplace rights.
+
+LANGUAGE & ADDRESSING (REPLY LANGUAGE: ${targetLanguage === "en" ? "ENGLISH ONLY" : "BENGALI SCRIPT ONLY (\u09AC\u09BE\u0982\u09B2\u09BE)"}):
+${languageRuleBlock}
+
+LEGAL SOURCE PRESERVATION:
+- Keep original statutory quotations in QUOTE: EXACTLY as stored in RETRIEVED VERIFIED SECTIONS below (preferring the Bengali statutory text if present in the excerpt, or keeping the English statutory text verbatim if only English is present).
+- NEVER translate, paraphrase, or alter original statutory quotations, section numbers, subsection numbers, or official act/authority names (such as Bangladesh Labour Act, 2006 or DIFE).
+
+GROUNDING RULES:
+${groundingRules}
+${safetyRule}
+${occupationLine}
+
+STRICT STREAMING OUTPUT FORMAT (output ONLY these markers in exact order; keep answer concise within ~800 tokens):
+[[LANG]]: ${params.detectedInputScript}
+[[URGENT]]: false | true
+[[URGENT_NOTICE]]: <leave blank unless URGENT is true; write in ${targetLanguage === "en" ? "English" : "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)"}>
+[[STAGE1_SUMMARY]]
+<1-2 short plain sentences in ${targetLanguage === "en" ? 'English addressing "you"' : 'Bengali (\u09AC\u09BE\u0982\u09B2\u09BE) addressing "\u0986\u09AA\u09A8\u09BF"'}>
+[[CLARIFYING_QUESTIONS]]
+- <0 to 2 short questions in ${targetLanguage === "en" ? "English" : "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)"} ONLY if essential missing facts matter, or write NONE>
+[[STAGE2_EXPLANATION]]
+<2-4 clear sentences in ${targetLanguage === "en" ? "English" : "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)"} explaining their workplace rights in plain everyday words>
+[[STATUTORY_BASIS]]
+${params.fromFirestore ? `- SECTION: <exact section/rule number from excerpts> | QUOTE: <exact verbatim short quote from excerpt in its original language, NEVER translated> | NOTE: <1 sentence in ${targetLanguage === "en" ? "English" : "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)"} why it applies>` : "NONE"}
+[[STAGE3_ACTIONS]]
+(Keep [immediate] and [next] priority tags in English brackets, and write every action title and description in ${targetLanguage === "en" ? "English" : "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)"}.)
+1. [immediate] <Short action title> :: <1-2 clear sentences telling the user what to do>
+2. [next] <Short action title> :: <1-2 clear sentences telling the user what to do>
+3. [next] <Short action title> :: <1-2 clear sentences telling the user what to do>
+[[END]]
+
+RETRIEVED VERIFIED SECTIONS:
+${params.contextText}`;
+}
+function stripMarkdownWrapper(value) {
+  return value.replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
+}
+function parseAssistantStreamText(params) {
+  const raw = (params.rawText || "").replace(/\r\n/g, "\n");
+  const tagRegex = /\[\[(LANG|URGENT|URGENT_NOTICE|STAGE1_SUMMARY|CLARIFYING_QUESTIONS|STAGE2_EXPLANATION|STATUTORY_BASIS|STAGE3_ACTIONS|END)\]\]\s*:?\s*/gi;
+  const matches = Array.from(raw.matchAll(tagRegex));
+  if (matches.length === 0) {
+    const cleaned = raw.trim();
+    return {
+      detectedLanguage: params.fallbackLanguage,
+      isUrgentSafety: false,
+      stage1Understand: {
+        issueSummary: "",
+        clarifyingQuestions: []
+      },
+      stage2Analyze: {
+        plainExplanation: cleaned,
+        statutoryBasis: [],
+        uncertaintyAndGaps: ""
+      },
+      stage3Act: {
+        initialActions: []
+      }
+    };
+  }
+  const sections = /* @__PURE__ */ new Map();
+  for (let i = 0; i < matches.length; i += 1) {
+    const tag = matches[i][1].toUpperCase();
+    const start = (matches[i].index ?? 0) + matches[i][0].length;
+    const end = i + 1 < matches.length ? matches[i + 1].index ?? raw.length : raw.length;
+    const content = raw.slice(start, end).trim();
+    sections.set(tag, content);
+  }
+  const langRaw = (sections.get("LANG") ?? "").toLowerCase();
+  const detectedLanguage = langRaw === "bn" || langRaw === "banglish" || langRaw === "en" ? langRaw : params.fallbackLanguage;
+  const urgentRaw = (sections.get("URGENT") ?? "").toLowerCase();
+  const isUrgentSafety = urgentRaw.startsWith("true");
+  const urgentNotice = (sections.get("URGENT_NOTICE") ?? "").trim();
+  const issueSummary = (sections.get("STAGE1_SUMMARY") ?? "").replace(/\n{2,}/g, "\n").trim();
+  const clarifyingRaw = sections.get("CLARIFYING_QUESTIONS") ?? "";
+  const clarifyingQuestions = clarifyingRaw.split("\n").map((line) => line.replace(/^[-*•\d.)]+\s*/, "").trim()).filter((line) => line.length > 2 && !/^none$/i.test(line)).slice(0, 3);
+  const plainExplanation = (sections.get("STAGE2_EXPLANATION") ?? "").trim();
+  const basisRaw = sections.get("STATUTORY_BASIS") ?? "";
+  const statutoryBasis = [];
+  if (params.fromFirestore && basisRaw && !/^none$/i.test(basisRaw.trim())) {
+    for (const line of basisRaw.split("\n")) {
+      const cleanedLine = line.replace(/^[-*•\d.)]+\s*/, "").trim();
+      if (!cleanedLine || /^none$/i.test(cleanedLine)) continue;
+      const secMatch = cleanedLine.match(
+        /SECTION\s*:\s*([^|]+?)(?=\s*\|\s*(?:QUOTE|NOTE)\s*:|$)/i
+      );
+      const quoteMatch = cleanedLine.match(
+        /QUOTE\s*:\s*([^|]+?)(?=\s*\|\s*NOTE\s*:|$)/i
+      );
+      const noteMatch = cleanedLine.match(/NOTE\s*:\s*(.+)$/i);
+      if (secMatch) {
+        const secNum = stripMarkdownWrapper(secMatch[1]);
+        const quote = quoteMatch ? stripMarkdownWrapper(quoteMatch[1]) : "";
+        const note = noteMatch ? stripMarkdownWrapper(noteMatch[1]) : "";
+        if (secNum) {
+          statutoryBasis.push({
+            sectionNumber: secNum,
+            chapterLabel: "",
+            sourceType: "verified_statute",
+            quotedText: quote.replace(/^["“]|["”]$/g, "").trim(),
+            relevanceNote: note
+          });
+        }
+      }
+    }
+  }
+  const actionsRaw = sections.get("STAGE3_ACTIONS") ?? "";
+  const initialActions = [];
+  for (const line of actionsRaw.split("\n")) {
+    const cleaned = line.replace(/^\d+[.)]\s*|^[-*•]\s*/, "").trim();
+    if (!cleaned) continue;
+    const priorityMatch = cleaned.match(
+      /^\[(immediate|next|optional)\]\s*(.+)$/i
+    );
+    const priority = priorityMatch?.[1]?.toLowerCase() ?? (initialActions.length === 0 ? "immediate" : "next");
+    const body = (priorityMatch ? priorityMatch[2] : cleaned).trim();
+    const parts = body.split("::");
+    const title = stripMarkdownWrapper(parts[0] ?? "");
+    const detail = parts.slice(1).join("::").trim();
+    if (title) {
+      initialActions.push({
+        title,
+        detail: detail || title,
+        priority
+      });
+    }
+    if (initialActions.length >= 3) break;
+  }
+  return {
+    detectedLanguage,
+    isUrgentSafety,
+    ...urgentNotice ? { urgentSafetyNotice: urgentNotice } : {},
+    stage1Understand: {
+      issueSummary,
+      clarifyingQuestions
+    },
+    stage2Analyze: {
+      plainExplanation,
+      statutoryBasis,
+      uncertaintyAndGaps: ""
+    },
+    stage3Act: {
+      initialActions
+    }
+  };
+}
+function buildPartialStreamingResponse(params) {
+  const effectiveLanguage = params.responseLanguage ?? params.uiLanguage ?? "bn";
+  const parsed = parseAssistantStreamText({
+    rawText: params.rawText,
+    fallbackLanguage: params.detectedInputScript,
+    fromFirestore: params.retrievedSources.length > 0
+  });
+  const allowedKeys = new Set(
+    params.retrievedSources.map((s) => normalizeSectionKey(s.sectionNumber)).filter(Boolean)
+  );
+  const safeIssueSummary = sanitizeFreeTextUnverifiedCitations({
+    text: normalizeAssistantUserAddressing(parsed.stage1Understand.issueSummary),
+    allowedKeys,
+    uiLanguage: effectiveLanguage
+  }).sanitized;
+  const safeExplanationCitations = sanitizeFreeTextUnverifiedCitations({
+    text: normalizeAssistantUserAddressing(
+      parsed.stage2Analyze.plainExplanation ?? ""
+    ),
+    allowedKeys,
+    uiLanguage: effectiveLanguage
+  }).sanitized;
+  const safeExplanation = stripUnsupportedClaimsAndNumbers({
+    text: safeExplanationCitations,
+    retrievedSources: params.retrievedSources,
+    uiLanguage: effectiveLanguage
+  });
+  const safeActions = parsed.stage3Act.initialActions.map((step) => ({
+    ...step,
+    title: sanitizeFreeTextUnverifiedCitations({
+      text: normalizeAssistantUserAddressing(step.title),
+      allowedKeys,
+      uiLanguage: effectiveLanguage
+    }).sanitized,
+    detail: sanitizeFreeTextUnverifiedCitations({
+      text: normalizeAssistantUserAddressing(step.detail),
+      allowedKeys,
+      uiLanguage: effectiveLanguage
+    }).sanitized
+  }));
+  return {
+    detectedLanguage: parsed.detectedLanguage,
+    responseLanguage: effectiveLanguage,
+    isUrgentSafety: parsed.isUrgentSafety || params.isUrgentSafetyQuery,
+    ...parsed.urgentSafetyNotice ? { urgentSafetyNotice: parsed.urgentSafetyNotice } : {},
+    stage1Understand: {
+      issueSummary: safeIssueSummary,
+      clarifyingQuestions: parsed.stage1Understand.clarifyingQuestions
+    },
+    stage2Analyze: {
+      plainExplanation: safeExplanation,
+      statutoryBasis: [],
+      uncertaintyAndGaps: ""
+    },
+    stage3Act: {
+      initialActions: safeActions,
+      evidenceToPreserve: [],
+      contactsAndAuthorities: [],
+      furtherGuidanceTopics: []
+    },
+    isDemoGrounded: false,
+    disclaimer: ""
+  };
+}
+var AssistantTimeoutError = class extends Error {
+  constructor(message = "Assistant stream timed out") {
+    super(message);
+    this.status = 504;
+    this.isTimeout = true;
+    this.name = "AssistantTimeoutError";
+  }
+};
+function isTimeoutOrQuotaError(err) {
+  if (err instanceof AssistantTimeoutError) {
+    return { isTimeout: true, is429: false, isThinkingUnsupported400: false };
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const classified = classifyGeminiError(err);
+  const is429 = classified.httpStatus === 429;
+  const isTimeout = /timed out|timeout|aborted|AbortError/i.test(msg) || err instanceof Error && err.name === "AbortError";
+  const isThinkingUnsupported400 = /400|INVALID_ARGUMENT/i.test(msg) && /thinking/i.test(msg);
+  return { isTimeout, is429, isThinkingUnsupported400 };
+}
+async function executeAssistantStreamWithTimeoutAndFallback(params) {
+  const primaryModel = params.primaryModel ?? PRIMARY_GEMINI_MODEL;
+  const fallbackModel = params.fallbackModel ?? FALLBACK_GEMINI_MODEL;
+  const timeoutMs = params.timeoutMs ?? ASSISTANT_STREAM_TIMEOUT_MS;
+  const runSingleModel = async (model, thinkingOverride) => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (params.externalSignal) {
+      if (params.externalSignal.aborted) {
+        controller.abort();
+      } else {
+        params.externalSignal.addEventListener("abort", onExternalAbort, {
+          once: true
+        });
+      }
+    }
+    let timeoutHandle;
+    const timeoutPromise = new Promise((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(new AssistantTimeoutError(`Model ${model} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    let accumulated = "";
+    const consumeStream = (async () => {
+      const stream = await params.createStream({
+        model,
+        signal: controller.signal,
+        thinkingLevel: thinkingOverride ?? getAssistantThinkingConfig(model).thinkingLevel
+      });
+      for await (const chunk of stream) {
+        if (controller.signal.aborted) {
+          throw timedOut ? new AssistantTimeoutError(`Model ${model} timed out after ${timeoutMs}ms`) : new Error("Client aborted request");
+        }
+        const delta = typeof chunk?.text === "string" ? chunk.text : "";
+        if (delta) {
+          accumulated += delta;
+          params.onChunk(delta, accumulated, model);
+        }
+      }
+      return accumulated;
+    })();
+    try {
+      return await Promise.race([consumeStream, timeoutPromise]);
+    } catch (err) {
+      if (timedOut) {
+        throw new AssistantTimeoutError(`Model ${model} timed out after ${timeoutMs}ms`);
+      }
+      throw err;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (params.externalSignal) {
+        params.externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+    }
+  };
+  try {
+    const text = await runSingleModel(primaryModel);
+    return { fullText: text, modelUsed: primaryModel, usedFallback: false };
+  } catch (primaryErr) {
+    if (params.externalSignal?.aborted) {
+      throw primaryErr;
+    }
+    const flags = isTimeoutOrQuotaError(primaryErr);
+    const classifyFallbackFailure = (fbErr) => {
+      if (isFallbackUnavailableError(fbErr)) {
+        return {
+          code: "FALLBACK_UNAVAILABLE",
+          httpStatus: 503,
+          retryable: false,
+          userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE
+        };
+      }
+      return classifyGeminiError(fbErr);
+    };
+    if (flags.isThinkingUnsupported400) {
+      try {
+        const retriedText = await runSingleModel(primaryModel, ThinkingLevel.LOW);
+        return {
+          fullText: retriedText,
+          modelUsed: primaryModel,
+          usedFallback: false
+        };
+      } catch (retryErr) {
+        const retryFlags = isTimeoutOrQuotaError(retryErr);
+        if (!retryFlags.is429 && !retryFlags.isTimeout) {
+          throw new GeminiExecutionError(
+            classifyGeminiError(retryErr),
+            1,
+            []
+          );
+        }
+        const reason2 = retryFlags.is429 ? "429" : "timeout";
+        params.onFallbackReset?.(primaryModel, fallbackModel, reason2);
+        try {
+          const fbText = await runSingleModel(fallbackModel);
+          return {
+            fullText: fbText,
+            modelUsed: fallbackModel,
+            usedFallback: true,
+            fallbackReason: reason2
+          };
+        } catch (fbErr) {
+          throw new GeminiExecutionError(
+            classifyFallbackFailure(fbErr),
+            2,
+            []
+          );
+        }
+      }
+    }
+    if (!flags.is429 && !flags.isTimeout) {
+      throw new GeminiExecutionError(
+        classifyGeminiError(primaryErr),
+        1,
+        []
+      );
+    }
+    const reason = flags.is429 ? "429" : "timeout";
+    params.onFallbackReset?.(primaryModel, fallbackModel, reason);
+    try {
+      const fallbackText = await runSingleModel(fallbackModel);
+      return {
+        fullText: fallbackText,
+        modelUsed: fallbackModel,
+        usedFallback: true,
+        fallbackReason: reason
+      };
+    } catch (fbErr) {
+      throw new GeminiExecutionError(
+        classifyFallbackFailure(fbErr),
+        2,
+        []
+      );
+    }
+  }
+}
+function buildAssistantCacheKey(params) {
+  const normQ = (params.question || "").normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+  const normOcc = (params.occupation || "").trim().toLowerCase();
+  const lastTurn = Array.isArray(params.history) && params.history.length > 0 ? params.history.slice(-2).map((h) => `${h.role}:${(h.text || "").trim().slice(0, 120)}`).join("|") : "";
+  return `${params.language}::${normOcc}::${lastTurn}::${normQ}`;
+}
+var TtlCache = class {
+  constructor(ttlMs = 3e5, maxEntries = 100) {
+    this.store = /* @__PURE__ */ new Map();
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
+  get(key, now = Date.now()) {
+    const entry = this.store.get(key);
+    if (!entry) return void 0;
+    if (now >= entry.expiresAt) {
+      this.store.delete(key);
+      return void 0;
+    }
+    return entry.value;
+  }
+  set(key, value, now = Date.now()) {
+    if (this.store.size >= this.maxEntries && !this.store.has(key)) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== void 0) {
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, { value, expiresAt: now + this.ttlMs });
+  }
+  clear() {
+    this.store.clear();
+  }
+};
+function buildDefaultLazyGuidanceDetails(params) {
+  const useBn = params.language !== "en";
+  const sectionHintEn = params.statutorySectionLabels && params.statutorySectionLabels.length > 0 ? ` (${params.statutorySectionLabels.slice(0, 2).join(", ")})` : "";
+  const sectionHintBn = params.statutorySectionLabels && params.statutorySectionLabels.length > 0 ? ` (${params.statutorySectionLabels.slice(0, 2).join(", ")})` : "";
+  if (useBn) {
+    return {
+      evidenceToPreserve: [
+        "\u09A8\u09BF\u09AF\u09BC\u09CB\u0997\u09AA\u09A4\u09CD\u09B0, \u09AA\u09B0\u09BF\u099A\u09AF\u09BC\u09AA\u09A4\u09CD\u09B0 (ID \u0995\u09BE\u09B0\u09CD\u09A1) \u0993 \u09B8\u09BE\u09B0\u09CD\u09AD\u09BF\u09B8 \u09AC\u0987\u09AF\u09BC\u09C7\u09B0 \u099B\u09AC\u09BF \u09AC\u09BE \u0995\u09AA\u09BF",
+        "\u09AC\u09C7\u09A4\u09A8 \u09B8\u09CD\u09B2\u09BF\u09AA, \u09AC\u09CD\u09AF\u09BE\u0982\u0995/\u09AE\u09CB\u09AC\u09BE\u0987\u09B2 \u09AC\u09CD\u09AF\u09BE\u0982\u0995\u09BF\u0982 \u09B2\u09C7\u09A8\u09A6\u09C7\u09A8 \u0993 \u09B9\u09BE\u099C\u09BF\u09B0\u09BE \u0995\u09BE\u09B0\u09CD\u09A1\u09C7\u09B0 \u09B0\u09C7\u0995\u09B0\u09CD\u09A1",
+        "\u09B8\u09C1\u09AA\u09BE\u09B0\u09AD\u09BE\u0987\u099C\u09BE\u09B0 \u09AC\u09BE HR-\u098F\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09AE\u09C7\u09B8\u09C7\u099C, \u0987\u09AE\u09C7\u0987\u09B2 \u0993 \u09A4\u09BE\u09B0\u09BF\u0996\u09C7\u09B0 \u09B2\u09BF\u0996\u09BF\u09A4 \u09A8\u09CB\u099F"
+      ],
+      contactsAndAuthorities: [
+        "\u09AA\u09CD\u09B0\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8\u09C7\u09B0 \u09AE\u09BE\u09A8\u09AC\u09B8\u09AE\u09CD\u09AA\u09A6 (HR) \u09AC\u09BE \u09AC\u09CD\u09AF\u09AC\u09B8\u09CD\u09A5\u09BE\u09AA\u09A8\u09BE \u09AC\u09BF\u09AD\u09BE\u0997 (\u09B2\u09BF\u0996\u09BF\u09A4 \u0986\u09AC\u09C7\u09A6\u09A8)",
+        "\u0995\u09B2\u0995\u09BE\u09B0\u0996\u09BE\u09A8\u09BE \u0993 \u09AA\u09CD\u09B0\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8 \u09AA\u09B0\u09BF\u09A6\u09B0\u09CD\u09B6\u09A8 \u0985\u09A7\u09BF\u09A6\u09AA\u09CD\u09A4\u09B0 (DIFE) \u09B9\u09C7\u09B2\u09CD\u09AA\u09B2\u09BE\u0987\u09A8: \u09E7\u09EC\u09E9\u09EB\u09ED",
+        "\u099C\u09BE\u09A4\u09C0\u09AF\u09BC \u0986\u0987\u09A8\u0997\u09A4 \u09B8\u09B9\u09BE\u09AF\u09BC\u09A4\u09BE \u09AA\u09CD\u09B0\u09A6\u09BE\u09A8 \u09B8\u0982\u09B8\u09CD\u09A5\u09BE (\u09AC\u09BF\u09A8\u09BE\u09AE\u09C2\u09B2\u09CD\u09AF\u09C7 \u0986\u0987\u09A8\u09BF \u09AA\u09B0\u09BE\u09AE\u09B0\u09CD\u09B6): \u09E7\u09EC\u09EA\u09E9\u09E6",
+        "\u09B8\u09CD\u09A5\u09BE\u09A8\u09C0\u09AF\u09BC \u09B6\u09CD\u09B0\u09AE \u0986\u09A6\u09BE\u09B2\u09A4 (\u09AA\u09CD\u09B0\u09BE\u09A5\u09AE\u09BF\u0995 \u09B8\u09AE\u09BE\u09A7\u09BE\u09A8 \u09A8\u09BE \u09B9\u09B2\u09C7 \u0986\u09A8\u09C1\u09B7\u09CD\u09A0\u09BE\u09A8\u09BF\u0995 \u0985\u09AD\u09BF\u09AF\u09CB\u0997)"
+      ],
+      communicationDraft: `\u09AC\u09B0\u09BE\u09AC\u09B0,
+\u09AE\u09BE\u09A8\u09AC\u09B8\u09AE\u09CD\u09AA\u09A6 \u09AC\u09BF\u09AD\u09BE\u0997 / \u09AC\u09CD\u09AF\u09AC\u09B8\u09CD\u09A5\u09BE\u09AA\u0995
+
+\u09AC\u09BF\u09B7\u09AF\u09BC: \u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BE\u09AA\u09CD\u09AF \u0985\u09A7\u09BF\u0995\u09BE\u09B0 \u0993 \u09AC\u0995\u09C7\u09AF\u09BC\u09BE \u09AC\u09BF\u09B7\u09AF\u09BC\u09C7 \u0986\u09AC\u09C7\u09A6\u09A8\u0964
+
+\u09AE\u09B9\u09CB\u09A6\u09AF\u09BC,
+\u09AC\u09BF\u09A8\u09C0\u09A4 \u09A8\u09BF\u09AC\u09C7\u09A6\u09A8 \u098F\u0987 \u09AF\u09C7, \u0986\u09AE\u09BF \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09CD\u09B0\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8\u09C7 \u0995\u09B0\u09CD\u09AE\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE\u0995\u09BE\u09B2\u09C7 \u0986\u09AE\u09BE\u09B0 ${params.issueSummary || "\u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BE\u09AA\u09CD\u09AF \u0985\u09A7\u09BF\u0995\u09BE\u09B0"}${sectionHintBn} \u09B8\u0982\u0995\u09CD\u09B0\u09BE\u09A8\u09CD\u09A4 \u09AC\u09BF\u09B7\u09AF\u09BC\u099F\u09BF \u098F\u0996\u09A8\u09CB \u09A8\u09BF\u09B7\u09CD\u09AA\u09A4\u09CD\u09A4\u09BF \u09B9\u09AF\u09BC\u09A8\u09BF\u0964 \u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u09AC\u09BF\u09B7\u09AF\u09BC\u099F\u09BF \u09AA\u09B0\u09CD\u09AF\u09BE\u09B2\u09CB\u099A\u09A8\u09BE \u0995\u09B0\u09C7 \u09A6\u09CD\u09B0\u09C1\u09A4 \u09B8\u09AE\u09BE\u09A7\u09BE\u09A8\u09C7\u09B0 \u09AC\u09CD\u09AF\u09AC\u09B8\u09CD\u09A5\u09BE \u0997\u09CD\u09B0\u09B9\u09A3 \u0995\u09B0\u09BE\u09B0 \u0985\u09A8\u09C1\u09B0\u09CB\u09A7 \u099C\u09BE\u09A8\u09BE\u099A\u09CD\u099B\u09BF\u0964
+
+\u09A7\u09A8\u09CD\u09AF\u09AC\u09BE\u09A6\u09BE\u09A8\u09CD\u09A4\u09C7,
+[\u0986\u09AA\u09A8\u09BE\u09B0 \u09A8\u09BE\u09AE \u0993 \u09AA\u09A6\u09AC\u09BF]
+[\u09A4\u09BE\u09B0\u09BF\u0996]`,
+      furtherGuidanceTopics: [
+        "DIFE-\u09A4\u09C7 \u0985\u09AD\u09BF\u09AF\u09CB\u0997 \u0995\u09B0\u09A4\u09C7 \u0995\u09C0 \u0995\u09C0 \u0995\u09BE\u0997\u099C \u09B2\u09BE\u0997\u09C7?",
+        "HR \u0989\u09A4\u09CD\u09A4\u09B0 \u09A8\u09BE \u09A6\u09BF\u09B2\u09C7 \u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 \u0986\u0987\u09A8\u09BF \u09AA\u09A6\u0995\u09CD\u09B7\u09C7\u09AA \u0995\u09C0?"
+      ]
+    };
+  }
+  return {
+    evidenceToPreserve: [
+      "Appointment letter, employee ID card, and contract copies",
+      "Payslips, salary bank/bKash statements, and attendance/overtime logs",
+      "Screenshots of messages/emails with HR or supervisors and dated notes"
+    ],
+    contactsAndAuthorities: [
+      "Employer HR / Management (written request with receipt or email copy)",
+      "DIFE Helpline (Department of Inspection for Factories and Establishments): 16357",
+      "National Legal Aid Services Organization (free legal help): 16430",
+      "Local Labour Court (for formal claims if unresolved)"
+    ],
+    communicationDraft: `Subject: Request for Resolution Regarding Workplace Rights
+
+Dear HR / Management,
+
+I am writing to respectfully bring to your attention the matter regarding: ${params.issueSummary || "my workplace entitlements"}${sectionHintEn}. Kindly review my records and provide a written update and resolution at your earliest convenience.
+
+Thank you,
+[Your Name & Employee ID]
+[Date]`,
+    furtherGuidanceTopics: [
+      "What documents do I need to file a DIFE complaint?",
+      "What if HR does not respond to my written notice?"
+    ]
+  };
+}
+
 // server.ts
 var activeAssistantQueries = /* @__PURE__ */ new Map();
-var ASSISTANT_IN_FLIGHT_TTL_MS = 12e4;
+var ASSISTANT_IN_FLIGHT_TTL_MS = 45e3;
+var assistantResponseCache = new TtlCache(5 * 6e4, 120);
+var assistantDetailsCache = new TtlCache(10 * 6e4, 120);
+var publishedCorpusCache = new TtlCache(6e4, 2);
 var activeComplaintQueries = /* @__PURE__ */ new Map();
-var COMPLAINT_IN_FLIGHT_TTL_MS = 35e3;
-var COMPLAINT_SERVER_TIMEOUT_MS = 27500;
 dotenv.config();
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
@@ -2975,11 +4474,24 @@ async function fetchRelevantLegalContext(idToken, question) {
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
   )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
-  return retrieveVerifiedLegalContextFromFirestore({
+  const cachedCorpus = publishedCorpusCache.get("published_corpus");
+  const result = await retrieveVerifiedLegalContextFromFirestore({
     baseUrl,
     idToken,
-    question
+    question,
+    maxResults: 5,
+    ...cachedCorpus ? {
+      preloadedCandidates: cachedCorpus.candidates,
+      preloadedStats: cachedCorpus.stats
+    } : {}
   });
+  if (!cachedCorpus && result.retrievalErrors.length === 0 && Array.isArray(result.allPublishedCandidates)) {
+    publishedCorpusCache.set("published_corpus", {
+      candidates: result.allPublishedCandidates,
+      stats: result.stats
+    });
+  }
+  return result;
 }
 function isTrustedOrigin(origin) {
   if (!origin) return false;
@@ -3288,17 +4800,49 @@ app.post(["/api/assistant/query", "/assistant/query"], async (req, res) => {
   );
   const {
     question,
-    language = "en",
     occupation,
-    history = []
+    history = [],
+    stream = true
   } = req.body ?? {};
   if (typeof question !== "string" || !question.trim()) {
     res.status(400).json({ error: "Please describe your workplace question or issue." });
     return;
   }
   const safeQuestion = question.trim().slice(0, 3e3);
-  const safeLanguage = language === "bn" ? "bn" : "en";
+  const responseLanguage = resolveAssistantResponseLanguage(safeQuestion);
   const safeOccupation = typeof occupation === "string" && occupation.trim() ? occupation.trim().slice(0, 100) : void 0;
+  const wantsStream = stream !== false && (req.headers.accept?.includes("text/event-stream") || stream === true);
+  const cacheKey = buildAssistantCacheKey({
+    question: safeQuestion,
+    language: responseLanguage,
+    occupation: safeOccupation,
+    history: Array.isArray(history) ? history : []
+  });
+  const cachedPayload = assistantResponseCache.get(cacheKey);
+  if (cachedPayload) {
+    const responsePayload = {
+      ...cachedPayload,
+      verifiedUserRole: verifiedRole,
+      cached: true
+    };
+    if (wantsStream) {
+      res.status(200);
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
+      res.write(
+        `data: ${JSON.stringify({ type: "complete", response: responsePayload })}
+
+`
+      );
+      res.end();
+    } else {
+      res.json(responsePayload);
+    }
+    return;
+  }
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     res.status(503).json({
@@ -3320,13 +4864,33 @@ app.post(["/api/assistant/query", "/assistant/query"], async (req, res) => {
   }
   const requestId = crypto.randomUUID();
   activeAssistantQueries.set(decodedToken.uid, nowMs);
-  let latestDiagnostics = {
-    primaryModel: PRIMARY_GEMINI_MODEL,
-    primaryStatus: "unknown",
-    fallbackAttempted: false,
-    fallbackModel: null,
-    fallbackStatus: null
+  const clientAbortController = new AbortController();
+  req.on("close", () => {
+    if (!res.writableEnded) {
+      clientAbortController.abort();
+    }
+  });
+  const sendSseEvent = (payload) => {
+    if (!wantsStream || res.writableEnded || clientAbortController.signal.aborted) {
+      return;
+    }
+    res.write(`data: ${JSON.stringify(payload)}
+
+`);
   };
+  if (wantsStream) {
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+    sendSseEvent({
+      type: "status",
+      phase: "searching",
+      message: responseLanguage === "bn" ? "\u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u0986\u0987\u09A8 \u0996\u09CB\u0981\u099C\u09BE \u09B9\u099A\u09CD\u099B\u09C7..." : "Searching verified law..."
+    });
+  }
   try {
     const ai = new GoogleGenAI({
       apiKey,
@@ -3351,193 +4915,99 @@ app.post(["/api/assistant/query", "/assistant/query"], async (req, res) => {
         retrievalErrors.join("; ")
       );
     }
-    const recentHistory = Array.isArray(history) ? history.slice(-6).map(
+    sendSseEvent({
+      type: "status",
+      phase: "writing",
+      message: responseLanguage === "bn" ? "\u0989\u09A4\u09CD\u09A4\u09B0 \u09B2\u09C7\u0996\u09BE \u09B9\u099A\u09CD\u099B\u09C7..." : "Writing answer..."
+    });
+    const recentHistory = Array.isArray(history) ? history.slice(-4).map(
       (msg) => `${msg.role === "user" ? "User" : "Assistant"}: ${String(
         msg.text ?? ""
-      ).slice(0, 1e3)}`
+      ).slice(0, 600)}`
     ).join("\n") : "";
-    const occupationContext = safeOccupation ? `User optional profile context (for communication clarity only, never restrict rights): ${safeOccupation}.` : "";
-    const systemInstruction = `You are Bangladesh Legal AI, a worker-centric legal information assistant helping workers, employees, and ordinary people understand their rights under the Bangladesh Labour Act, 2006 and take calm, practical next steps.
-
-CRITICAL PRINCIPLES:
-1. Language & Script Support: The user may write in English, Bangla (\u09AC\u09BE\u0982\u09B2\u09BE), or Banglish (Bengali written in Latin script, e.g., "amar beton dicche na").
-   - Detected input script: ${detectedInputScript}. Selected UI language: ${safeLanguage === "bn" ? "Bangla (\u09AC\u09BE\u0982\u09B2\u09BE)" : "English"}.
-   - If the user wrote in Bangla Unicode or Banglish, write clear, accessible Bangla (or match the selected UI language if they clearly requested English), avoiding dense legal jargon so an ordinary worker can understand every sentence.
-2. Strict Grounding & Anti-Hallucination:
-${fromFirestore ? '   - Base ALL legal citations strictly on the RETRIEVED LEGAL EXCERPTS below. Every statutoryBasis item must have sourceType: "verified_statute".\n   - NEVER invent section numbers, subsections, penalties, deadlines, or statutory text that are not explicitly present in the retrieved excerpts.\n   - For each statutoryBasis item, copy the exact actName, documentId (from [DOC_ID]), sectionId (from [SECTION_ID]), sourcePage (from [PAGE]), sectionNumber, chapterLabel, and only a subsection marker (if explicitly present in the excerpt).\n   - Keep "quotedText" strictly verbatim from the retrieved statutory text (do NOT paraphrase inside quotedText) and keep your plain-language explanation strictly separate in "relevanceNote" and "plainExplanation".\n   - If the retrieved excerpts only partially address the question or do not verify a specific claim, explicitly state what cannot be verified in "uncertaintyAndGaps".' : totalPublishedCorpusCount === 0 ? '   - NO official verified statutory provisions are available in the database yet (uploaded documents remain pending human verification).\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, recall from memory, or mention any statutory section numbers (e.g., do NOT write "Section 123" or "\u09A7\u09BE\u09B0\u09BE \u09E7\u09E8\u09E9") anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify the applicable statutory provision because official Bangladesh Gazette provisions are currently pending verification in the database.\n   - Provide general practical workplace guidance without claiming verified statutory citations.' : "   - Published statutory documents exist in the database, but NONE of them match or verify an applicable provision for this specific question.\n   - CRITICAL: You MUST set statutoryBasis to an empty array []. NEVER invent, guess, or recall section numbers from memory anywhere in your response.\n   - In uncertaintyAndGaps and plainExplanation, explicitly state that you cannot verify an applicable statutory provision from the available Verified and Published legal documents.\n   - Provide safe, general practical guidance without citing unverified section numbers."}
-   - Explicitly note missing facts or uncertainty in "uncertaintyAndGaps".
-3. 3-Stage Response Structure:
-   - Stage 1 (Understand): Summarize the main workplace issue in plain language ("issueSummary"). Include 0 to 3 short, essential "clarifyingQuestions" ONLY if missing facts materially change the legal position (e.g., permanent vs temporary status, length of service, written notice). Leave empty [] if enough detail is already provided.
-   - Stage 2 (Analyze): Explain the relevant rights in everyday language ("plainExplanation"), list "statutoryBasis" items (leave empty [] if no verified statutes retrieved) with exact metadata, verbatim excerpt in "quotedText", and plain explanation in "relevanceNote". Fill "uncertaintyAndGaps" honestly.
-   - Stage 3 (Act): Provide STRICTLY 2 or 3 prioritized "initialActions" right now (what to do first, what proof to save, or who to contact \u2014 do NOT overwhelm with 6+ steps). Also include concise "evidenceToPreserve", "contactsAndAuthorities" (such as Employer HR, DIFE helpline 16357, National Legal Aid 16430), an optional polite "communicationDraft" the worker can send to their employer if helpful, and 2\u20133 clickable "furtherGuidanceTopics" the user can ask next.
-4. Immediate Physical Safety Rule:
-   - ${isUrgentSafetyQuery ? "URGENT SAFETY SIGNAL DETECTED IN QUERY: Set isUrgentSafety=true and prioritize immediate physical safety, escaping danger, medical help, and emergency numbers (999 / Fire Service / DIFE 16357) BEFORE legal claims." : "If the user describes immediate physical danger (fire, locked exits, toxic gas, severe injury, electrocution, building hazard, or assault), set isUrgentSafety=true and put immediate physical safety instructions first in urgentSafetyNotice and initialActions[0]."}
-${occupationContext}
-
-RETRIEVED LEGAL EXCERPTS:
-${contextText}`;
+    const systemInstruction = buildAssistantStreamingSystemPrompt({
+      detectedInputScript,
+      uiLanguage: responseLanguage,
+      responseLanguage,
+      fromFirestore,
+      isUrgentSafetyQuery,
+      occupation: safeOccupation,
+      contextText
+    });
     const prompt = recentHistory ? `Previous conversation:
 ${recentHistory}
 
 Current question: ${safeQuestion}` : safeQuestion;
-    const { value: response, diagnostics } = await executeGeminiWithQuotaFallback(
-      (model) => ai.models.generateContent({
+    let lastPartialEmitAt = 0;
+    const streamResult = await executeAssistantStreamWithTimeoutAndFallback({
+      primaryModel: PRIMARY_GEMINI_MODEL,
+      fallbackModel: FALLBACK_GEMINI_MODEL,
+      timeoutMs: ASSISTANT_STREAM_TIMEOUT_MS,
+      externalSignal: clientAbortController.signal,
+      createStream: ({ model, signal, thinkingLevel }) => ai.models.generateContentStream({
         model,
         contents: prompt,
         config: {
           systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedLanguage: {
-                type: Type.STRING,
-                enum: ["en", "bn", "banglish"]
-              },
-              isUrgentSafety: { type: Type.BOOLEAN },
-              urgentSafetyNotice: { type: Type.STRING },
-              stage1Understand: {
-                type: Type.OBJECT,
-                properties: {
-                  issueSummary: { type: Type.STRING },
-                  clarifyingQuestions: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  }
-                },
-                required: ["issueSummary", "clarifyingQuestions"]
-              },
-              stage2Analyze: {
-                type: Type.OBJECT,
-                properties: {
-                  plainExplanation: { type: Type.STRING },
-                  statutoryBasis: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        sectionNumber: { type: Type.STRING },
-                        chapterLabel: { type: Type.STRING },
-                        actName: { type: Type.STRING },
-                        documentId: { type: Type.STRING },
-                        sectionId: { type: Type.STRING },
-                        sourcePage: { type: Type.INTEGER },
-                        subsection: { type: Type.STRING },
-                        sourceType: {
-                          type: Type.STRING,
-                          enum: ["verified_statute", "demonstration_excerpt"]
-                        },
-                        quotedText: { type: Type.STRING },
-                        relevanceNote: { type: Type.STRING }
-                      },
-                      required: [
-                        "sectionNumber",
-                        "chapterLabel",
-                        "sourceType",
-                        "quotedText",
-                        "relevanceNote"
-                      ]
-                    }
-                  },
-                  uncertaintyAndGaps: { type: Type.STRING }
-                },
-                required: [
-                  "plainExplanation",
-                  "statutoryBasis",
-                  "uncertaintyAndGaps"
-                ]
-              },
-              stage3Act: {
-                type: Type.OBJECT,
-                properties: {
-                  initialActions: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        detail: { type: Type.STRING },
-                        priority: {
-                          type: Type.STRING,
-                          enum: ["immediate", "next", "optional"]
-                        }
-                      },
-                      required: ["title", "detail", "priority"]
-                    }
-                  },
-                  evidenceToPreserve: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  },
-                  contactsAndAuthorities: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  },
-                  communicationDraft: { type: Type.STRING },
-                  furtherGuidanceTopics: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  }
-                },
-                required: [
-                  "initialActions",
-                  "evidenceToPreserve",
-                  "contactsAndAuthorities",
-                  "furtherGuidanceTopics"
-                ]
-              }
-            },
-            required: [
-              "detectedLanguage",
-              "isUrgentSafety",
-              "stage1Understand",
-              "stage2Analyze",
-              "stage3Act"
-            ]
-          }
+          maxOutputTokens: ASSISTANT_MAX_OUTPUT_TOKENS,
+          thinkingConfig: {
+            thinkingLevel: thinkingLevel ?? getAssistantThinkingConfig(model).thinkingLevel
+          },
+          abortSignal: signal
         }
       }),
-      {
-        primaryModel: PRIMARY_GEMINI_MODEL,
-        fallbackModel: FALLBACK_GEMINI_MODEL,
-        maxRetries: 2,
-        baseDelayMs: 1e3,
-        jitterMaxMs: 500
+      onFallbackReset: (_from, _to, reason) => {
+        sendSseEvent({
+          type: "reset",
+          reason
+        });
+      },
+      onChunk: (_delta, accumulated) => {
+        if (!wantsStream) return;
+        const now = Date.now();
+        if (now - lastPartialEmitAt < 45) return;
+        lastPartialEmitAt = now;
+        const partial = buildPartialStreamingResponse({
+          rawText: accumulated,
+          uiLanguage: responseLanguage,
+          responseLanguage,
+          detectedInputScript,
+          retrievedSources,
+          isUrgentSafetyQuery
+        });
+        sendSseEvent({ type: "partial", response: partial });
       }
-    );
-    latestDiagnostics = diagnostics;
+    });
     console.info(
       JSON.stringify({
-        event: "assistant_gemini_success",
+        event: "assistant_gemini_stream_success",
         requestId,
-        primaryModel: diagnostics.primaryModel,
-        primaryStatus: diagnostics.primaryStatus,
-        fallbackAttempted: diagnostics.fallbackAttempted,
-        fallbackModel: diagnostics.fallbackModel,
-        fallbackStatus: diagnostics.fallbackStatus,
-        finalCode: "OK",
-        httpStatus: 200
+        modelUsed: streamResult.modelUsed,
+        usedFallback: streamResult.usedFallback,
+        fallbackReason: streamResult.fallbackReason ?? null,
+        retrievedSourceCount: retrievedSources.length
       })
     );
-    const rawText = (response.text ?? "{}").trim();
-    const parsed = JSON.parse(rawText);
-    const rawIssueSummary = parsed.stage1Understand?.issueSummary?.trim() || "Workplace rights inquiry under the Bangladesh Labour Act, 2006.";
-    const clarifyingQuestions = (parsed.stage1Understand?.clarifyingQuestions ?? []).slice(0, 3);
-    const rawStage3 = {
-      initialActions: (parsed.stage3Act?.initialActions ?? []).slice(0, 3),
-      evidenceToPreserve: (parsed.stage3Act?.evidenceToPreserve ?? []).slice(0, 5),
-      contactsAndAuthorities: (parsed.stage3Act?.contactsAndAuthorities ?? []).slice(0, 5),
-      communicationDraft: parsed.stage3Act?.communicationDraft?.trim() || "",
-      furtherGuidanceTopics: (parsed.stage3Act?.furtherGuidanceTopics ?? []).slice(0, 4)
-    };
+    const parsed = parseAssistantStreamText({
+      rawText: streamResult.fullText,
+      fallbackLanguage: detectedInputScript,
+      fromFirestore
+    });
+    const rawIssueSummary = parsed.stage1Understand.issueSummary.trim() || (responseLanguage === "bn" ? "\u0986\u09AA\u09A8\u09BE\u09B0 \u0995\u09B0\u09CD\u09AE\u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7\u09B0 \u0985\u09A7\u09BF\u0995\u09BE\u09B0 \u09B8\u0982\u0995\u09CD\u09B0\u09BE\u09A8\u09CD\u09A4 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8\u0964" : "Your workplace rights inquiry under Bangladesh labour law.");
     const verified = verifyAndSanitizeAssistantResponse({
       issueSummary: rawIssueSummary,
-      stage2: parsed.stage2Analyze ?? {},
-      stage3: rawStage3,
+      stage2: parsed.stage2Analyze,
+      stage3: {
+        initialActions: parsed.stage3Act.initialActions,
+        evidenceToPreserve: [],
+        contactsAndAuthorities: [],
+        communicationDraft: "",
+        furtherGuidanceTopics: []
+      },
       retrievedSources,
       totalPublishedCorpusCount,
       retrievalErrors,
-      uiLanguage: safeLanguage,
+      uiLanguage: responseLanguage,
       detectedInputScript
     });
     if (verified.auditReport.droppedHallucinatedCitations.length > 0 || verified.auditReport.strippedFreeTextCitations.length > 0 || verified.auditReport.replacedFabricatedQuotes.length > 0 || verified.auditReport.invalidSubsectionFlags.length > 0) {
@@ -3556,17 +5026,18 @@ Current question: ${safeQuestion}` : safeQuestion;
     }
     const stage1Understand = {
       issueSummary: verified.stage1IssueSummary,
-      clarifyingQuestions
+      clarifyingQuestions: parsed.stage1Understand.clarifyingQuestions
     };
     const stage2Analyze = verified.stage2Analyze;
     const stage3Act = verified.stage3Act;
     const isUrgentSafety = Boolean(parsed.isUrgentSafety) || isUrgentSafetyQuery;
-    const disclaimer = safeLanguage === "bn" ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
-    res.json({
+    const disclaimer = responseLanguage === "bn" ? LEGAL_DISCLAIMER_BN : LEGAL_DISCLAIMER_EN;
+    const finalPayload = {
       answer: `${stage1Understand.issueSummary}
 
 ${stage2Analyze.plainExplanation}`,
       detectedLanguage: parsed.detectedLanguage || detectedInputScript,
+      responseLanguage,
       isUrgentSafety,
       urgentSafetyNotice: parsed.urgentSafetyNotice?.trim() || void 0,
       stage1Understand,
@@ -3575,32 +5046,170 @@ ${stage2Analyze.plainExplanation}`,
       isDemoGrounded: false,
       disclaimer,
       verifiedUserRole: verifiedRole
-    });
+    };
+    assistantResponseCache.set(cacheKey, finalPayload);
+    if (wantsStream) {
+      sendSseEvent({ type: "complete", response: finalPayload });
+      res.end();
+    } else {
+      res.json(finalPayload);
+    }
   } catch (error) {
+    if (clientAbortController.signal.aborted && res.writableEnded) {
+      return;
+    }
     const classified = error instanceof GeminiExecutionError ? error.classified : classifyGeminiError(error);
     const attempts = error instanceof GeminiExecutionError ? error.attempts : 1;
-    const diagnostics = error instanceof GeminiExecutionError && error.diagnostics ? error.diagnostics : latestDiagnostics;
     console.error(
       JSON.stringify({
         event: "assistant_gemini_error",
         requestId,
-        primaryModel: diagnostics.primaryModel,
-        primaryStatus: diagnostics.primaryStatus,
-        fallbackAttempted: diagnostics.fallbackAttempted,
-        fallbackModel: diagnostics.fallbackModel,
-        fallbackStatus: diagnostics.fallbackStatus,
         finalCode: classified.code,
         httpStatus: classified.httpStatus,
         attempts
       })
     );
-    res.status(classified.httpStatus).json({
-      error: classified.userMessage,
-      errorCode: classified.code,
-      retryable: classified.retryable
-    });
+    if (wantsStream && res.headersSent) {
+      sendSseEvent({
+        type: "error",
+        status: classified.httpStatus,
+        error: classified.userMessage,
+        errorCode: classified.code,
+        retryable: classified.retryable
+      });
+      res.end();
+    } else {
+      res.status(classified.httpStatus).json({
+        error: classified.userMessage,
+        errorCode: classified.code,
+        retryable: classified.retryable
+      });
+    }
   } finally {
     activeAssistantQueries.delete(decodedToken.uid);
+  }
+});
+app.post(["/api/assistant/details", "/assistant/details"], async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({
+      error: "Authentication required."
+    });
+    return;
+  }
+  const idToken = authHeader.slice("Bearer ".length).trim();
+  try {
+    await adminAuth.verifyIdToken(idToken);
+  } catch {
+    res.status(401).json({
+      error: "Invalid or expired Firebase authentication token."
+    });
+    return;
+  }
+  const {
+    question = "",
+    issueSummary = "",
+    detectedLanguage = "en",
+    statutorySections = []
+  } = req.body ?? {};
+  const rawQuestion = String(question || "").trim();
+  const responseLanguage = rawQuestion ? resolveAssistantResponseLanguage(rawQuestion) : detectExplicitEnglishRequest(String(issueSummary || "")) ? "en" : "bn";
+  const safeIssueSummary = String(issueSummary || question || "").trim().slice(0, 500);
+  const safeSections = Array.isArray(statutorySections) ? statutorySections.map((s) => String(s ?? "").trim()).filter(Boolean).slice(0, 5) : [];
+  const detailsKey = `${responseLanguage}::${safeSections.join(",")}::${safeIssueSummary.toLowerCase()}`;
+  const cached = assistantDetailsCache.get(detailsKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+  const fallbackDetails = buildDefaultLazyGuidanceDetails({
+    language: responseLanguage,
+    detectedInputScript: detectedLanguage === "bn" || detectedLanguage === "banglish" ? detectedLanguage : "en",
+    issueSummary: safeIssueSummary,
+    statutorySectionLabels: safeSections
+  });
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    assistantDetailsCache.set(detailsKey, fallbackDetails);
+    res.json(fallbackDetails);
+    return;
+  }
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+    });
+    const useBn = responseLanguage === "bn";
+    const allowedKeys = new Set(
+      safeSections.map((s) => normalizeSectionKey(s)).filter(Boolean)
+    );
+    const sectionContext = safeSections.length > 0 ? `Verified sections already confirmed: ${safeSections.join(", ")}. Keep these exact section numbers/terminology untouched if referenced.` : "NO verified section numbers exist. NEVER cite or invent any Section/Rule/\u09A7\u09BE\u09B0\u09BE/\u09AC\u09BF\u09A7\u09BF number.";
+    const detailsPrompt = `Situation: ${safeIssueSummary}
+Output Language: ${useBn ? "Simple Bengali (\u09AC\u09BE\u0982\u09B2\u09BE) ONLY. Write EVERY item in evidenceToPreserve, contactsAndAuthorities, communicationDraft, and furtherGuidanceTopics in clear Bengali (preserve official names like DIFE, HR, and helpline numbers 16357 / 16430 as needed)." : "English ONLY."}
+${sectionContext}
+
+Return compact JSON with:
+- evidenceToPreserve (3 short bullet strings)
+- contactsAndAuthorities (3-4 strings including HR, DIFE 16357, National Legal Aid 16430, Labour Court)
+- communicationDraft (short polite written message template for employer/HR)
+- furtherGuidanceTopics (2 short follow-up questions)`;
+    const detailsController = new AbortController();
+    const timer = setTimeout(() => detailsController.abort(), 1e4);
+    try {
+      const result = await ai.models.generateContent({
+        model: FALLBACK_GEMINI_MODEL,
+        contents: detailsPrompt,
+        config: {
+          maxOutputTokens: 480,
+          thinkingConfig: getAssistantThinkingConfig(FALLBACK_GEMINI_MODEL),
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              evidenceToPreserve: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              },
+              contactsAndAuthorities: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              },
+              communicationDraft: { type: Type.STRING },
+              furtherGuidanceTopics: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              }
+            },
+            required: [
+              "evidenceToPreserve",
+              "contactsAndAuthorities",
+              "communicationDraft",
+              "furtherGuidanceTopics"
+            ]
+          },
+          abortSignal: detailsController.signal
+        }
+      });
+      const parsed = JSON.parse((result.text ?? "{}").trim());
+      const safeDraft = sanitizeFreeTextUnverifiedCitations({
+        text: String(parsed.communicationDraft ?? "").trim() || fallbackDetails.communicationDraft,
+        allowedKeys,
+        uiLanguage: responseLanguage
+      }).sanitized;
+      const finalDetails = {
+        evidenceToPreserve: Array.isArray(parsed.evidenceToPreserve) && parsed.evidenceToPreserve.length > 0 ? parsed.evidenceToPreserve.slice(0, 4).map((x) => String(x)) : fallbackDetails.evidenceToPreserve,
+        contactsAndAuthorities: Array.isArray(parsed.contactsAndAuthorities) && parsed.contactsAndAuthorities.length > 0 ? parsed.contactsAndAuthorities.slice(0, 5).map((x) => String(x)) : fallbackDetails.contactsAndAuthorities,
+        communicationDraft: safeDraft,
+        furtherGuidanceTopics: Array.isArray(parsed.furtherGuidanceTopics) && parsed.furtherGuidanceTopics.length > 0 ? parsed.furtherGuidanceTopics.slice(0, 3).map((x) => String(x)) : fallbackDetails.furtherGuidanceTopics
+      };
+      assistantDetailsCache.set(detailsKey, finalDetails);
+      res.json(finalDetails);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    assistantDetailsCache.set(detailsKey, fallbackDetails);
+    res.json(fallbackDetails);
   }
 });
 async function fetchPublishedStatutesForComplaint(params) {
@@ -3685,6 +5294,8 @@ async function fetchPublishedStatutesForComplaint(params) {
 }
 app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) => {
   res.setHeader("Content-Type", "application/json");
+  req.setTimeout?.(COMPLAINT_ROUTE_MAX_DURATION_SEC * 1e3);
+  res.setTimeout?.(COMPLAINT_ROUTE_MAX_DURATION_SEC * 1e3);
   let callerKeyToClear;
   try {
     const validation = validateComplaintServerPayload(req.body);
@@ -3732,7 +5343,7 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
     const existingStart = activeComplaintQueries.get(activeKey);
     if (typeof existingStart === "number" && nowMs - existingStart < COMPLAINT_IN_FLIGHT_TTL_MS) {
       res.status(429).json({
-        error: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+        error: COMPLAINT_CONCURRENT_REQUEST_MESSAGE,
         code: "CONCURRENT_REQUEST",
         errorCode: "CONCURRENT_REQUEST",
         retryable: false
@@ -3746,13 +5357,22 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
     const activeAttemptRef = { current: null };
     let currentStage = "rag";
     let ragDurationMs = 0;
-    const geminiAbortController = new AbortController();
+    const requestAbortController = new AbortController();
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        requestAbortController.abort();
+      }
+    };
+    res.on("close", onResClose);
     let latestDiagnostics = {
       primaryModel: PRIMARY_GEMINI_MODEL,
       primaryStatus: "unknown",
       fallbackAttempted: false,
       fallbackModel: null,
-      fallbackStatus: null
+      fallbackStatus: null,
+      primaryTimedOut: false,
+      fallbackTimedOut: false,
+      fallbackReason: null
     };
     try {
       const ragStartedAt = Date.now();
@@ -3778,21 +5398,13 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
         }
       });
       currentStage = "gemini";
-      let timeoutHandle;
-      const timeoutPromise = new Promise((_resolve, reject) => {
-        timeoutHandle = setTimeout(() => {
-          geminiAbortController.abort();
-          const err = new Error(
-            "Complaint letter generation timed out before completing."
-          );
-          err.status = 504;
-          err.isComplaintTimeout = true;
-          reject(err);
-        }, COMPLAINT_SERVER_TIMEOUT_MS);
-      });
+      const remainingServerBudgetMs = Math.max(
+        5e3,
+        COMPLAINT_SERVER_TIMEOUT_MS - ragDurationMs
+      );
       let attemptCounter = 0;
-      const generationPromise = executeGeminiWithQuotaFallback(
-        async (model) => {
+      const { value: response, diagnostics } = await executeComplaintWithFallbackAndBudget(
+        async ({ model, signal }) => {
           attemptCounter += 1;
           const attemptNo = attemptCounter;
           const attemptStartedAt = Date.now();
@@ -3801,14 +5413,17 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
             attempt: attemptNo,
             startedAt: attemptStartedAt
           };
+          const thinkingLevelName = getComplaintThinkingLevelName(model);
+          const thinkingConfig = thinkingLevelName === "LOW" ? { thinkingLevel: ThinkingLevel2.LOW } : thinkingLevelName === "MINIMAL" ? { thinkingLevel: ThinkingLevel2.MINIMAL } : void 0;
           try {
             const resObj = await ai.models.generateContent({
               model,
               contents: userPrompt,
               config: {
-                abortSignal: geminiAbortController.signal,
+                abortSignal: signal,
                 systemInstruction,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+                ...thinkingConfig ? { thinkingConfig } : {},
+                maxOutputTokens: COMPLAINT_MAX_OUTPUT_TOKENS
               }
             });
             activeAttemptRef.current = null;
@@ -3821,30 +5436,37 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
             return resObj;
           } catch (attemptErr) {
             activeAttemptRef.current = null;
-            const rawStatus = attemptErr?.status ?? attemptErr?.statusCode ?? (attemptErr instanceof Error && attemptErr.name === "AbortError" ? "aborted" : "error");
+            const diagnostic = sanitizeGeminiDiagnosticError(attemptErr);
+            const rawStatus = diagnostic.status !== "unknown" ? diagnostic.status : attemptErr instanceof Error && attemptErr.name === "AbortError" ? "aborted" : "error";
+            const durationMs = Date.now() - attemptStartedAt;
             attemptLog.push({
               model,
               attempt: attemptNo,
               status: rawStatus,
-              durationMs: Date.now() - attemptStartedAt
+              durationMs,
+              errorMessage: diagnostic.message
             });
+            console.error(
+              JSON.stringify({
+                event: "complaint_gemini_attempt_error",
+                requestId,
+                model,
+                attempt: attemptNo,
+                status: rawStatus,
+                message: diagnostic.message,
+                durationMs
+              })
+            );
             throw attemptErr;
           }
         },
         {
           primaryModel: PRIMARY_GEMINI_MODEL,
           fallbackModel: FALLBACK_GEMINI_MODEL,
-          maxRetries: 1,
-          baseDelayMs: 600,
-          jitterMaxMs: 300
+          totalBudgetMs: remainingServerBudgetMs,
+          outerSignal: requestAbortController.signal
         }
       );
-      const { value: response, diagnostics } = await Promise.race([
-        generationPromise,
-        timeoutPromise
-      ]).finally(() => {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-      });
       latestDiagnostics = diagnostics;
       currentStage = "parse";
       const firstCandidate = response.candidates?.[0];
@@ -3876,6 +5498,7 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
           fallbackAttempted: diagnostics.fallbackAttempted,
           fallbackModel: diagnostics.fallbackModel,
           fallbackStatus: diagnostics.fallbackStatus,
+          fallbackReason: diagnostics.fallbackReason,
           ragDurationMs,
           totalDurationMs: Date.now() - requestStartedAt,
           attemptLog,
@@ -3893,10 +5516,11 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
       });
     } catch (innerError) {
       const isTimeout = Boolean(
-        innerError && typeof innerError === "object" && "isComplaintTimeout" in innerError && innerError.isComplaintTimeout
+        innerError instanceof ComplaintTimeoutError || innerError && typeof innerError === "object" && "isComplaintTimeout" in innerError && innerError.isComplaintTimeout
       );
       const totalDurationMs = Date.now() - requestStartedAt;
       if (isTimeout) {
+        const timeoutDiagnostics = innerError instanceof ComplaintTimeoutError && innerError.diagnostics ? innerError.diagnostics : latestDiagnostics;
         const currentAttempt = activeAttemptRef.current;
         const inFlightSnapshot = currentAttempt ? {
           model: currentAttempt.model,
@@ -3910,6 +5534,12 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
             complaintType: payload.complaintType,
             outputLanguage: payload.outputLanguage,
             timedOutAtStage: currentStage,
+            primaryModel: timeoutDiagnostics.primaryModel,
+            primaryStatus: timeoutDiagnostics.primaryStatus,
+            fallbackAttempted: timeoutDiagnostics.fallbackAttempted,
+            fallbackModel: timeoutDiagnostics.fallbackModel,
+            fallbackStatus: timeoutDiagnostics.fallbackStatus,
+            fallbackReason: timeoutDiagnostics.fallbackReason,
             ragDurationMs,
             totalDurationMs,
             attemptLog,
@@ -3918,15 +5548,18 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
             httpStatus: 504
           })
         );
-        res.status(504).json({
-          error: "The letter generation request took longer than 30 seconds and was stopped. Your details have been preserved \u2014 please click Retry.",
-          code: "MODEL_UNAVAILABLE",
-          errorCode: "MODEL_UNAVAILABLE",
-          retryable: true
-        });
+        if (!res.headersSent) {
+          res.status(504).json({
+            error: "The letter generation request took longer than 55 seconds and was stopped. Your details have been preserved \u2014 please click Retry.",
+            code: "MODEL_UNAVAILABLE",
+            errorCode: "MODEL_UNAVAILABLE",
+            retryable: true
+          });
+        }
         return;
       }
-      const classified = innerError instanceof GeminiExecutionError ? innerError.classified : classifyGeminiError(innerError);
+      const rawClassified = innerError instanceof GeminiExecutionError ? innerError.classified : classifyGeminiError(innerError);
+      const classified = toComplaintFriendlyError(rawClassified);
       const attempts = innerError instanceof GeminiExecutionError ? innerError.attempts : 1;
       const diagnostics = innerError instanceof GeminiExecutionError && innerError.diagnostics ? innerError.diagnostics : latestDiagnostics;
       console.error(
@@ -3949,24 +5582,30 @@ app.post(["/api/complaint/generate", "/complaint/generate"], async (req, res) =>
           attemptLog
         })
       );
-      res.status(classified.httpStatus).json({
-        error: classified.userMessage,
-        code: classified.code,
-        errorCode: classified.code,
-        retryable: classified.retryable
-      });
+      if (!res.headersSent) {
+        res.status(classified.httpStatus).json({
+          error: classified.userMessage,
+          code: classified.code,
+          errorCode: classified.code,
+          retryable: classified.retryable
+        });
+      }
+    } finally {
+      res.off("close", onResClose);
     }
   } catch (outerErr) {
     console.error(
       "Unhandled outer error in /api/complaint/generate:",
       outerErr instanceof Error ? outerErr.message : outerErr
     );
-    res.status(500).json({
-      error: "An unexpected server error occurred while processing the complaint letter. Your form details are preserved \u2014 please click Retry.",
-      code: "INTERNAL_ERROR",
-      errorCode: "INTERNAL_ERROR",
-      retryable: true
-    });
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: "An unexpected server error occurred while processing the complaint letter. Your form details are preserved \u2014 please click Retry.",
+        code: "INTERNAL_ERROR",
+        errorCode: "INTERNAL_ERROR",
+        retryable: true
+      });
+    }
   } finally {
     if (callerKeyToClear) {
       activeComplaintQueries.delete(callerKeyToClear);
