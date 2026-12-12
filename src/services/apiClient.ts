@@ -279,12 +279,18 @@ export async function queryLegalAssistant(
   const idToken = await currentUser.getIdToken();
 
   const controller = new AbortController();
-  const clientTimeoutMs = 42_000;
+  const initialTimeoutMs = 45_000;
+  const sseIdleTimeoutMs = 30_000;
   let timedOut = false;
-  const timeoutTimer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, clientTimeoutMs);
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetClientTimeout = (ms: number) => {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, ms);
+  };
+  resetClientTimeout(initialTimeoutMs);
 
   let response: Response;
   try {
@@ -300,10 +306,10 @@ export async function queryLegalAssistant(
       signal: controller.signal,
     });
   } catch (err) {
-    clearTimeout(timeoutTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
     console.error(
       '[Assistant Network/Timeout Error]',
-      timedOut ? 'Client request timed out after 42s' : err instanceof Error ? err.message : err
+      timedOut ? 'Client request timed out waiting for server' : err instanceof Error ? err.message : err
     );
     throw new AssistantApiError({
       status: timedOut ? 504 : 503,
@@ -316,7 +322,7 @@ export async function queryLegalAssistant(
   const contentType = response.headers.get('content-type') || '';
 
   if (!response.ok) {
-    clearTimeout(timeoutTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
     const data = contentType.includes('application/json')
       ? await response.json().catch(() => ({}))
       : {};
@@ -331,9 +337,11 @@ export async function queryLegalAssistant(
       }
       return data;
     } finally {
-      clearTimeout(timeoutTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
     }
   }
+
+  resetClientTimeout(sseIdleTimeoutMs);
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -375,6 +383,7 @@ export async function queryLegalAssistant(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      resetClientTimeout(sseIdleTimeoutMs);
       buffer += decoder.decode(value, { stream: true });
       const parts = buffer.split(/\r?\n\r?\n/);
       buffer = parts.pop() ?? '';
@@ -394,7 +403,7 @@ export async function queryLegalAssistant(
     }
     console.error(
       '[Assistant Stream Interrupted]',
-      timedOut ? 'Client stream timed out' : streamErr instanceof Error ? streamErr.message : streamErr
+      timedOut ? 'Client stream idle timed out' : streamErr instanceof Error ? streamErr.message : streamErr
     );
     throw new AssistantApiError({
       status: timedOut ? 504 : 503,
@@ -403,7 +412,7 @@ export async function queryLegalAssistant(
       message: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
     });
   } finally {
-    clearTimeout(timeoutTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
   }
 
   if (!finalResponse) {

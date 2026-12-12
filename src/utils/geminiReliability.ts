@@ -517,9 +517,13 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
 export interface GeminiAttemptLog {
   event: 'gemini_attempt_error' | 'gemini_attempt_success' | 'gemini_final_error';
   model: string;
+  modelUsed?: string;
   attemptNumber: number;
   httpStatus: number | 'network' | 'timeout' | 'unknown';
   usedFallback: boolean;
+  streamStarted?: boolean;
+  msToFirstToken?: number | null;
+  reason?: string;
   retryable?: boolean;
   error?: string;
 }

@@ -703,6 +703,7 @@ export function AiAssistantPage({
                 session.id === sessionId
                   ? {
                       ...session,
+                      messageCount: priorMessages.length + 1,
                       messages: [...priorMessages, userMessage],
                     }
                   : session
@@ -713,7 +714,8 @@ export function AiAssistantPage({
             const hasVisibleText = Boolean(
               partial.stage1Understand.issueSummary ||
                 partial.stage2Analyze.plainExplanation ||
-                partial.stage3Act.initialActions.length > 0
+                partial.stage3Act.initialActions.length > 0 ||
+                partial.urgentSafetyNotice
             );
             if (!hasVisibleText) return;
 

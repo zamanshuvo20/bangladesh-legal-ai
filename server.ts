@@ -70,6 +70,7 @@ import {
   type ComplaintFallbackDiagnostics,
 } from './src/utils/complaintReliability.ts';
 import {
+  ASSISTANT_IDLE_TIMEOUT_MS,
   ASSISTANT_MAX_OUTPUT_TOKENS,
   ASSISTANT_STREAM_TIMEOUT_MS,
   ASSISTANT_TOTAL_TIMEOUT_MS,
@@ -735,11 +736,12 @@ export const app = express();
       }
     });
 
-    const sendSseEvent = (payload: Record<string, unknown>) => {
+    const sendSseEvent = (payload: Record<string, unknown>): boolean => {
       if (!wantsStream || res.writableEnded || clientAbortController.signal.aborted) {
-        return;
+        return false;
       }
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      return true;
     };
 
     if (wantsStream) {
@@ -827,16 +829,20 @@ export const app = express();
         primaryModel: PRIMARY_GEMINI_MODEL,
         fallbackModel: FALLBACK_GEMINI_MODEL,
         timeoutMs: ASSISTANT_STREAM_TIMEOUT_MS,
+        idleTimeoutMs: ASSISTANT_IDLE_TIMEOUT_MS,
         totalTimeoutMs: ASSISTANT_TOTAL_TIMEOUT_MS,
         externalSignal: clientAbortController.signal,
         logger: (entry) => {
           const logPayload = JSON.stringify({
             requestId,
-            modelUsed: entry.model,
+            event: entry.event,
+            modelUsed: entry.modelUsed ?? entry.model,
             attemptNumber: entry.attemptNumber,
             httpStatus: entry.httpStatus,
             usedFallback: entry.usedFallback,
-            event: entry.event,
+            streamStarted: entry.streamStarted ?? false,
+            msToFirstToken: entry.msToFirstToken ?? null,
+            ...(entry.reason ? { reason: entry.reason } : {}),
             ...(entry.error ? { error: entry.error } : {}),
           });
           if (entry.event === 'gemini_attempt_success') {
@@ -860,16 +866,14 @@ export const app = express();
             },
           }),
         onFallbackReset: (_from, _to, reason) => {
+          lastPartialEmitAt = 0;
           sendSseEvent({
             type: 'reset',
             reason,
           });
         },
-        onChunk: (_delta, accumulated) => {
-          if (!wantsStream) return;
-          const now = Date.now();
-          if (now - lastPartialEmitAt < 45) return;
-          lastPartialEmitAt = now;
+        onChunk: (_delta, accumulated, _model, meta) => {
+          if (!wantsStream) return false;
           const partial = buildPartialStreamingResponse({
             rawText: accumulated,
             uiLanguage: responseLanguage,
@@ -878,7 +882,21 @@ export const app = express();
             retrievedSources,
             isUrgentSafetyQuery,
           });
-          sendSseEvent({ type: 'partial', response: partial });
+          const hasVisibleAnswer = Boolean(
+            partial.stage1Understand.issueSummary.trim() ||
+              partial.stage2Analyze.plainExplanation.trim() ||
+              partial.stage3Act.initialActions.length > 0 ||
+              partial.urgentSafetyNotice?.trim()
+          );
+          if (!hasVisibleAnswer) {
+            return false;
+          }
+          const now = Date.now();
+          if (!meta?.isFirstAnswerChunk && now - lastPartialEmitAt < 45) {
+            return false;
+          }
+          lastPartialEmitAt = now;
+          return sendSseEvent({ type: 'partial', response: partial });
         },
       });
 
@@ -890,6 +908,8 @@ export const app = express();
           attemptNumber: streamResult.attempts,
           httpStatus: 200,
           usedFallback: streamResult.usedFallback,
+          streamStarted: streamResult.streamStarted,
+          msToFirstToken: streamResult.msToFirstToken,
           fallbackReason: streamResult.fallbackReason ?? null,
           retrievedSourceCount: retrievedSources.length,
         })

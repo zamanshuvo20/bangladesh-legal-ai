@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ThinkingLevel } from '@google/genai';
 import {
+  ASSISTANT_FIRST_TOKEN_TIMEOUT_MS,
+  ASSISTANT_IDLE_TIMEOUT_MS,
   ASSISTANT_STREAM_TIMEOUT_MS,
   ASSISTANT_TOTAL_TIMEOUT_MS,
   TtlCache,
@@ -11,7 +13,9 @@ import {
   buildPartialStreamingResponse,
   detectExplicitEnglishRequest,
   executeAssistantStreamWithTimeoutAndFallback,
+  extractNonThoughtAnswerDelta,
   getAssistantThinkingConfig,
+  hasRealAnswerText,
   parseAssistantStreamText,
   resolveAssistantResponseLanguage,
 } from './assistantStreaming';
@@ -195,22 +199,135 @@ test('executeAssistantStreamWithTimeoutAndFallback retries primary 2x then fallb
   assert.match(resTimeout.fullText, /Fast fallback/);
 });
 
-test('executeAssistantStreamWithTimeoutAndFallback never retries mid-stream once chunks have started and never retries 400/401/403', async () => {
-  // Mid-stream interruption after first chunk must NOT retry or switch models
-  const midStreamCalls: string[] = [];
+test('(a) failure before first real answer text chunk (metadata-only/empty/not-written) buffers and retries primary then falls back', async () => {
+  const calls: string[] = [];
+  const emittedToClient: string[] = [];
+  const logs: GeminiAttemptLog[] = [];
+  const delays: number[] = [];
+
+  const result = await executeAssistantStreamWithTimeoutAndFallback({
+    random: () => 0,
+    sleep: async (ms) => {
+      delays.push(ms);
+    },
+    logger: (entry) => logs.push(entry),
+    createStream: async ({ model }) => {
+      calls.push(model);
+      if (model === PRIMARY_GEMINI_MODEL) {
+        return (async function* () {
+          // Empty and metadata-only headers must be buffered and MUST NOT set streamStarted=true
+          yield { text: '' };
+          yield { text: '[[LANG]]: en\n[[URGENT]]: false\n[[URGENT_NOTICE]]:\n[[STAGE1_SUMMARY]]\n' };
+          throw Object.assign(new Error('504 Gateway Timeout'), { status: 504 });
+        })();
+      }
+      return (async function* () {
+        yield { text: '[[LANG]]: en\n[[URGENT]]: false\n[[STAGE1_SUMMARY]]\n' };
+        yield { text: 'Wages must be paid within seven working days.' };
+      })();
+    },
+    onChunk: (delta) => {
+      emittedToClient.push(delta);
+      return true;
+    },
+  });
+
+  assert.deepEqual(calls, [
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+  ]);
+  assert.deepEqual(delays, [1000, 2000]);
+  assert.equal(result.usedFallback, true);
+  assert.equal(result.streamStarted, true);
+  assert.equal(typeof result.msToFirstToken, 'number');
+  // Client only received chunks once real answer text arrived (flushed with buffered header)
+  assert.equal(emittedToClient.length, 1);
+  assert.match(emittedToClient[0], /Wages must be paid/);
+  // All primary attempt error logs must show streamStarted: false and msToFirstToken: null
+  const primaryErrors = logs.filter(
+    (l) => l.event === 'gemini_attempt_error' && l.modelUsed === PRIMARY_GEMINI_MODEL
+  );
+  assert.equal(primaryErrors.length, 3);
+  assert.ok(primaryErrors.every((l) => l.streamStarted === false && l.msToFirstToken === null));
+});
+
+test('(b) failure AFTER real text was sent emits reset event, retries once on fallback from scratch, and throws Busy error if fallback also fails', async () => {
+  // Case 1: Primary emits real text then fails with 504 -> reset + fallback succeeds
+  const callsRecover: string[] = [];
+  const resetEvents: Array<{ from: string; to: string; reason: string }> = [];
+  const clientChunks: string[] = [];
+  const logsRecover: GeminiAttemptLog[] = [];
+
+  const recovered = await executeAssistantStreamWithTimeoutAndFallback({
+    sleep: async () => undefined,
+    logger: (entry) => logsRecover.push(entry),
+    createStream: async ({ model }) => {
+      callsRecover.push(model);
+      if (model === PRIMARY_GEMINI_MODEL) {
+        return (async function* () {
+          yield { text: '[[STAGE1_SUMMARY]]\nPartial primary answer.' };
+          throw Object.assign(new Error('504 Gateway Timeout'), { status: 504 });
+        })();
+      }
+      return (async function* () {
+        yield { text: '[[STAGE1_SUMMARY]]\nClean fallback answer from scratch.' };
+      })();
+    },
+    onChunk: (delta) => {
+      clientChunks.push(delta);
+      return true;
+    },
+    onFallbackReset: (from, to, reason) => {
+      clientChunks.length = 0; // simulate client clearing partial answer on { type: "reset" }
+      resetEvents.push({ from, to, reason });
+    },
+  });
+
+  // Never re-retries primary after real text was emitted; switches directly to fallback
+  assert.deepEqual(callsRecover, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  assert.equal(resetEvents.length, 1);
+  assert.equal(resetEvents[0].from, PRIMARY_GEMINI_MODEL);
+  assert.equal(resetEvents[0].to, FALLBACK_GEMINI_MODEL);
+  assert.equal(recovered.usedFallback, true);
+  assert.equal(recovered.streamStarted, true);
+  assert.equal(clientChunks.join(''), '[[STAGE1_SUMMARY]]\nClean fallback answer from scratch.');
+  assert.equal(
+    logsRecover.some(
+      (l) =>
+        l.event === 'gemini_attempt_error' &&
+        l.modelUsed === PRIMARY_GEMINI_MODEL &&
+        l.streamStarted === true &&
+        typeof l.msToFirstToken === 'number'
+    ),
+    true
+  );
+
+  // Case 2: Primary fails after real text AND fallback once-retry also fails -> throws Busy error
+  const callsBothFail: string[] = [];
+  const resetBothFail: string[] = [];
+  const logsBothFail: GeminiAttemptLog[] = [];
+
   await assert.rejects(
     async () => {
       await executeAssistantStreamWithTimeoutAndFallback({
         sleep: async () => undefined,
-        logger: () => undefined,
+        logger: (entry) => logsBothFail.push(entry),
         createStream: async ({ model }) => {
-          midStreamCalls.push(model);
-          return (async function* () {
-            yield { text: '[[STAGE1_SUMMARY]]\nPartial first chunk' };
-            throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
-          })();
+          callsBothFail.push(model);
+          if (model === PRIMARY_GEMINI_MODEL) {
+            return (async function* () {
+              yield { text: '[[STAGE1_SUMMARY]]\nPartial primary text' };
+              throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+            })();
+          }
+          throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
         },
-        onChunk: () => undefined,
+        onChunk: () => true,
+        onFallbackReset: (_from, _to, reason) => {
+          resetBothFail.push(reason);
+        },
       });
     },
     (err: unknown) => {
@@ -218,13 +335,25 @@ test('executeAssistantStreamWithTimeoutAndFallback never retries mid-stream once
       assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
       assert.equal(err.classified.retryable, true);
       assert.equal(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
-      assert.equal(err.attempts, 1);
+      assert.equal(err.attempts, 2);
       return true;
     }
   );
-  assert.deepEqual(midStreamCalls, [PRIMARY_GEMINI_MODEL]);
+  // Retried ONCE on fallback (not twice)
+  assert.deepEqual(callsBothFail, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  assert.equal(resetBothFail.length, 1);
+  assert.equal(
+    logsBothFail.some(
+      (l) =>
+        l.event === 'gemini_final_error' &&
+        l.modelUsed === FALLBACK_GEMINI_MODEL &&
+        l.usedFallback === true &&
+        l.httpStatus === 503
+    ),
+    true
+  );
 
-  // Non-retryable 400/401/403 must NOT retry or switch models, and preserves real message
+  // Case 3: Non-retryable 400/401/403 must NOT retry or switch models, and preserves real message
   const badRequestCalls: string[] = [];
   await assert.rejects(
     async () => {
@@ -250,8 +379,155 @@ test('executeAssistantStreamWithTimeoutAndFallback never retries mid-stream once
   assert.deepEqual(badRequestCalls, [PRIMARY_GEMINI_MODEL]);
 });
 
+test('(c) thinking-only chunk followed by 504 keeps streamStarted=false, retries primary, and falls back', async () => {
+  const calls: string[] = [];
+  const emitted: string[] = [];
+  const logs: GeminiAttemptLog[] = [];
+
+  assert.equal(
+    extractNonThoughtAnswerDelta({
+      candidates: [
+        {
+          content: {
+            parts: [{ thought: true, text: 'Internal model reasoning...' }],
+          },
+        },
+      ],
+    }),
+    ''
+  );
+  assert.equal(hasRealAnswerText('[[LANG]]: bn\n[[URGENT]]: false\n[[STAGE1_SUMMARY]]\n'), false);
+  assert.equal(hasRealAnswerText('[[STAGE1_SUMMARY]]\nআপনার বকেয়া বেতন'), true);
+
+  const result = await executeAssistantStreamWithTimeoutAndFallback({
+    sleep: async () => undefined,
+    logger: (entry) => logs.push(entry),
+    createStream: async ({ model }) => {
+      calls.push(model);
+      if (model === PRIMARY_GEMINI_MODEL) {
+        return (async function* () {
+          yield {
+            candidates: [
+              {
+                content: {
+                  parts: [{ thought: true, text: 'Thinking about Section 123...' }],
+                },
+              },
+            ],
+          };
+          throw Object.assign(new Error('504 Gateway Timeout'), { status: 504 });
+        })();
+      }
+      return (async function* () {
+        yield {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { thought: true, text: 'Fallback reasoning...' },
+                  { text: '[[STAGE1_SUMMARY]]\nFallback verified answer.' },
+                ],
+              },
+            },
+          ],
+        };
+      })();
+    },
+    onChunk: (delta) => {
+      emitted.push(delta);
+      return true;
+    },
+  });
+
+  assert.deepEqual(calls, [
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+  ]);
+  assert.equal(result.usedFallback, true);
+  assert.equal(result.streamStarted, true);
+  assert.equal(emitted.join('').includes('Internal model reasoning'), false);
+  assert.equal(emitted.join('').includes('Fallback reasoning'), false);
+  assert.match(emitted.join(''), /Fallback verified answer/);
+  const primaryAttemptErrors = logs.filter(
+    (l) => l.event === 'gemini_attempt_error' && l.modelUsed === PRIMARY_GEMINI_MODEL
+  );
+  assert.equal(primaryAttemptErrors.length, 3);
+  assert.ok(primaryAttemptErrors.every((l) => l.streamStarted === false && l.msToFirstToken === null));
+});
+
+test('first-token timeout applies before first chunk while separate idle timeout governs post-first-token streaming without a total cap', async () => {
+  // Healthy slow stream: 3 chunks spaced 35ms apart (> 60ms totalTimeoutMs, but < 60ms idleTimeoutMs) succeeds on primary!
+  const callsSlowHealthy: string[] = [];
+  const resSlowHealthy = await executeAssistantStreamWithTimeoutAndFallback({
+    timeoutMs: 60,
+    idleTimeoutMs: 60,
+    totalTimeoutMs: 80,
+    sleep: async () => undefined,
+    logger: () => undefined,
+    createStream: async ({ model }) => {
+      callsSlowHealthy.push(model);
+      return (async function* () {
+        yield { text: '[[STAGE1_SUMMARY]]\nChunk 1. ' };
+        await new Promise((r) => setTimeout(r, 35));
+        yield { text: 'Chunk 2. ' };
+        await new Promise((r) => setTimeout(r, 35));
+        yield { text: 'Chunk 3.' };
+      })();
+    },
+    onChunk: () => true,
+  });
+  assert.deepEqual(callsSlowHealthy, [PRIMARY_GEMINI_MODEL]);
+  assert.equal(resSlowHealthy.usedFallback, false);
+  assert.match(resSlowHealthy.fullText, /Chunk 3/);
+
+  // Stalled post-first-token stream (> idleTimeoutMs between chunks) resets and falls back once
+  const callsIdleTimeout: string[] = [];
+  const logsIdle: GeminiAttemptLog[] = [];
+  let didReset = false;
+  const resIdleFallback = await executeAssistantStreamWithTimeoutAndFallback({
+    timeoutMs: 120,
+    idleTimeoutMs: 40,
+    sleep: async () => undefined,
+    logger: (entry) => logsIdle.push(entry),
+    createStream: async ({ model }) => {
+      callsIdleTimeout.push(model);
+      if (model === PRIMARY_GEMINI_MODEL) {
+        return (async function* () {
+          yield { text: '[[STAGE1_SUMMARY]]\nStarted...' };
+          await new Promise((r) => setTimeout(r, 150));
+          yield { text: 'Too late after idle' };
+        })();
+      }
+      return (async function* () {
+        yield { text: '[[STAGE1_SUMMARY]]\nRecovered on fallback!' };
+      })();
+    },
+    onChunk: () => true,
+    onFallbackReset: () => {
+      didReset = true;
+    },
+  });
+
+  assert.deepEqual(callsIdleTimeout, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  assert.equal(didReset, true);
+  assert.equal(resIdleFallback.usedFallback, true);
+  assert.equal(
+    logsIdle.some(
+      (l) =>
+        l.event === 'gemini_attempt_error' &&
+        l.reason === 'stream_idle_timeout' &&
+        l.streamStarted === true
+    ),
+    true
+  );
+});
+
 test('TtlCache, cache key normalization, lazy guidance defaults, timeout constants, and thinking config behave cleanly', () => {
   assert.equal(ASSISTANT_STREAM_TIMEOUT_MS, 20_000);
+  assert.equal(ASSISTANT_FIRST_TOKEN_TIMEOUT_MS, 20_000);
+  assert.equal(ASSISTANT_IDLE_TIMEOUT_MS, 15_000);
   assert.equal(ASSISTANT_TOTAL_TIMEOUT_MS, 35_000);
 
   const cache = new TtlCache<string>(1000, 2);

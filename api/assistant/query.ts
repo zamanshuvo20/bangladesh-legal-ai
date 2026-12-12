@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import app from '../_server.mjs';
 
-export const maxDuration = 45;
+export const maxDuration = 60;
 
 export default function handler(req: IncomingMessage, res: ServerResponse) {
   try {
