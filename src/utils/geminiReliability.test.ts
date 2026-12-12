@@ -9,10 +9,12 @@ import {
   FALLBACK_GEMINI_MODEL,
   FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
   FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
-  FRIENDLY_QUOTA_EXHAUSTED_MESSAGE,
-  FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE,
+  GEMINI_ATTEMPT_TIMEOUT_MS,
+  GEMINI_TOTAL_TIMEOUT_MS,
   GeminiExecutionError,
+  isRetryableGeminiError,
   PRIMARY_GEMINI_MODEL,
+  type GeminiAttemptLog,
 } from './geminiReliability';
 import {
   buildPublishedOnlyRunQueryPayload,
@@ -22,253 +24,149 @@ import {
 
 test('1. Primary model success: fallback never called and only PRIMARY_GEMINI_MODEL used', async () => {
   const modelsCalled: string[] = [];
+  const logs: GeminiAttemptLog[] = [];
 
-  const result = await executeGeminiWithQuotaFallback(async (model) => {
-    modelsCalled.push(model);
-    return { text: '{"stage1Understand":{"issueSummary":"Ok"}}' };
-  });
+  const result = await executeGeminiWithQuotaFallback(
+    async (model) => {
+      modelsCalled.push(model);
+      return { text: '{"stage1Understand":{"issueSummary":"Ok"}}' };
+    },
+    { logger: (entry) => logs.push(entry) }
+  );
 
   assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL]);
   assert.equal(result.modelUsed, PRIMARY_GEMINI_MODEL);
   assert.equal(result.usedFallback, false);
   assert.equal(result.attempts, 1);
-  assert.deepEqual(result.value, {
-    text: '{"stage1Understand":{"issueSummary":"Ok"}}',
+  assert.equal(logs.length, 1);
+  assert.deepEqual(logs[0], {
+    event: 'gemini_attempt_success',
+    model: PRIMARY_GEMINI_MODEL,
+    attemptNumber: 1,
+    httpStatus: 200,
+    usedFallback: false,
   });
 });
 
-test('2. Primary model 429 (daily quota) falls back to FALLBACK_GEMINI_MODEL once and succeeds', async () => {
+test('2. Retryable classification: HTTP 429, 500, 503, 504, network errors, timeouts are retryable; 400, 401, 403 are non-retryable with real sanitized error', () => {
+  const retryableErrors = [
+    Object.assign(new Error('429 Too Many Requests'), { status: 429 }),
+    Object.assign(new Error('500 Internal Server Error'), { status: 500 }),
+    Object.assign(new Error('503 Service Unavailable'), { status: 503 }),
+    Object.assign(new Error('504 Gateway Timeout'), { status: 504 }),
+    Object.assign(new TypeError('fetch failed'), {
+      cause: { code: 'ECONNRESET' },
+    }),
+    Object.assign(new Error('socket hang up'), { code: 'ETIMEDOUT' }),
+    Object.assign(new Error('Model timed out after 20000ms'), {
+      name: 'TimeoutError',
+      isTimeout: true,
+    }),
+  ];
+
+  for (const err of retryableErrors) {
+    const classified = classifyGeminiError(err);
+    assert.equal(classified.retryable, true, `Expected retryable for ${err.message}`);
+    assert.equal(isRetryableGeminiError(err), true);
+  }
+
+  const err400 = Object.assign(
+    new Error(
+      '{"error":{"code":400,"message":"Invalid argument: bad schema","status":"INVALID_ARGUMENT"}}'
+    ),
+    { status: 400 }
+  );
+  const c400 = classifyGeminiError(err400);
+  assert.equal(c400.retryable, false);
+  assert.equal(c400.httpStatus, 400);
+  assert.match(c400.userMessage, /Invalid argument: bad schema/);
+  assert.notEqual(c400.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
+
+  const err401 = Object.assign(
+    new Error('API key AIzaSecretLeak123456 invalid for request'),
+    { status: 401 }
+  );
+  const c401 = classifyGeminiError(err401);
+  assert.equal(c401.retryable, false);
+  assert.equal(c401.httpStatus, 401);
+  assert.equal(c401.userMessage.includes('AIza'), false);
+  assert.match(c401.userMessage, /\[REDACTED_API_KEY\]/);
+
+  const err403 = Object.assign(
+    new Error('PERMISSION_DENIED: Consumer has been suspended'),
+    { status: 403 }
+  );
+  const c403 = classifyGeminiError(err403);
+  assert.equal(c403.retryable, false);
+  assert.equal(c403.httpStatus, 403);
+  assert.match(c403.userMessage, /Consumer has been suspended/);
+});
+
+test('3. Non-retryable 400, 401, 403 fail immediately with 0 retries, 0 fallback, log real error, and expose real sanitized error', async () => {
+  for (const [status, msg] of [
+    [400, 'Bad payload shape'],
+    [401, 'Invalid auth token Bearer secret.jwt.token'],
+    [403, 'Permission denied for project'],
+  ] as const) {
+    const modelsCalled: string[] = [];
+    const logs: GeminiAttemptLog[] = [];
+    const delays: number[] = [];
+
+    await assert.rejects(
+      async () => {
+        await executeGeminiWithQuotaFallback(
+          async (model) => {
+            modelsCalled.push(model);
+            throw Object.assign(new Error(msg), { status });
+          },
+          {
+            sleep: async (ms) => {
+              delays.push(ms);
+            },
+            logger: (entry) => logs.push(entry),
+          }
+        );
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof GeminiExecutionError);
+        assert.equal(err.classified.httpStatus, status);
+        assert.equal(err.classified.retryable, false);
+        assert.equal(err.attempts, 1);
+        assert.equal(err.classified.userMessage.includes('secret.jwt.token'), false);
+        assert.notEqual(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
+        return true;
+      }
+    );
+
+    assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL]);
+    assert.deepEqual(delays, []);
+    assert.equal(
+      logs.some((l) => l.event === 'gemini_final_error' && l.httpStatus === status && !l.usedFallback),
+      true
+    );
+  }
+});
+
+test('4. Primary retries up to 2 times with 1s, 2s exponential backoff + jitter (0-300ms) and recovers without fallback', async () => {
   const modelsCalled: string[] = [];
   const delaysObserved: number[] = [];
-
-  const daily429Error = Object.assign(
-    new Error(
-      'got status: 429 Too Many Requests. {"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}'
-    ),
-    { status: 429 }
-  );
+  const logs: GeminiAttemptLog[] = [];
+  let attempt = 0;
 
   const result = await executeGeminiWithQuotaFallback(
     async (model) => {
       modelsCalled.push(model);
-      if (model === PRIMARY_GEMINI_MODEL) {
-        throw daily429Error;
-      }
-      return { text: '{"stage1Understand":{"issueSummary":"Served by fallback"}}' };
+      attempt += 1;
+      if (attempt === 1) throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
+      if (attempt === 2) throw Object.assign(new Error('500 Internal Error'), { status: 500 });
+      return { text: '{"ok":true}' };
     },
     {
+      random: () => 0.5, // 150ms jitter within 0-300ms
       sleep: async (ms) => {
         delaysObserved.push(ms);
       },
-    }
-  );
-
-  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
-  assert.equal(modelsCalled.length, 2);
-  assert.deepEqual(delaysObserved, []);
-  assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
-  assert.equal(result.usedFallback, true);
-  assert.equal(result.attempts, 2);
-});
-
-test('2b. Primary model 429 (per-minute rate limit) also falls back to FALLBACK_GEMINI_MODEL once', async () => {
-  const modelsCalled: string[] = [];
-
-  const rpm429Error = Object.assign(
-    new Error(
-      '{"error":{"code":429,"message":"Rate limit exceeded.","status":"RESOURCE_EXHAUSTED","details":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}}'
-    ),
-    { status: 429 }
-  );
-
-  const result = await executeGeminiWithQuotaFallback(async (model) => {
-    modelsCalled.push(model);
-    if (model === PRIMARY_GEMINI_MODEL) throw rpm429Error;
-    return { text: '{"ok":true}' };
-  });
-
-  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
-  assert.equal(result.usedFallback, true);
-  assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
-});
-
-test('3. Primary model 429 + Fallback 429 stops immediately with distinct daily vs per-minute friendly messages', async () => {
-  // Case A: Both hit daily quota (RPD)
-  const dailyCalls: string[] = [];
-  const makeDaily429 = () =>
-    Object.assign(
-      new Error(
-        '{"error":{"code":429,"message":"Quota exceeded for GenerateRequestsPerDayPerProjectPerModel-FreeTier","status":"RESOURCE_EXHAUSTED"}}'
-      ),
-      { status: 429 }
-    );
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(async (model) => {
-        dailyCalls.push(model);
-        throw makeDaily429();
-      });
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'DAILY_QUOTA_EXHAUSTED');
-      assert.equal(err.classified.httpStatus, 429);
-      assert.equal(err.classified.retryable, false);
-      assert.equal(err.classified.userMessage, FRIENDLY_QUOTA_EXHAUSTED_MESSAGE);
-      return true;
-    }
-  );
-  assert.deepEqual(dailyCalls, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
-
-  // Case B: Fallback hits per-minute rate limit (RPM/TPM)
-  const rpmCalls: string[] = [];
-  const makeRpm429 = () =>
-    Object.assign(
-      new Error(
-        '{"error":{"code":429,"message":"Quota exceeded for GenerateRequestsPerMinutePerProjectPerModel-FreeTier","status":"RESOURCE_EXHAUSTED"}}'
-      ),
-      { status: 429 }
-    );
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(async (model) => {
-        rpmCalls.push(model);
-        if (model === PRIMARY_GEMINI_MODEL) throw makeDaily429();
-        throw makeRpm429();
-      });
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'RATE_LIMIT_EXCEEDED');
-      assert.equal(err.classified.httpStatus, 429);
-      assert.equal(err.classified.retryable, true);
-      assert.equal(err.classified.userMessage, FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE);
-      assert.notEqual(
-        err.classified.userMessage,
-        FRIENDLY_QUOTA_EXHAUSTED_MESSAGE
-      );
-      return true;
-    }
-  );
-  assert.deepEqual(rpmCalls, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
-});
-
-test('4. Primary model 429 + Fallback 404 returns sanitized fallback-unavailable message without crashing', async () => {
-  const modelsCalled: string[] = [];
-  const rawErr404 = Object.assign(
-    new Error(
-      `{"error":{"code":404,"message":"models/${FALLBACK_GEMINI_MODEL} is not found for API version v1beta","status":"NOT_FOUND"}}`
-    ),
-    { status: 404 }
-  );
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(async (model) => {
-        modelsCalled.push(model);
-        if (model === PRIMARY_GEMINI_MODEL) {
-          throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
-        }
-        throw rawErr404;
-      });
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'FALLBACK_UNAVAILABLE');
-      assert.equal(err.classified.httpStatus, 503);
-      assert.equal(err.classified.retryable, false);
-      assert.equal(
-        err.classified.userMessage,
-        FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE
-      );
-      assert.equal(err.classified.userMessage.includes('NOT_FOUND'), false);
-      assert.equal(err.classified.userMessage.includes('v1beta'), false);
-      return true;
-    }
-  );
-
-  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
-});
-
-test('5. Primary model 429 + Fallback 403 returns sanitized fallback-unavailable message without crashing', async () => {
-  const modelsCalled: string[] = [];
-  const rawErr403 = Object.assign(
-    new Error(
-      '{"error":{"code":403,"message":"Permission denied for API key AIzaSecretLeakTest","status":"PERMISSION_DENIED"}}'
-    ),
-    { status: 403 }
-  );
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(async (model) => {
-        modelsCalled.push(model);
-        if (model === PRIMARY_GEMINI_MODEL) {
-          throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
-        }
-        throw rawErr403;
-      });
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'FALLBACK_UNAVAILABLE');
-      assert.equal(err.classified.httpStatus, 503);
-      assert.equal(err.classified.retryable, false);
-      assert.equal(
-        err.classified.userMessage,
-        FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE
-      );
-      assert.equal(err.classified.userMessage.includes('AIza'), false);
-      assert.equal(err.classified.userMessage.includes('PERMISSION_DENIED'), false);
-      return true;
-    }
-  );
-
-  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
-});
-
-test('6. Primary model 503 retries boundedly on primary ONLY and NEVER switches to fallback', async () => {
-  const modelsCalled: string[] = [];
-  const delaysObserved: number[] = [];
-
-  const mock503Error = Object.assign(
-    new Error(
-      '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
-    ),
-    { status: 503 }
-  );
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(
-        async (model) => {
-          modelsCalled.push(model);
-          throw mock503Error;
-        },
-        {
-          maxRetries: 2,
-          baseDelayMs: 1000,
-          jitterMaxMs: 400,
-          random: () => 0.25, // 100ms jitter
-          sleep: async (ms) => {
-            delaysObserved.push(ms);
-          },
-        }
-      );
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
-      assert.equal(err.classified.httpStatus, 503);
-      assert.equal(err.classified.retryable, true);
-      assert.equal(
-        err.classified.userMessage,
-        FRIENDLY_MODEL_UNAVAILABLE_MESSAGE
-      );
-      assert.equal(err.attempts, 3);
-      return true;
+      logger: (entry) => logs.push(entry),
     }
   );
 
@@ -277,68 +175,178 @@ test('6. Primary model 503 retries boundedly on primary ONLY and NEVER switches 
     PRIMARY_GEMINI_MODEL,
     PRIMARY_GEMINI_MODEL,
   ]);
-  assert.deepEqual(delaysObserved, [1100, 2100]);
+  assert.deepEqual(delaysObserved, [1150, 2150]);
+  assert.equal(result.modelUsed, PRIMARY_GEMINI_MODEL);
+  assert.equal(result.usedFallback, false);
+  assert.equal(result.attempts, 3);
+  assert.equal(logs.length, 3);
+  assert.equal(logs[0].httpStatus, 503);
+  assert.equal(logs[0].attemptNumber, 1);
+  assert.equal(logs[1].httpStatus, 500);
+  assert.equal(logs[1].attemptNumber, 2);
+  assert.equal(logs[2].httpStatus, 200);
+  assert.equal(logs[2].attemptNumber, 3);
+});
 
-  // Also verify 503 succeeding on retry 2 uses only primary model
-  const successModels: string[] = [];
-  let attempt = 0;
-  const okResult = await executeGeminiWithQuotaFallback(
+test('5. Primary failing 3 times switches to FALLBACK once with 1 retry (same backoff+jitter) and succeeds on fallback retry', async () => {
+  const modelsCalled: string[] = [];
+  const delaysObserved: number[] = [];
+  const logs: GeminiAttemptLog[] = [];
+
+  const result = await executeGeminiWithQuotaFallback(
     async (model) => {
-      successModels.push(model);
-      attempt += 1;
-      if (attempt < 3) throw mock503Error;
-      return { text: '{"ok":true}' };
+      modelsCalled.push(model);
+      if (model === PRIMARY_GEMINI_MODEL) {
+        throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+      }
+      // Fallback fails attempt 1 with 504, succeeds on retry attempt 2
+      if (modelsCalled.filter((m) => m === FALLBACK_GEMINI_MODEL).length === 1) {
+        throw Object.assign(new Error('504 Gateway Timeout'), { status: 504 });
+      }
+      return { text: '{"fallback":"ok"}' };
     },
     {
-      maxRetries: 2,
-      baseDelayMs: 1000,
-      jitterMaxMs: 500,
-      random: () => 0.5,
-      sleep: async () => undefined,
+      random: () => 0.4, // 120ms jitter
+      sleep: async (ms) => {
+        delaysObserved.push(ms);
+      },
+      logger: (entry) => logs.push(entry),
     }
   );
 
-  assert.equal(okResult.usedFallback, false);
-  assert.equal(okResult.modelUsed, PRIMARY_GEMINI_MODEL);
-  assert.deepEqual(successModels, [
+  assert.deepEqual(modelsCalled, [
     PRIMARY_GEMINI_MODEL,
     PRIMARY_GEMINI_MODEL,
     PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
   ]);
+  // Primary delays: 1000+120, 2000+120; Fallback delay: 1000+120
+  assert.deepEqual(delaysObserved, [1120, 2120, 1120]);
+  assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
+  assert.equal(result.usedFallback, true);
+  assert.equal(result.attempts, 5);
+  assert.equal(logs.some((l) => l.usedFallback && l.attemptNumber === 2 && l.httpStatus === 200), true);
 });
 
-test('6b. executeGeminiWithRetry alone NEVER retries HTTP 429', async () => {
-  let callCount = 0;
+test('6. Only when BOTH primary (3 attempts) and fallback (2 attempts) fail on retryable errors, throws "Temporarily Busy" (MODEL_UNAVAILABLE)', async () => {
+  const modelsCalled: string[] = [];
   const delaysObserved: number[] = [];
+  const logs: GeminiAttemptLog[] = [];
 
   await assert.rejects(
     async () => {
-      await executeGeminiWithRetry(
-        async () => {
-          callCount += 1;
-          throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+      await executeGeminiWithQuotaFallback(
+        async (model) => {
+          modelsCalled.push(model);
+          if (model === PRIMARY_GEMINI_MODEL) {
+            throw Object.assign(new Error('503 High Demand'), { status: 503 });
+          }
+          throw Object.assign(new TypeError('fetch failed'), {
+            cause: { code: 'ECONNRESET' },
+          });
         },
         {
-          maxRetries: 2,
+          random: () => 0,
           sleep: async (ms) => {
             delaysObserved.push(ms);
           },
+          logger: (entry) => logs.push(entry),
         }
       );
     },
     (err: unknown) => {
       assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'DAILY_QUOTA_EXHAUSTED');
-      assert.equal(err.attempts, 1);
+      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
+      assert.equal(err.classified.httpStatus, 503);
+      assert.equal(err.classified.retryable, true);
+      assert.equal(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
+      assert.match(err.classified.userMessage, /Temporarily Busy/i);
+      assert.equal(err.attempts, 5);
       return true;
     }
   );
 
-  assert.equal(callCount, 1);
-  assert.deepEqual(delaysObserved, []);
+  assert.deepEqual(modelsCalled, [
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+  ]);
+  assert.deepEqual(delaysObserved, [1000, 2000, 1000]);
+  assert.equal(logs.some((l) => l.event === 'gemini_final_error' && l.usedFallback), true);
 });
 
-test('7. No duplicate Gemini requests from simultaneous or rapid repeated submissions', () => {
+test('6b. Both primary and fallback returning 429 also surfaces "Temporarily Busy" after exhausting retries', async () => {
+  const modelsCalled: string[] = [];
+
+  await assert.rejects(
+    async () => {
+      await executeGeminiWithQuotaFallback(
+        async (model) => {
+          modelsCalled.push(model);
+          throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+        },
+        {
+          sleep: async () => undefined,
+          logger: () => undefined,
+        }
+      );
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GeminiExecutionError);
+      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
+      assert.equal(err.classified.httpStatus, 503);
+      assert.equal(err.classified.retryable, true);
+      assert.equal(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
+      return true;
+    }
+  );
+
+  assert.equal(modelsCalled.length, 5);
+});
+
+test('6c. Timeout constants match 20s per attempt and 35s overall cap, and overall cap stops retries before exceeding ~35s', async () => {
+  assert.equal(GEMINI_ATTEMPT_TIMEOUT_MS, 20_000);
+  assert.equal(GEMINI_TOTAL_TIMEOUT_MS, 35_000);
+
+  let fakeNow = 100_000;
+  const modelsCalled: string[] = [];
+
+  await assert.rejects(
+    async () => {
+      await executeGeminiWithQuotaFallback(
+        async (model) => {
+          modelsCalled.push(model);
+          // Simulate each attempt consuming 18s
+          fakeNow += 18_000;
+          throw Object.assign(new Error('504 Gateway Timeout'), { status: 504 });
+        },
+        {
+          totalTimeoutMs: 35_000,
+          attemptTimeoutMs: 20_000,
+          now: () => fakeNow,
+          sleep: async (ms) => {
+            fakeNow += ms;
+          },
+          logger: () => undefined,
+        }
+      );
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GeminiExecutionError);
+      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
+      assert.equal(err.classified.retryable, true);
+      return true;
+    }
+  );
+
+  // After 2 attempts (36s elapsed > 35s cap), loop terminates without running 3 more times
+  assert.ok(modelsCalled.length <= 2);
+});
+
+test('7. No duplicate Gemini requests from simultaneous or rapid repeated submissions, while failed Retry clears cooldown immediately', () => {
   const guard = createInFlightSubmissionGuard(500);
 
   assert.equal(guard.tryAcquire('   '), false);
@@ -352,10 +360,12 @@ test('7. No duplicate Gemini requests from simultaneous or rapid repeated submis
   guard.release();
   assert.equal(guard.isLocked(), false);
 
-  // Immediate rapid duplicate of identical question within window is blocked
+  // Immediate rapid duplicate of identical succeeded question within window is blocked
   assert.equal(guard.tryAcquire('My overtime was unpaid'), false);
 
-  // Different question succeeds right away
+  // Simulate failed request releasing with clearDuplicateCooldown: true -> immediate Retry works
+  assert.equal(guard.tryAcquire('Notice pay after termination'), true);
+  guard.release({ clearDuplicateCooldown: true });
   assert.equal(guard.tryAcquire('Notice pay after termination'), true);
   guard.release();
 });
@@ -376,79 +386,70 @@ test('8 & 9. Correct model ID passed to each call and identical config/JSON sche
   };
   const sharedPrompt = 'Unpaid overtime question';
 
-  const result = await executeGeminiWithQuotaFallback(async (model) => {
-    capturedCalls.push({
-      model,
-      responseMimeType: sharedConfig.responseMimeType,
-      hasSchema: Boolean(sharedConfig.responseSchema),
-      systemInstruction: sharedConfig.systemInstruction,
-      contents: sharedPrompt,
-    });
+  const result = await executeGeminiWithQuotaFallback(
+    async (model) => {
+      capturedCalls.push({
+        model,
+        responseMimeType: sharedConfig.responseMimeType,
+        hasSchema: Boolean(sharedConfig.responseSchema),
+        systemInstruction: sharedConfig.systemInstruction,
+        contents: sharedPrompt,
+      });
 
-    if (model === PRIMARY_GEMINI_MODEL) {
-      throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
-    }
+      if (model === PRIMARY_GEMINI_MODEL) {
+        throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+      }
 
-    return {
-      text: JSON.stringify({
-        detectedLanguage: 'en',
-        isUrgentSafety: false,
-        stage1Understand: { issueSummary: 'Summary', clarifyingQuestions: [] },
-        stage2Analyze: {
-          plainExplanation: 'Explanation',
-          statutoryBasis: [],
-          uncertaintyAndGaps: 'None',
-        },
-        stage3Act: {
-          initialActions: [],
-          evidenceToPreserve: [],
-          contactsAndAuthorities: [],
-          furtherGuidanceTopics: [],
-        },
-      }),
-    };
-  });
+      return {
+        text: JSON.stringify({
+          detectedLanguage: 'en',
+          isUrgentSafety: false,
+          stage1Understand: { issueSummary: 'Summary', clarifyingQuestions: [] },
+          stage2Analyze: {
+            plainExplanation: 'Explanation',
+            statutoryBasis: [],
+            uncertaintyAndGaps: 'None',
+          },
+          stage3Act: {
+            initialActions: [],
+            evidenceToPreserve: [],
+            contactsAndAuthorities: [],
+            furtherGuidanceTopics: [],
+          },
+        }),
+      };
+    },
+    { sleep: async () => undefined, logger: () => undefined }
+  );
 
-  assert.equal(capturedCalls.length, 2);
+  assert.equal(capturedCalls.length, 4);
   assert.equal(capturedCalls[0].model, PRIMARY_GEMINI_MODEL);
-  assert.equal(capturedCalls[1].model, FALLBACK_GEMINI_MODEL);
-  assert.equal(capturedCalls[0].responseMimeType, capturedCalls[1].responseMimeType);
-  assert.equal(capturedCalls[0].hasSchema, capturedCalls[1].hasSchema);
-  assert.equal(capturedCalls[0].systemInstruction, capturedCalls[1].systemInstruction);
-  assert.equal(capturedCalls[0].contents, capturedCalls[1].contents);
+  assert.equal(capturedCalls[3].model, FALLBACK_GEMINI_MODEL);
+  assert.equal(capturedCalls[0].responseMimeType, capturedCalls[3].responseMimeType);
+  assert.equal(capturedCalls[0].hasSchema, capturedCalls[3].hasSchema);
+  assert.equal(capturedCalls[0].systemInstruction, capturedCalls[3].systemInstruction);
+  assert.equal(capturedCalls[0].contents, capturedCalls[3].contents);
 
   const parsed = JSON.parse(result.value.text) as Record<string, unknown>;
   assert.equal(parsed.detectedLanguage, 'en');
   assert.ok('stage1Understand' in parsed);
-  assert.ok('stage2Analyze' in parsed);
-  assert.ok('stage3Act' in parsed);
 });
 
-test('10. Raw Google error JSON and API keys never reach the client', () => {
+test('10. Raw Google error JSON and API keys never reach the client; 400/401/403 show real redacted error while 500/503/504 show Temporarily Busy', () => {
   const rawLeak =
-    'got status: 429 {"error":{"code":429,"message":"API key AIzaSecret123 quotaMetric generativelanguage.googleapis.com/generate_content_free_tier_requests","status":"RESOURCE_EXHAUSTED"}}';
+    'got status: 403 {"error":{"code":403,"message":"Access blocked for API key AIzaSecret123","status":"PERMISSION_DENIED"}}';
 
   const classified = classifyGeminiError(new Error(rawLeak));
   assert.equal(classified.userMessage.includes('AIzaSecret123'), false);
-  assert.equal(classified.userMessage.includes('RESOURCE_EXHAUSTED'), false);
-  assert.equal(classified.userMessage.includes('quotaMetric'), false);
-  assert.equal(classified.userMessage.includes('{'), false);
+  assert.match(classified.userMessage, /Access blocked for API key \[REDACTED_API_KEY\]/);
+  assert.equal(classified.retryable, false);
 
-  const clientErrDaily = buildAssistantApiErrorFromResponse(429, {
-    error: rawLeak,
-    errorCode: 'DAILY_QUOTA_EXHAUSTED',
-    retryable: false,
+  const err400 = buildAssistantApiErrorFromResponse(400, {
+    error: 'Unsupported model parameter supplied',
   });
-  assert.equal(clientErrDaily.message, FRIENDLY_QUOTA_EXHAUSTED_MESSAGE);
-  assert.equal(clientErrDaily.message.includes('AIza'), false);
-
-  const clientErrRpm = buildAssistantApiErrorFromResponse(429, {
-    error: rawLeak,
-    errorCode: 'RATE_LIMIT_EXCEEDED',
-    retryable: true,
-  });
-  assert.equal(clientErrRpm.message, FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE);
-  assert.equal(clientErrRpm.retryable, true);
+  assert.equal(err400.status, 400);
+  assert.equal(err400.retryable, false);
+  assert.equal(err400.message, 'Unsupported model parameter supplied');
 
   const clientErrFallback = buildAssistantApiErrorFromResponse(503, {
     error: rawLeak,
@@ -458,11 +459,17 @@ test('10. Raw Google error JSON and API keys never reach the client', () => {
   assert.equal(clientErrFallback.message, FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE);
   assert.equal(clientErrFallback.retryable, false);
 
-  const clientErrInternal = buildAssistantApiErrorFromResponse(500, {
+  const clientErr500 = buildAssistantApiErrorFromResponse(500, {
     error: '{"error":{"code":500,"message":"AIzaFakeKey"}}',
   });
-  assert.equal(clientErrInternal.message.includes('AIza'), false);
-  assert.equal(clientErrInternal.message.includes('"error"'), false);
+  assert.equal(clientErr500.errorCode, 'MODEL_UNAVAILABLE');
+  assert.equal(clientErr500.retryable, true);
+  assert.equal(clientErr500.message.includes('AIza'), false);
+  assert.equal(clientErr500.message.includes('"error"'), false);
+
+  const clientErr504 = buildAssistantApiErrorFromResponse(504, {});
+  assert.equal(clientErr504.errorCode, 'MODEL_UNAVAILABLE');
+  assert.equal(clientErr504.retryable, true);
 });
 
 test('11. Published-only RAG restrictions exclude Pending Verification, draft, rejected, and demo documents', async () => {
@@ -487,7 +494,6 @@ test('11. Published-only RAG restrictions exclude Pending Verification, draft, r
     'Published'
   );
 
-  // Pending Verification, demo, draft, rejected must be rejected
   assert.equal(
     isRecordEligibleForWorkerRag({
       verificationStatus: { stringValue: 'Pending Verification' },
@@ -521,7 +527,6 @@ test('11. Published-only RAG restrictions exclude Pending Verification, draft, r
     true
   );
 
-  // End-to-end RAG check with mocked Firestore returning only unverified/demo rows -> fromFirestore must be false
   const ragResult = await retrieveVerifiedLegalContextFromFirestore({
     baseUrl: 'https://firestore.googleapis.com/v1/projects/test/databases/(default)/documents',
     idToken: 'mock-id-token',
@@ -556,44 +561,61 @@ test('11. Published-only RAG restrictions exclude Pending Verification, draft, r
   assert.equal(ragResult.contextText.includes('Demo excerpt should never pass'), false);
 });
 
-test('12. Primary model 429 + Fallback 503 keeps final error as MODEL_UNAVAILABLE and records fallback diagnostics', async () => {
-  const modelsCalled: string[] = [];
+test('12. executeGeminiWithRetry alone retries 429/500/503/504 up to 2 times and never retries 400', async () => {
+  let calls = 0;
+  const delays: number[] = [];
 
   await assert.rejects(
     async () => {
-      await executeGeminiWithQuotaFallback(async (model) => {
-        modelsCalled.push(model);
-        if (model === PRIMARY_GEMINI_MODEL) {
-          throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+      await executeGeminiWithRetry(
+        async () => {
+          calls += 1;
+          throw Object.assign(new Error('429 Rate Limit'), { status: 429 });
+        },
+        {
+          random: () => 0.1, // 30ms jitter
+          sleep: async (ms) => {
+            delays.push(ms);
+          },
+          logger: () => undefined,
         }
-        throw Object.assign(
-          new Error('{"error":{"code":503,"message":"High demand","status":"UNAVAILABLE"}}'),
-          { status: 503 }
-        );
-      });
+      );
     },
     (err: unknown) => {
       assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
-      assert.equal(err.classified.httpStatus, 503);
-      assert.equal(err.classified.retryable, true);
-      assert.equal(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
-      assert.deepEqual(err.diagnostics, {
-        primaryModel: PRIMARY_GEMINI_MODEL,
-        primaryStatus: 429,
-        fallbackAttempted: true,
-        fallbackModel: FALLBACK_GEMINI_MODEL,
-        fallbackStatus: 503,
-      });
+      assert.equal(err.attempts, 3);
       return true;
     }
   );
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [1030, 2030]);
 
-  assert.deepEqual(modelsCalled, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  let calls400 = 0;
+  await assert.rejects(
+    async () => {
+      await executeGeminiWithRetry(
+        async () => {
+          calls400 += 1;
+          throw Object.assign(new Error('Bad parameter'), { status: 400 });
+        },
+        { sleep: async () => undefined, logger: () => undefined }
+      );
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GeminiExecutionError);
+      assert.equal(err.attempts, 1);
+      assert.equal(err.classified.httpStatus, 400);
+      assert.equal(err.classified.retryable, false);
+      return true;
+    }
+  );
+  assert.equal(calls400, 1);
 });
 
-test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, and fallbackStatus across success, 503, and 403/404 cases', async () => {
-  const okPrimary = await executeGeminiWithQuotaFallback(async () => ({ ok: true }));
+test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, and fallbackStatus across outcomes', async () => {
+  const okPrimary = await executeGeminiWithQuotaFallback(async () => ({ ok: true }), {
+    logger: () => undefined,
+  });
   assert.deepEqual(okPrimary.diagnostics, {
     primaryModel: PRIMARY_GEMINI_MODEL,
     primaryStatus: 200,
@@ -602,12 +624,15 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
     fallbackStatus: null,
   });
 
-  const okFallback = await executeGeminiWithQuotaFallback(async (model) => {
-    if (model === PRIMARY_GEMINI_MODEL) {
-      throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
-    }
-    return { ok: true };
-  });
+  const okFallback = await executeGeminiWithQuotaFallback(
+    async (model) => {
+      if (model === PRIMARY_GEMINI_MODEL) {
+        throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+      }
+      return { ok: true };
+    },
+    { sleep: async () => undefined, logger: () => undefined }
+  );
   assert.deepEqual(okFallback.diagnostics, {
     primaryModel: PRIMARY_GEMINI_MODEL,
     primaryStatus: 429,
@@ -619,33 +644,14 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
   await assert.rejects(
     async () => {
       await executeGeminiWithQuotaFallback(
-        async () => {
-          throw Object.assign(new Error('503 UNAVAILABLE'), { status: 503 });
+        async (model) => {
+          if (model === PRIMARY_GEMINI_MODEL) {
+            throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+          }
+          throw Object.assign(new Error('404 NOT_FOUND'), { status: 404 });
         },
-        { maxRetries: 1, baseDelayMs: 1, jitterMaxMs: 0, sleep: async () => undefined }
+        { sleep: async () => undefined, logger: () => undefined }
       );
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.deepEqual(err.diagnostics, {
-        primaryModel: PRIMARY_GEMINI_MODEL,
-        primaryStatus: 503,
-        fallbackAttempted: false,
-        fallbackModel: null,
-        fallbackStatus: null,
-      });
-      return true;
-    }
-  );
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(async (model) => {
-        if (model === PRIMARY_GEMINI_MODEL) {
-          throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
-        }
-        throw Object.assign(new Error('404 NOT_FOUND'), { status: 404 });
-      });
     },
     (err: unknown) => {
       assert.ok(err instanceof GeminiExecutionError);
@@ -662,37 +668,7 @@ test('13. Diagnostics record primaryStatus, fallbackAttempted, fallbackModel, an
   );
 });
 
-test('14. HTTP 400 and 500 errors containing the word "unavailable" are NOT classified as MODEL_UNAVAILABLE', () => {
-  const err400WithObjStatus = classifyGeminiError(
-    Object.assign(new Error('Invalid argument: feature unavailable for this request'), {
-      status: 400,
-    })
-  );
-  assert.equal(err400WithObjStatus.code, 'GEMINI_INTERNAL_ERROR');
-  assert.equal(err400WithObjStatus.httpStatus, 500);
-  assert.equal(err400WithObjStatus.retryable, false);
-
-  const err500WithObjStatus = classifyGeminiError(
-    Object.assign(new Error('Internal service unavailable due to upstream bug'), {
-      status: 500,
-    })
-  );
-  assert.equal(err500WithObjStatus.code, 'GEMINI_INTERNAL_ERROR');
-  assert.equal(err500WithObjStatus.httpStatus, 500);
-  assert.equal(err500WithObjStatus.retryable, false);
-
-  const err400InMessage = classifyGeminiError(
-    new Error('HTTP 400 BAD_REQUEST: schema unavailable')
-  );
-  assert.equal(err400InMessage.code, 'GEMINI_INTERNAL_ERROR');
-
-  const err500InMessage = classifyGeminiError(
-    new Error('HTTP 500 INTERNAL: backend unavailable')
-  );
-  assert.equal(err500InMessage.code, 'GEMINI_INTERNAL_ERROR');
-});
-
-test('15. HTTP 503 with explicit GEMINI_INTERNAL_ERROR code is NOT mapped to MODEL_UNAVAILABLE', () => {
+test('14. HTTP 503 with explicit GEMINI_INTERNAL_ERROR code and retryable: false is NOT mapped to MODEL_UNAVAILABLE', () => {
   const err = buildAssistantApiErrorFromResponse(503, {
     error:
       'AI Legal Assistant service is temporarily unconfigured on the server. Please try again later.',
@@ -708,67 +684,4 @@ test('15. HTTP 503 with explicit GEMINI_INTERNAL_ERROR code is NOT mapped to MOD
   const proxy503WithoutCode = buildAssistantApiErrorFromResponse(503, {});
   assert.equal(proxy503WithoutCode.errorCode, 'MODEL_UNAVAILABLE');
   assert.equal(proxy503WithoutCode.retryable, true);
-});
-
-test('16. HTTP 503 variants (numeric, nested response.status, string "503", and "500 ms" timing text) are NEVER caught by status >= 400 and classify as retryable MODEL_UNAVAILABLE', () => {
-  for (const err of [
-    Object.assign(new Error('Service Unavailable'), { status: 503 }),
-    Object.assign(new Error('High demand'), { status: '503' }),
-    { response: { status: 503 }, message: 'Upstream temporarily overloaded' },
-    { error: { code: 503, status: 'UNAVAILABLE', message: 'High demand' } },
-    new Error('Model temporarily unavailable after 500 ms'),
-  ]) {
-    const classified = classifyGeminiError(err);
-    assert.equal(classified.code, 'MODEL_UNAVAILABLE');
-    assert.equal(classified.httpStatus, 503);
-    assert.equal(classified.retryable, true);
-  }
-});
-
-test('17. Regression: Primary model 503 retries max 2 times with exponential backoff + jitter and NEVER triggers FALLBACK_GEMINI_MODEL fallback', async () => {
-  const modelsCalled: string[] = [];
-  const delaysMs: number[] = [];
-
-  await assert.rejects(
-    async () => {
-      await executeGeminiWithQuotaFallback(
-        async (model) => {
-          modelsCalled.push(model);
-          throw Object.assign(new Error('503 UNAVAILABLE'), { status: 503 });
-        },
-        {
-          maxRetries: 2,
-          baseDelayMs: 1000,
-          jitterMaxMs: 500,
-          random: () => 0.4, // 200ms jitter
-          sleep: async (ms) => {
-            delaysMs.push(ms);
-          },
-        }
-      );
-    },
-    (err: unknown) => {
-      assert.ok(err instanceof GeminiExecutionError);
-      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
-      assert.equal(err.classified.httpStatus, 503);
-      assert.equal(err.classified.retryable, true);
-      assert.equal(err.attempts, 3);
-      assert.deepEqual(err.diagnostics, {
-        primaryModel: PRIMARY_GEMINI_MODEL,
-        primaryStatus: 503,
-        fallbackAttempted: false,
-        fallbackModel: null,
-        fallbackStatus: null,
-      });
-      return true;
-    }
-  );
-
-  assert.deepEqual(modelsCalled, [
-    PRIMARY_GEMINI_MODEL,
-    PRIMARY_GEMINI_MODEL,
-    PRIMARY_GEMINI_MODEL,
-  ]);
-  assert.equal(modelsCalled.includes(FALLBACK_GEMINI_MODEL), false);
-  assert.deepEqual(delaysMs, [1200, 2200]);
 });

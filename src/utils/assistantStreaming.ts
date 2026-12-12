@@ -7,10 +7,22 @@ import type {
 import {
   FALLBACK_GEMINI_MODEL,
   FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
+  FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+  GEMINI_FALLBACK_MAX_RETRIES,
+  GEMINI_PRIMARY_MAX_RETRIES,
+  GEMINI_RETRY_BASE_DELAY_MS,
+  GEMINI_RETRY_JITTER_MAX_MS,
+  GEMINI_TOTAL_TIMEOUT_MS,
   GeminiExecutionError,
   PRIMARY_GEMINI_MODEL,
   classifyGeminiError,
+  computeExponentialBackoffDelayMs,
+  extractDiagnosticStatusFromError,
   isFallbackUnavailableError,
+  logGeminiAttemptEvent,
+  sanitizeRealErrorMessage,
+  type ClassifiedGeminiError,
+  type GeminiAttemptLog,
 } from './geminiReliability.ts';
 import type { RetrievedVerifiedSource } from './firestoreRagRetrieval.ts';
 import { normalizeSectionKey } from './legalRag.ts';
@@ -22,6 +34,7 @@ import {
 } from './citationVerification.ts';
 
 export const ASSISTANT_STREAM_TIMEOUT_MS = 20_000;
+export const ASSISTANT_TOTAL_TIMEOUT_MS = GEMINI_TOTAL_TIMEOUT_MS;
 export const ASSISTANT_MAX_OUTPUT_TOKENS = 800;
 
 export interface AssistantMoreGuidanceDetails {
@@ -104,10 +117,10 @@ export function getAssistantThinkingConfig(model: string): {
   thinkingLevel: ThinkingLevel;
 } {
   const lower = (model || '').toLowerCase();
-  if (lower.includes('hydrogen')) {
-    return { thinkingLevel: ThinkingLevel.LOW };
+  if (lower.includes('flash-lite')) {
+    return { thinkingLevel: ThinkingLevel.MINIMAL };
   }
-  return { thinkingLevel: ThinkingLevel.MINIMAL };
+  return { thinkingLevel: ThinkingLevel.LOW };
 }
 
 export function buildAssistantStreamingSystemPrompt(params: {
@@ -439,23 +452,28 @@ export class AssistantTimeoutError extends Error {
   }
 }
 
-function isTimeoutOrQuotaError(err: unknown): {
-  isTimeout: boolean;
-  is429: boolean;
-  isThinkingUnsupported400: boolean;
-} {
-  if (err instanceof AssistantTimeoutError) {
-    return { isTimeout: true, is429: false, isThinkingUnsupported400: false };
+export type StreamFailureReason =
+  | '429'
+  | '500'
+  | '503'
+  | '504'
+  | 'network'
+  | 'timeout';
+
+function getFallbackReasonFromError(
+  err: unknown,
+  classified: ClassifiedGeminiError
+): StreamFailureReason {
+  if (err instanceof AssistantTimeoutError || classified.httpStatus === 504) {
+    return 'timeout';
   }
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  const classified = classifyGeminiError(err);
-  const is429 = classified.httpStatus === 429;
-  const isTimeout =
-    /timed out|timeout|aborted|AbortError/i.test(msg) ||
-    (err instanceof Error && err.name === 'AbortError');
-  const isThinkingUnsupported400 =
-    /400|INVALID_ARGUMENT/i.test(msg) && /thinking/i.test(msg);
-  return { isTimeout, is429, isThinkingUnsupported400 };
+  const diag = extractDiagnosticStatusFromError(err, classified.httpStatus);
+  if (diag === 429) return '429';
+  if (diag === 500) return '500';
+  if (diag === 504) return 'timeout';
+  if (diag === 'network') return 'network';
+  if (diag === 'timeout') return 'timeout';
+  return '503';
 }
 
 export type StreamFactory = (params: {
@@ -467,27 +485,59 @@ export type StreamFactory = (params: {
 export async function executeAssistantStreamWithTimeoutAndFallback(params: {
   createStream: StreamFactory;
   onChunk: (deltaText: string, accumulatedText: string, model: string) => void;
-  onFallbackReset?: (fromModel: string, toModel: string, reason: '429' | 'timeout') => void;
+  onFallbackReset?: (
+    fromModel: string,
+    toModel: string,
+    reason: StreamFailureReason
+  ) => void;
   primaryModel?: string;
   fallbackModel?: string;
   timeoutMs?: number;
+  totalTimeoutMs?: number;
+  primaryMaxRetries?: number;
+  fallbackMaxRetries?: number;
+  baseDelayMs?: number;
+  jitterMaxMs?: number;
   externalSignal?: AbortSignal;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+  now?: () => number;
+  logger?: (entry: GeminiAttemptLog) => void;
 }): Promise<{
   fullText: string;
   modelUsed: string;
   usedFallback: boolean;
-  fallbackReason?: '429' | 'timeout';
+  attempts: number;
+  delaysMs: number[];
+  fallbackReason?: StreamFailureReason;
 }> {
   const primaryModel = params.primaryModel ?? PRIMARY_GEMINI_MODEL;
   const fallbackModel = params.fallbackModel ?? FALLBACK_GEMINI_MODEL;
-  const timeoutMs = params.timeoutMs ?? ASSISTANT_STREAM_TIMEOUT_MS;
+  const perAttemptTimeoutMs = params.timeoutMs ?? ASSISTANT_STREAM_TIMEOUT_MS;
+  const totalTimeoutMs = params.totalTimeoutMs ?? ASSISTANT_TOTAL_TIMEOUT_MS;
+  const primaryMaxRetries =
+    params.primaryMaxRetries ?? GEMINI_PRIMARY_MAX_RETRIES;
+  const fallbackMaxRetries =
+    params.fallbackMaxRetries ?? GEMINI_FALLBACK_MAX_RETRIES;
+  const baseDelayMs = params.baseDelayMs ?? GEMINI_RETRY_BASE_DELAY_MS;
+  const jitterMaxMs = params.jitterMaxMs ?? GEMINI_RETRY_JITTER_MAX_MS;
+  const sleep =
+    params.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const random = params.random ?? Math.random;
+  const now = params.now ?? (() => Date.now());
+  const logger = params.logger ?? logGeminiAttemptEvent;
 
-  const runSingleModel = async (
+  const deadlineAtMs = now() + Math.max(perAttemptTimeoutMs, totalTimeoutMs);
+  const delaysMs: number[] = [];
+  let totalAttempts = 0;
+
+  const runSingleAttempt = async (
     model: string,
-    thinkingOverride?: ThinkingLevel
+    attemptTimeoutMs: number
   ): Promise<string> => {
     const controller = new AbortController();
     let timedOut = false;
+    let hasStartedStreaming = false;
 
     const onExternalAbort = () => controller.abort();
     if (params.externalSignal) {
@@ -505,8 +555,15 @@ export async function executeAssistantStreamWithTimeoutAndFallback(params: {
       timeoutHandle = setTimeout(() => {
         timedOut = true;
         controller.abort();
-        reject(new AssistantTimeoutError(`Model ${model} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
+        reject(
+          Object.assign(
+            new AssistantTimeoutError(
+              `Model ${model} timed out after ${attemptTimeoutMs}ms`
+            ),
+            { hasStartedStreaming }
+          )
+        );
+      }, attemptTimeoutMs);
     });
 
     let accumulated = '';
@@ -514,18 +571,23 @@ export async function executeAssistantStreamWithTimeoutAndFallback(params: {
       const stream = await params.createStream({
         model,
         signal: controller.signal,
-        thinkingLevel:
-          thinkingOverride ?? getAssistantThinkingConfig(model).thinkingLevel,
+        thinkingLevel: getAssistantThinkingConfig(model).thinkingLevel,
       });
 
       for await (const chunk of stream) {
         if (controller.signal.aborted) {
-          throw timedOut
-            ? new AssistantTimeoutError(`Model ${model} timed out after ${timeoutMs}ms`)
-            : new Error('Client aborted request');
+          throw Object.assign(
+            timedOut
+              ? new AssistantTimeoutError(
+                  `Model ${model} timed out after ${attemptTimeoutMs}ms`
+                )
+              : new Error('Client aborted request'),
+            { hasStartedStreaming }
+          );
         }
         const delta = typeof chunk?.text === 'string' ? chunk.text : '';
         if (delta) {
+          hasStartedStreaming = true;
           accumulated += delta;
           params.onChunk(delta, accumulated, model);
         }
@@ -537,7 +599,21 @@ export async function executeAssistantStreamWithTimeoutAndFallback(params: {
       return await Promise.race([consumeStream, timeoutPromise]);
     } catch (err) {
       if (timedOut) {
-        throw new AssistantTimeoutError(`Model ${model} timed out after ${timeoutMs}ms`);
+        throw Object.assign(
+          new AssistantTimeoutError(
+            `Model ${model} timed out after ${attemptTimeoutMs}ms`
+          ),
+          { hasStartedStreaming }
+        );
+      }
+      if (err && typeof err === 'object') {
+        try {
+          (err as Record<string, unknown>).hasStartedStreaming =
+            hasStartedStreaming ||
+            Boolean((err as Record<string, unknown>).hasStartedStreaming);
+        } catch {
+          // Ignore non-extensible error objects
+        }
       }
       throw err;
     } finally {
@@ -548,90 +624,309 @@ export async function executeAssistantStreamWithTimeoutAndFallback(params: {
     }
   };
 
-  try {
-    const text = await runSingleModel(primaryModel);
-    return { fullText: text, modelUsed: primaryModel, usedFallback: false };
-  } catch (primaryErr) {
-    if (params.externalSignal?.aborted) {
-      throw primaryErr;
-    }
-    const flags = isTimeoutOrQuotaError(primaryErr);
+  const runModelWithRetries = async (args: {
+    model: string;
+    maxRetries: number;
+    usedFallback: boolean;
+  }): Promise<{ text: string; lastError?: unknown; lastClassified?: ClassifiedGeminiError }> => {
+    let lastError: unknown;
+    let lastClassified: ClassifiedGeminiError | undefined;
 
-    const classifyFallbackFailure = (fbErr: unknown) => {
-      if (isFallbackUnavailableError(fbErr)) {
+    for (let retryIdx = 0; retryIdx <= args.maxRetries; retryIdx += 1) {
+      if (params.externalSignal?.aborted) {
+        throw new Error('Client aborted request');
+      }
+
+      const remainingBudgetMs = deadlineAtMs - now();
+      if (remainingBudgetMs <= 0) {
+        const capErr = new AssistantTimeoutError(
+          `Assistant overall cap (${totalTimeoutMs}ms) reached before ${args.model} attempt ${
+            retryIdx + 1
+          }`
+        );
         return {
-          code: 'FALLBACK_UNAVAILABLE' as const,
-          httpStatus: 503 as const,
-          retryable: false,
-          userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
+          text: '',
+          lastError: capErr,
+          lastClassified: classifyGeminiError(capErr),
         };
       }
-      return classifyGeminiError(fbErr);
-    };
 
-    if (flags.isThinkingUnsupported400) {
+      const attemptTimeoutMs = Math.min(perAttemptTimeoutMs, remainingBudgetMs);
+      totalAttempts += 1;
+
       try {
-        const retriedText = await runSingleModel(primaryModel, ThinkingLevel.LOW);
-        return {
-          fullText: retriedText,
-          modelUsed: primaryModel,
-          usedFallback: false,
-        };
-      } catch (retryErr) {
-        const retryFlags = isTimeoutOrQuotaError(retryErr);
-        if (!retryFlags.is429 && !retryFlags.isTimeout) {
-          throw new GeminiExecutionError(
-            classifyGeminiError(retryErr),
-            1,
-            []
-          );
+        const text = await runSingleAttempt(args.model, attemptTimeoutMs);
+        logger({
+          event: 'gemini_attempt_success',
+          model: args.model,
+          attemptNumber: retryIdx + 1,
+          httpStatus: 200,
+          usedFallback: args.usedFallback,
+        });
+        return { text };
+      } catch (err) {
+        if (params.externalSignal?.aborted) {
+          throw err;
         }
-        const reason: '429' | 'timeout' = retryFlags.is429 ? '429' : 'timeout';
-        params.onFallbackReset?.(primaryModel, fallbackModel, reason);
-        try {
-          const fbText = await runSingleModel(fallbackModel);
-          return {
-            fullText: fbText,
-            modelUsed: fallbackModel,
-            usedFallback: true,
-            fallbackReason: reason,
-          };
-        } catch (fbErr) {
-          throw new GeminiExecutionError(
-            classifyFallbackFailure(fbErr),
-            2,
-            []
-          );
+
+        const classified = classifyGeminiError(err);
+        const diagStatus = extractDiagnosticStatusFromError(err, classified.httpStatus);
+        const startedStreaming = Boolean(
+          err &&
+            typeof err === 'object' &&
+            (err as Record<string, unknown>).hasStartedStreaming
+        );
+
+        logger({
+          event: 'gemini_attempt_error',
+          model: args.model,
+          attemptNumber: retryIdx + 1,
+          httpStatus: diagStatus,
+          usedFallback: args.usedFallback,
+          retryable: classified.retryable,
+          ...(classified.retryable
+            ? {}
+            : { error: sanitizeRealErrorMessage(err, classified.userMessage) }),
+        });
+
+        // Non-retryable (400 / 401 / 403): show real error, log it, never retry or fallback
+        if (!classified.retryable) {
+          throw Object.assign(err instanceof Error ? err : new Error(classified.userMessage), {
+            _nonRetryableClassified: classified,
+            _nonRetryableDiagStatus: diagStatus,
+            _usedFallback: args.usedFallback,
+          });
+        }
+
+        // If streaming already started (chunks emitted), NEVER retry mid-stream
+        if (startedStreaming) {
+          throw Object.assign(new Error(FRIENDLY_MODEL_UNAVAILABLE_MESSAGE), {
+            _midStreamInterrupted: true,
+            _diagStatus: diagStatus,
+            _usedFallback: args.usedFallback,
+          });
+        }
+
+        lastError = err;
+        lastClassified = classified;
+
+        if (retryIdx < args.maxRetries) {
+          const delayMs = computeExponentialBackoffDelayMs({
+            retryIndex: retryIdx,
+            baseDelayMs,
+            jitterMaxMs,
+            random,
+          });
+          const remainingBeforeSleep = deadlineAtMs - now();
+          if (delayMs >= remainingBeforeSleep) {
+            break;
+          }
+          delaysMs.push(delayMs);
+          await sleep(delayMs);
         }
       }
     }
 
-    if (!flags.is429 && !flags.isTimeout) {
-      throw new GeminiExecutionError(
-        classifyGeminiError(primaryErr),
-        1,
-        []
-      );
+    return { text: '', lastError, lastClassified };
+  };
+
+  let primaryStatus: number | 'network' | 'timeout' | 'unknown' = 'unknown';
+
+  try {
+    const primaryOutcome = await runModelWithRetries({
+      model: primaryModel,
+      maxRetries: primaryMaxRetries,
+      usedFallback: false,
+    });
+
+    if (primaryOutcome.text || !primaryOutcome.lastError) {
+      return {
+        fullText: primaryOutcome.text,
+        modelUsed: primaryModel,
+        usedFallback: false,
+        attempts: totalAttempts,
+        delaysMs,
+      };
     }
 
-    const reason: '429' | 'timeout' = flags.is429 ? '429' : 'timeout';
+    const primaryErr = primaryOutcome.lastError;
+    const primaryClassified =
+      primaryOutcome.lastClassified ?? classifyGeminiError(primaryErr);
+    primaryStatus = extractDiagnosticStatusFromError(
+      primaryErr,
+      primaryClassified.httpStatus
+    );
+    const reason = getFallbackReasonFromError(primaryErr, primaryClassified);
+
+    // Check overall cap before invoking fallback
+    if (deadlineAtMs - now() <= 0) {
+      const busyClassified: ClassifiedGeminiError = {
+        code: 'MODEL_UNAVAILABLE',
+        httpStatus: 503,
+        retryable: true,
+        userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+      };
+      logger({
+        event: 'gemini_final_error',
+        model: primaryModel,
+        attemptNumber: totalAttempts,
+        httpStatus: primaryStatus,
+        usedFallback: false,
+        retryable: true,
+        error: busyClassified.userMessage,
+      });
+      throw new GeminiExecutionError(busyClassified, totalAttempts, delaysMs, {
+        primaryModel,
+        primaryStatus,
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null,
+      });
+    }
+
     params.onFallbackReset?.(primaryModel, fallbackModel, reason);
 
-    try {
-      const fallbackText = await runSingleModel(fallbackModel);
+    const fallbackOutcome = await runModelWithRetries({
+      model: fallbackModel,
+      maxRetries: fallbackMaxRetries,
+      usedFallback: true,
+    });
+
+    if (fallbackOutcome.text || !fallbackOutcome.lastError) {
       return {
-        fullText: fallbackText,
+        fullText: fallbackOutcome.text,
         modelUsed: fallbackModel,
         usedFallback: true,
+        attempts: totalAttempts,
+        delaysMs,
         fallbackReason: reason,
       };
-    } catch (fbErr) {
+    }
+
+    const fbErr = fallbackOutcome.lastError;
+    const fbClassified =
+      fallbackOutcome.lastClassified ?? classifyGeminiError(fbErr);
+    const fbStatus = extractDiagnosticStatusFromError(
+      fbErr,
+      fbClassified.httpStatus
+    );
+
+    if (isFallbackUnavailableError(fbErr)) {
       throw new GeminiExecutionError(
-        classifyFallbackFailure(fbErr),
-        2,
-        []
+        {
+          code: 'FALLBACK_UNAVAILABLE',
+          httpStatus: 503,
+          retryable: false,
+          userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
+        },
+        totalAttempts,
+        delaysMs,
+        {
+          primaryModel,
+          primaryStatus,
+          fallbackAttempted: true,
+          fallbackModel,
+          fallbackStatus: fbStatus,
+        }
       );
     }
+
+    // Both primary and fallback failed on retryable errors -> "AI Service Temporarily Busy"
+    const busyClassified: ClassifiedGeminiError = {
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: 503,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    };
+    logger({
+      event: 'gemini_final_error',
+      model: fallbackModel,
+      attemptNumber: totalAttempts,
+      httpStatus: fbStatus,
+      usedFallback: true,
+      retryable: true,
+      error: busyClassified.userMessage,
+    });
+    throw new GeminiExecutionError(busyClassified, totalAttempts, delaysMs, {
+      primaryModel,
+      primaryStatus,
+      fallbackAttempted: true,
+      fallbackModel,
+      fallbackStatus: fbStatus,
+    });
+  } catch (err) {
+    if (err instanceof GeminiExecutionError) {
+      throw err;
+    }
+    if (params.externalSignal?.aborted) {
+      throw err;
+    }
+
+    if (err && typeof err === 'object') {
+      const rec = err as Record<string, unknown>;
+      if (rec._nonRetryableClassified) {
+        const nonRetryableClassified =
+          rec._nonRetryableClassified as ClassifiedGeminiError;
+        const usedFallback = Boolean(rec._usedFallback);
+        const diagStatus = (rec._nonRetryableDiagStatus ??
+          nonRetryableClassified.httpStatus) as number | 'network' | 'timeout' | 'unknown';
+        logger({
+          event: 'gemini_final_error',
+          model: usedFallback ? fallbackModel : primaryModel,
+          attemptNumber: totalAttempts,
+          httpStatus: diagStatus,
+          usedFallback,
+          retryable: false,
+          error: nonRetryableClassified.userMessage,
+        });
+        throw new GeminiExecutionError(
+          nonRetryableClassified,
+          totalAttempts,
+          delaysMs,
+          {
+            primaryModel,
+            primaryStatus: usedFallback ? primaryStatus : diagStatus,
+            fallbackAttempted: usedFallback,
+            fallbackModel: usedFallback ? fallbackModel : null,
+            fallbackStatus: usedFallback ? diagStatus : null,
+          }
+        );
+      }
+
+      if (rec._midStreamInterrupted) {
+        const usedFallback = Boolean(rec._usedFallback);
+        const diagStatus = (rec._diagStatus ?? 503) as
+          | number
+          | 'network'
+          | 'timeout'
+          | 'unknown';
+        const busyClassified: ClassifiedGeminiError = {
+          code: 'MODEL_UNAVAILABLE',
+          httpStatus: 503,
+          retryable: true,
+          userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+        };
+        logger({
+          event: 'gemini_final_error',
+          model: usedFallback ? fallbackModel : primaryModel,
+          attemptNumber: totalAttempts,
+          httpStatus: diagStatus,
+          usedFallback,
+          retryable: true,
+          error: 'Mid-stream interruption (not retried)',
+        });
+        throw new GeminiExecutionError(busyClassified, totalAttempts, delaysMs, {
+          primaryModel,
+          primaryStatus: usedFallback ? primaryStatus : diagStatus,
+          fallbackAttempted: usedFallback,
+          fallbackModel: usedFallback ? fallbackModel : null,
+          fallbackStatus: usedFallback ? diagStatus : null,
+        });
+      }
+    }
+
+    const fallbackClassified = classifyGeminiError(err);
+    throw new GeminiExecutionError(fallbackClassified, totalAttempts || 1, delaysMs);
   }
 }
 

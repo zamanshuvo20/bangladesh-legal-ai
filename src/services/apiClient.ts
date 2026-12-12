@@ -7,6 +7,7 @@ import type {
 } from '../types/legal';
 import {
   AssistantApiError,
+  FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
   buildAssistantApiErrorFromResponse,
 } from '../utils/geminiReliability';
 import {
@@ -277,20 +278,45 @@ export async function queryLegalAssistant(
 
   const idToken = await currentUser.getIdToken();
 
-  const response = await fetch('/api/assistant/query', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream, application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ ...payload, stream: true }),
-  });
+  const controller = new AbortController();
+  const clientTimeoutMs = 42_000;
+  let timedOut = false;
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, clientTimeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/assistant/query', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timeoutTimer);
+    console.error(
+      '[Assistant Network/Timeout Error]',
+      timedOut ? 'Client request timed out after 42s' : err instanceof Error ? err.message : err
+    );
+    throw new AssistantApiError({
+      status: timedOut ? 504 : 503,
+      errorCode: 'MODEL_UNAVAILABLE',
+      retryable: true,
+      message: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    });
+  }
 
   const contentType = response.headers.get('content-type') || '';
 
   if (!response.ok) {
+    clearTimeout(timeoutTimer);
     const data = contentType.includes('application/json')
       ? await response.json().catch(() => ({}))
       : {};
@@ -298,11 +324,15 @@ export async function queryLegalAssistant(
   }
 
   if (!contentType.includes('text/event-stream') || !response.body) {
-    const data = (await response.json().catch(() => ({}))) as AssistantQueryResponse;
-    if (data && data.stage1Understand && data.stage2Analyze) {
-      assistantClientCache.set(cacheKey, data);
+    try {
+      const data = (await response.json().catch(() => ({}))) as AssistantQueryResponse;
+      if (data && data.stage1Understand && data.stage2Analyze) {
+        assistantClientCache.set(cacheKey, data);
+      }
+      return data;
+    } finally {
+      clearTimeout(timeoutTimer);
     }
-    return data;
   }
 
   const reader = response.body.getReader();
@@ -335,32 +365,52 @@ export async function queryLegalAssistant(
       finalResponse = evt.response as AssistantQueryResponse;
     } else if (evt.type === 'error') {
       throw buildAssistantApiErrorFromResponse(
-        typeof evt.status === 'number' ? evt.status : 500,
+        typeof evt.status === 'number' ? evt.status : 503,
         evt
       );
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split(/\r?\n\r?\n/);
-    buffer = parts.pop() ?? '';
-    for (const part of parts) {
-      if (part.trim()) {
-        processEventBlock(part);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? '';
+      for (const part of parts) {
+        if (part.trim()) {
+          processEventBlock(part);
+        }
       }
     }
-  }
 
-  if (buffer.trim()) {
-    processEventBlock(buffer);
+    if (buffer.trim()) {
+      processEventBlock(buffer);
+    }
+  } catch (streamErr) {
+    if (streamErr instanceof AssistantApiError) {
+      throw streamErr;
+    }
+    console.error(
+      '[Assistant Stream Interrupted]',
+      timedOut ? 'Client stream timed out' : streamErr instanceof Error ? streamErr.message : streamErr
+    );
+    throw new AssistantApiError({
+      status: timedOut ? 504 : 503,
+      errorCode: 'MODEL_UNAVAILABLE',
+      retryable: true,
+      message: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    });
+  } finally {
+    clearTimeout(timeoutTimer);
   }
 
   if (!finalResponse) {
-    throw buildAssistantApiErrorFromResponse(500, {
-      error: 'The assistant stream ended before completing the response.',
+    throw buildAssistantApiErrorFromResponse(503, {
+      errorCode: 'MODEL_UNAVAILABLE',
+      retryable: true,
+      error: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
     });
   }
 

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ThinkingLevel } from '@google/genai';
 import {
+  ASSISTANT_STREAM_TIMEOUT_MS,
+  ASSISTANT_TOTAL_TIMEOUT_MS,
   TtlCache,
   buildAssistantCacheKey,
   buildAssistantStreamingSystemPrompt,
@@ -13,7 +15,13 @@ import {
   parseAssistantStreamText,
   resolveAssistantResponseLanguage,
 } from './assistantStreaming';
-import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from './geminiReliability';
+import {
+  FALLBACK_GEMINI_MODEL,
+  FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+  GeminiExecutionError,
+  PRIMARY_GEMINI_MODEL,
+  type GeminiAttemptLog,
+} from './geminiReliability';
 
 test('parseAssistantStreamText parses streamed sections and handles partial chunks cleanly', () => {
   const partialRaw = `[[LANG]]: en
@@ -106,16 +114,26 @@ Under Section 123 and ধারা ৪৫০, you have wage rights.`,
   assert.equal(bnPartial.stage2Analyze.plainExplanation.includes('শ্রমিক'), false);
 });
 
-test('executeAssistantStreamWithTimeoutAndFallback falls back on 429 and on timeout', async () => {
+test('executeAssistantStreamWithTimeoutAndFallback retries primary 2x then fallback 1x with backoff+jitter on 429/500/503/504/network/timeout', async () => {
   const calls429: string[] = [];
+  const delays429: number[] = [];
+  const logs429: GeminiAttemptLog[] = [];
   let resetReason429 = '';
 
   const res429 = await executeAssistantStreamWithTimeoutAndFallback({
     timeoutMs: 200,
+    sleep: async (ms) => {
+      delays429.push(ms);
+    },
+    random: () => 0.5, // 150ms jitter
+    logger: (entry) => logs429.push(entry),
     createStream: async ({ model }) => {
       calls429.push(model);
       if (model === PRIMARY_GEMINI_MODEL) {
         throw Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+      }
+      if (calls429.filter((m) => m === FALLBACK_GEMINI_MODEL).length === 1) {
+        throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
       }
       return (async function* () {
         yield { text: '[[STAGE1_SUMMARY]]\nFallback summary.' };
@@ -127,20 +145,31 @@ test('executeAssistantStreamWithTimeoutAndFallback falls back on 429 and on time
     },
   });
 
-  assert.deepEqual(calls429, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  assert.deepEqual(calls429, [
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+  ]);
+  assert.deepEqual(delays429, [1150, 2150, 1150]);
   assert.equal(res429.usedFallback, true);
+  assert.equal(res429.attempts, 5);
   assert.equal(res429.fallbackReason, '429');
   assert.equal(resetReason429, '429');
+  assert.equal(logs429.length, 5);
 
   const callsTimeout: string[] = [];
   let resetReasonTimeout = '';
   const resTimeout = await executeAssistantStreamWithTimeoutAndFallback({
-    timeoutMs: 60,
+    timeoutMs: 50,
+    sleep: async () => undefined,
+    logger: () => undefined,
     createStream: async ({ model }) => {
       callsTimeout.push(model);
       if (model === PRIMARY_GEMINI_MODEL) {
         return (async function* () {
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 200));
           yield { text: 'Too late' };
         })();
       }
@@ -154,14 +183,77 @@ test('executeAssistantStreamWithTimeoutAndFallback falls back on 429 and on time
     },
   });
 
-  assert.deepEqual(callsTimeout, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+  assert.deepEqual(callsTimeout, [
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+    FALLBACK_GEMINI_MODEL,
+  ]);
   assert.equal(resTimeout.usedFallback, true);
   assert.equal(resTimeout.fallbackReason, 'timeout');
   assert.equal(resetReasonTimeout, 'timeout');
   assert.match(resTimeout.fullText, /Fast fallback/);
 });
 
-test('TtlCache, cache key normalization, lazy guidance defaults, and thinking config behave cleanly', () => {
+test('executeAssistantStreamWithTimeoutAndFallback never retries mid-stream once chunks have started and never retries 400/401/403', async () => {
+  // Mid-stream interruption after first chunk must NOT retry or switch models
+  const midStreamCalls: string[] = [];
+  await assert.rejects(
+    async () => {
+      await executeAssistantStreamWithTimeoutAndFallback({
+        sleep: async () => undefined,
+        logger: () => undefined,
+        createStream: async ({ model }) => {
+          midStreamCalls.push(model);
+          return (async function* () {
+            yield { text: '[[STAGE1_SUMMARY]]\nPartial first chunk' };
+            throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+          })();
+        },
+        onChunk: () => undefined,
+      });
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GeminiExecutionError);
+      assert.equal(err.classified.code, 'MODEL_UNAVAILABLE');
+      assert.equal(err.classified.retryable, true);
+      assert.equal(err.classified.userMessage, FRIENDLY_MODEL_UNAVAILABLE_MESSAGE);
+      assert.equal(err.attempts, 1);
+      return true;
+    }
+  );
+  assert.deepEqual(midStreamCalls, [PRIMARY_GEMINI_MODEL]);
+
+  // Non-retryable 400/401/403 must NOT retry or switch models, and preserves real message
+  const badRequestCalls: string[] = [];
+  await assert.rejects(
+    async () => {
+      await executeAssistantStreamWithTimeoutAndFallback({
+        sleep: async () => undefined,
+        logger: () => undefined,
+        createStream: async ({ model }) => {
+          badRequestCalls.push(model);
+          throw Object.assign(new Error('Invalid prompt argument'), { status: 400 });
+        },
+        onChunk: () => undefined,
+      });
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GeminiExecutionError);
+      assert.equal(err.classified.httpStatus, 400);
+      assert.equal(err.classified.retryable, false);
+      assert.equal(err.classified.userMessage, 'Invalid prompt argument');
+      assert.equal(err.attempts, 1);
+      return true;
+    }
+  );
+  assert.deepEqual(badRequestCalls, [PRIMARY_GEMINI_MODEL]);
+});
+
+test('TtlCache, cache key normalization, lazy guidance defaults, timeout constants, and thinking config behave cleanly', () => {
+  assert.equal(ASSISTANT_STREAM_TIMEOUT_MS, 20_000);
+  assert.equal(ASSISTANT_TOTAL_TIMEOUT_MS, 35_000);
+
   const cache = new TtlCache<string>(1000, 2);
   cache.set('a', 'one', 100);
   assert.equal(cache.get('a', 500), 'one');
@@ -177,6 +269,7 @@ test('TtlCache, cache key normalization, lazy guidance defaults, and thinking co
   });
   assert.equal(k1, k2);
 
+  assert.equal(getAssistantThinkingConfig('gemini-3.7-flash').thinkingLevel, ThinkingLevel.LOW);
   assert.equal(getAssistantThinkingConfig('gemini-4-hydrogen').thinkingLevel, ThinkingLevel.LOW);
   assert.equal(getAssistantThinkingConfig('gemini-3.5-flash-lite').thinkingLevel, ThinkingLevel.MINIMAL);
 

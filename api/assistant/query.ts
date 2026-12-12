@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import app from '../_server.mjs';
 
+export const maxDuration = 45;
+
 export default function handler(req: IncomingMessage, res: ServerResponse) {
   try {
     if (!req.url || req.url === '/' || req.url === '') {

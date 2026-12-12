@@ -30,6 +30,7 @@ import {
   AssistantApiError,
   createInFlightSubmissionGuard,
   FRIENDLY_GENERIC_AI_ERROR_MESSAGE,
+  FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
   type GeminiReliabilityErrorCode,
 } from '../utils/geminiReliability';
 import type {
@@ -670,6 +671,7 @@ export function AiAssistantPage({
 
     const expectedResponseLang = resolveAssistantResponseLanguage(question);
     const draftAssistantId = `msg-${Date.now() + 1}-a`;
+    let requestSucceeded = false;
     setFailedRequest(null);
     setIsLoading(true);
     setLoadingPhase('searching');
@@ -801,6 +803,8 @@ export function AiAssistantPage({
         'Asked AI Legal Assistant',
         question.slice(0, 48) + (question.length > 48 ? '...' : '')
       );
+      requestSucceeded = true;
+      setInputText((prev) => (prev.trim() === question.trim() ? '' : prev));
     } catch (err) {
       setStreamingMessageId(null);
       onUpdateSessions((prev) =>
@@ -815,15 +819,26 @@ export function AiAssistantPage({
         )
       );
 
+      const isFallbackNetworkErr =
+        !(err instanceof AssistantApiError) &&
+        err instanceof Error &&
+        (err.name === 'TypeError' ||
+          err.name === 'AbortError' ||
+          /fetch|network|timeout/i.test(err.message));
+
       const errorCode: GeminiReliabilityErrorCode =
         err instanceof AssistantApiError
           ? err.errorCode
+          : isFallbackNetworkErr
+          ? 'MODEL_UNAVAILABLE'
           : 'GEMINI_INTERNAL_ERROR';
       const retryable =
-        err instanceof AssistantApiError ? err.retryable : false;
+        err instanceof AssistantApiError ? err.retryable : isFallbackNetworkErr;
       const message =
         err instanceof AssistantApiError
           ? err.message
+          : isFallbackNetworkErr
+          ? FRIENDLY_MODEL_UNAVAILABLE_MESSAGE
           : FRIENDLY_GENERIC_AI_ERROR_MESSAGE;
 
       setFailedRequest({
@@ -840,7 +855,9 @@ export function AiAssistantPage({
       });
       setInputText((prev) => (prev.trim() ? prev : question));
     } finally {
-      submissionGuardRef.current.release();
+      submissionGuardRef.current.release({
+        clearDuplicateCooldown: !requestSucceeded,
+      });
       setIsLoading(false);
       setLoadingPhase(null);
       setPendingResponseLanguage(null);

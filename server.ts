@@ -72,6 +72,7 @@ import {
 import {
   ASSISTANT_MAX_OUTPUT_TOKENS,
   ASSISTANT_STREAM_TIMEOUT_MS,
+  ASSISTANT_TOTAL_TIMEOUT_MS,
   TtlCache,
   buildAssistantCacheKey,
   buildAssistantStreamingSystemPrompt,
@@ -826,7 +827,24 @@ export const app = express();
         primaryModel: PRIMARY_GEMINI_MODEL,
         fallbackModel: FALLBACK_GEMINI_MODEL,
         timeoutMs: ASSISTANT_STREAM_TIMEOUT_MS,
+        totalTimeoutMs: ASSISTANT_TOTAL_TIMEOUT_MS,
         externalSignal: clientAbortController.signal,
+        logger: (entry) => {
+          const logPayload = JSON.stringify({
+            requestId,
+            modelUsed: entry.model,
+            attemptNumber: entry.attemptNumber,
+            httpStatus: entry.httpStatus,
+            usedFallback: entry.usedFallback,
+            event: entry.event,
+            ...(entry.error ? { error: entry.error } : {}),
+          });
+          if (entry.event === 'gemini_attempt_success') {
+            console.info(logPayload);
+          } else {
+            console.error(logPayload);
+          }
+        },
         createStream: ({ model, signal, thinkingLevel }) =>
           ai.models.generateContentStream({
             model,
@@ -869,6 +887,8 @@ export const app = express();
           event: 'assistant_gemini_stream_success',
           requestId,
           modelUsed: streamResult.modelUsed,
+          attemptNumber: streamResult.attempts,
+          httpStatus: 200,
           usedFallback: streamResult.usedFallback,
           fallbackReason: streamResult.fallbackReason ?? null,
           retrievedSourceCount: retrievedSources.length,
@@ -970,13 +990,27 @@ export const app = express();
           ? error.classified
           : classifyGeminiError(error);
       const attempts = error instanceof GeminiExecutionError ? error.attempts : 1;
+      const diagnostics =
+        error instanceof GeminiExecutionError ? error.diagnostics : undefined;
+      const usedFallback = Boolean(diagnostics?.fallbackAttempted);
+      const modelUsed =
+        diagnostics?.fallbackModel ?? diagnostics?.primaryModel ?? PRIMARY_GEMINI_MODEL;
+      const loggedHttpStatus =
+        usedFallback
+          ? diagnostics?.fallbackStatus ?? classified.httpStatus
+          : diagnostics?.primaryStatus ?? classified.httpStatus;
+
       console.error(
         JSON.stringify({
           event: 'assistant_gemini_error',
           requestId,
+          modelUsed,
+          attemptNumber: attempts,
+          httpStatus: loggedHttpStatus,
+          usedFallback,
           finalCode: classified.code,
-          httpStatus: classified.httpStatus,
-          attempts,
+          retryable: classified.retryable,
+          error: classified.userMessage,
         })
       );
       if (wantsStream && res.headersSent) {

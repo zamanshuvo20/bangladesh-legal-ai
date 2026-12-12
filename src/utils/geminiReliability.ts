@@ -1,6 +1,13 @@
 export const PRIMARY_GEMINI_MODEL = 'gemini-3.7-flash';
 export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
+export const GEMINI_ATTEMPT_TIMEOUT_MS = 20_000;
+export const GEMINI_TOTAL_TIMEOUT_MS = 35_000;
+export const GEMINI_PRIMARY_MAX_RETRIES = 2;
+export const GEMINI_FALLBACK_MAX_RETRIES = 1;
+export const GEMINI_RETRY_BASE_DELAY_MS = 1_000;
+export const GEMINI_RETRY_JITTER_MAX_MS = 300;
+
 export type GeminiReliabilityErrorCode =
   | 'DAILY_QUOTA_EXHAUSTED'
   | 'RATE_LIMIT_EXCEEDED'
@@ -12,13 +19,13 @@ export type GeminiReliabilityErrorCode =
 
 export interface ClassifiedGeminiError {
   code: GeminiReliabilityErrorCode;
-  httpStatus: 429 | 503 | 500;
+  httpStatus: 400 | 401 | 403 | 429 | 503 | 500 | 504;
   retryable: boolean;
   userMessage: string;
 }
 
 export const FRIENDLY_QUOTA_EXHAUSTED_MESSAGE =
-  "The AI assistant has reached its daily limit. Your question and conversation have been preserved — please try again later.";
+  'The AI assistant has reached its daily limit. Your question and conversation have been preserved — please try again later.';
 
 export const FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE =
   'The AI assistant is temporarily busy due to per-minute request limits. Your question has been preserved — please wait a moment and try again.';
@@ -27,7 +34,7 @@ export const FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE =
   'The AI assistant has reached its daily limit and the fallback model is currently unavailable. Your question has been preserved — please try again later.';
 
 export const FRIENDLY_MODEL_UNAVAILABLE_MESSAGE =
-  'The AI service is temporarily experiencing high demand. Your question has been preserved — please click Retry in a few moments.';
+  'AI Service Temporarily Busy: Our AI models are temporarily busy or unavailable. Your question has been preserved — please click Retry in a few moments.';
 
 export const FRIENDLY_CONCURRENT_REQUEST_MESSAGE =
   'Your previous question is still being analyzed. Please wait a moment before sending another request.';
@@ -36,11 +43,39 @@ export const FRIENDLY_GENERIC_AI_ERROR_MESSAGE =
   'Unable to generate AI guidance right now. Your question has been preserved — please try again shortly.';
 
 function parseNumericHttpStatus(val: unknown): number | undefined {
-  if (typeof val === 'number' && Number.isFinite(val)) {
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 100 && val <= 599) {
     return val;
   }
   if (typeof val === 'string' && /^\d{3}$/.test(val.trim())) {
-    return Number(val.trim());
+    const parsed = Number(val.trim());
+    if (parsed >= 100 && parsed <= 599) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+function extractMessageFromError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return '';
+  }
+}
+
+function tryParseEmbeddedErrorJson(rawMessage: string): Record<string, unknown> | undefined {
+  const firstBrace = rawMessage.indexOf('{');
+  const lastBrace = rawMessage.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace <= firstBrace) return undefined;
+  try {
+    const parsed = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1));
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore malformed JSON substrings
   }
   return undefined;
 }
@@ -48,7 +83,7 @@ function parseNumericHttpStatus(val: unknown): number | undefined {
 function extractStatusFromError(err: unknown): number | undefined {
   if (!err || typeof err !== 'object') return undefined;
   const record = err as Record<string, unknown>;
-  for (const key of ['status', 'statusCode', 'code']) {
+  for (const key of ['status', 'statusCode', 'httpStatus', 'code']) {
     const parsed = parseNumericHttpStatus(record[key]);
     if (parsed !== undefined) {
       return parsed;
@@ -68,17 +103,19 @@ function extractStatusFromError(err: unknown): number | undefined {
       parseNumericHttpStatus(resp.statusCode);
     if (respStatus !== undefined) return respStatus;
   }
-  return undefined;
-}
-
-function extractMessageFromError(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (typeof err === 'string') return err;
-  try {
-    return JSON.stringify(err);
-  } catch {
-    return '';
+  const rawMessage = extractMessageFromError(err);
+  const embedded = tryParseEmbeddedErrorJson(rawMessage);
+  if (embedded) {
+    const errObj =
+      embedded.error && typeof embedded.error === 'object'
+        ? (embedded.error as Record<string, unknown>)
+        : embedded;
+    const embeddedStatus =
+      parseNumericHttpStatus(errObj.code) ??
+      parseNumericHttpStatus(errObj.status);
+    if (embeddedStatus !== undefined) return embeddedStatus;
   }
+  return undefined;
 }
 
 function collectMetadataText(err: unknown): string {
@@ -109,6 +146,8 @@ function collectMetadataText(err: unknown): string {
         'status',
         'message',
         'metadata',
+        'cause',
+        'code',
       ]) {
         if (key in obj) {
           visit(obj[key], depth + 1);
@@ -121,19 +160,100 @@ function collectMetadataText(err: unknown): string {
     visit(err, 0);
   }
 
-  // Google GenAI ApiError often embeds a JSON payload inside Error.message
-  const firstBrace = rawMessage.indexOf('{');
-  const lastBrace = rawMessage.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    try {
-      const parsed = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1));
-      visit(parsed, 0);
-    } catch {
-      // Ignore malformed JSON substrings
-    }
+  const parsed = tryParseEmbeddedErrorJson(rawMessage);
+  if (parsed) {
+    visit(parsed, 0);
   }
 
   return parts.join(' ');
+}
+
+export function sanitizeRealErrorMessage(err: unknown, fallback = ''): string {
+  const rawMessage = extractMessageFromError(err);
+  const embedded = tryParseEmbeddedErrorJson(rawMessage);
+  const embeddedErr =
+    embedded?.error && typeof embedded.error === 'object'
+      ? (embedded.error as Record<string, unknown>)
+      : embedded;
+  const candidate =
+    typeof embeddedErr?.message === 'string' && embeddedErr.message.trim()
+      ? embeddedErr.message
+      : rawMessage;
+
+  const redacted = candidate
+    .replace(/AIza[0-9A-Za-z_-]{5,}/g, '[REDACTED_API_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
+
+  return redacted || fallback;
+}
+
+const NETWORK_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'EPIPE',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+export function isGeminiTimeoutError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (rec.isTimeout === true || rec.name === 'AssistantTimeoutError' || rec.name === 'TimeoutError') {
+      return true;
+    }
+    if (rec.name === 'AbortError') {
+      return true;
+    }
+  }
+  const status = extractStatusFromError(err);
+  if (status === 504) return true;
+  const rawMessage = extractMessageFromError(err);
+  return /\b504\b|timed?\s*out|\btimeout\b|deadline[_\s]exceeded/i.test(rawMessage);
+}
+
+export function isGeminiNetworkError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    const code = typeof rec.code === 'string' ? rec.code.toUpperCase() : '';
+    if (NETWORK_ERROR_CODES.has(code)) return true;
+    if (rec.cause && typeof rec.cause === 'object') {
+      const causeCode =
+        typeof (rec.cause as Record<string, unknown>).code === 'string'
+          ? String((rec.cause as Record<string, unknown>).code).toUpperCase()
+          : '';
+      if (NETWORK_ERROR_CODES.has(causeCode)) return true;
+    }
+  }
+  const msg = collectMetadataText(err).toLowerCase();
+  return (
+    msg.includes('fetch failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network error') ||
+    msg.includes('network request failed') ||
+    msg.includes('socket hang up') ||
+    msg.includes('connection reset') ||
+    msg.includes('connection refused') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('enotfound') ||
+    msg.includes('eai_again') ||
+    msg.includes('econnrefused') ||
+    msg.includes('und_err_')
+  );
 }
 
 function classifyQuota429(err: unknown): ClassifiedGeminiError {
@@ -149,7 +269,6 @@ function classifyQuota429(err: unknown): ClassifiedGeminiError {
       metadataText
     );
 
-  // Explicit daily quota metadata takes precedence; if only per-minute metadata is present, classify as RATE_LIMIT_EXCEEDED.
   if (hasExplicitPerMinute && !hasExplicitDaily) {
     return {
       code: 'RATE_LIMIT_EXCEEDED',
@@ -168,11 +287,14 @@ function classifyQuota429(err: unknown): ClassifiedGeminiError {
     };
   }
 
+  // Per policy: HTTP 429 is always retryable (retry primary 2x, then fallback 1x).
   return {
-    code: 'DAILY_QUOTA_EXHAUSTED',
+    code: hasExplicitDaily ? 'DAILY_QUOTA_EXHAUSTED' : 'RATE_LIMIT_EXCEEDED',
     httpStatus: 429,
-    retryable: false,
-    userMessage: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE,
+    retryable: true,
+    userMessage: hasExplicitDaily
+      ? FRIENDLY_QUOTA_EXHAUSTED_MESSAGE
+      : FRIENDLY_RATE_LIMIT_EXCEEDED_MESSAGE,
   };
 }
 
@@ -182,26 +304,31 @@ export function isQuotaErrorCode(code: GeminiReliabilityErrorCode): boolean {
 
 export function isFallbackUnavailableError(err: unknown): boolean {
   const status = extractStatusFromError(err);
-  if (status === 403 || status === 404) {
+  if (status === 404) {
     return true;
   }
   const rawMessage = extractMessageFromError(err);
   const lower = rawMessage.toLowerCase();
   return (
-    /\b403\b/.test(rawMessage) ||
     /\b404\b/.test(rawMessage) ||
-    lower.includes('permission_denied') ||
-    lower.includes('permission denied') ||
     lower.includes('not_found') ||
     lower.includes('is not found for api version') ||
     lower.includes('model not found')
   );
 }
 
-function extractDiagnosticStatusFromError(
+export function isRetryableGeminiError(err: unknown): boolean {
+  return classifyGeminiError(err).retryable;
+}
+
+export function extractDiagnosticStatusFromError(
   err: unknown,
   fallbackHttpStatus?: number
-): number | 'unknown' {
+): number | 'network' | 'timeout' | 'unknown' {
+  if (isGeminiTimeoutError(err)) {
+    const numericTimeout = extractStatusFromError(err);
+    return numericTimeout ?? 504;
+  }
   const numeric = extractStatusFromError(err);
   if (typeof numeric === 'number') {
     return numeric;
@@ -211,20 +338,87 @@ function extractDiagnosticStatusFromError(
   if (match) {
     return Number(match[1]);
   }
+  if (isGeminiNetworkError(err)) {
+    return 'network';
+  }
   if (typeof fallbackHttpStatus === 'number') {
     return fallbackHttpStatus;
   }
   return 'unknown';
 }
 
+function detectNonRetryableAuthOrBadRequestStatus(
+  err: unknown,
+  explicitStatus: number | undefined,
+  rawMessage: string
+): 400 | 401 | 403 | undefined {
+  if (explicitStatus === 400 || explicitStatus === 401 || explicitStatus === 403) {
+    return explicitStatus;
+  }
+  const lower = rawMessage.toLowerCase();
+  if (
+    /(?:http|status|code|got status)[:=\s"]*\b400\b/i.test(rawMessage) ||
+    /\b400\s+(?:bad[_\s]request|invalid[_\s]argument)/i.test(rawMessage) ||
+    lower.includes('invalid_argument')
+  ) {
+    return 400;
+  }
+  if (
+    /(?:http|status|code|got status)[:=\s"]*\b401\b/i.test(rawMessage) ||
+    /\b401\s+(?:unauthorized|unauthenticated)/i.test(rawMessage) ||
+    lower.includes('unauthenticated')
+  ) {
+    return 401;
+  }
+  if (
+    /(?:http|status|code|got status)[:=\s"]*\b403\b/i.test(rawMessage) ||
+    /\b403\s+(?:forbidden|permission[_\s]denied)/i.test(rawMessage) ||
+    lower.includes('permission_denied') ||
+    lower.includes('permission denied')
+  ) {
+    return 403;
+  }
+  return undefined;
+}
+
 /**
- * Classifies Gemini SDK / HTTP errors into safe, user-friendly categories.
- * Never exposes raw API keys, credentials, or upstream Google error payloads.
+ * Classifies Gemini SDK / HTTP errors:
+ * - Retryable: HTTP 429, 500, 503, 504, network errors, timeouts.
+ * - Non-retryable: HTTP 400, 401, 403 (returns sanitized real error message, never retried).
  */
 export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
   const status = extractStatusFromError(err);
   const rawMessage = extractMessageFromError(err);
   const lower = rawMessage.toLowerCase();
+
+  // 1. Strict non-retryable client/auth errors (400, 401, 403): preserve real sanitized error
+  const nonRetryableStatus = detectNonRetryableAuthOrBadRequestStatus(
+    err,
+    status,
+    rawMessage
+  );
+  if (nonRetryableStatus !== undefined) {
+    const defaultLabel =
+      nonRetryableStatus === 400
+        ? 'Invalid request sent to the AI service (HTTP 400).'
+        : nonRetryableStatus === 401
+        ? 'AI service authentication failed (HTTP 401).'
+        : 'Access denied by the AI service (HTTP 403).';
+    return {
+      code:
+        nonRetryableStatus === 401 || nonRetryableStatus === 403
+          ? 'AUTH_REQUIRED'
+          : 'GEMINI_INTERNAL_ERROR',
+      httpStatus: nonRetryableStatus,
+      retryable: false,
+      userMessage: sanitizeRealErrorMessage(err, defaultLabel),
+    };
+  }
+
+  // 2. Explicit retryable HTTP statuses: 429, 500, 503, 504
+  if (status === 429) {
+    return classifyQuota429(err);
+  }
 
   if (status === 503) {
     return {
@@ -235,26 +429,54 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     };
   }
 
-  if (status === 429) {
-    return classifyQuota429(err);
+  if (status === 500) {
+    return {
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: 500,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    };
   }
 
-  // Explicit non-429, non-503 HTTP status codes (e.g. 400, 401, 403, 404, 500, 502, 504)
-  // must NEVER catch HTTP 503 or 429 and must never be misclassified as MODEL_UNAVAILABLE.
-  if (
-    typeof status === 'number' &&
-    status >= 400 &&
-    status !== 429 &&
-    status !== 503
-  ) {
+  if (status === 504) {
+    return {
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: 504,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    };
+  }
+
+  // 3. Explicit non-retryable 404 or 4xx/502
+  if (typeof status === 'number' && status >= 400) {
     return {
       code: 'GEMINI_INTERNAL_ERROR',
       httpStatus: 500,
       retryable: false,
-      userMessage: FRIENDLY_GENERIC_AI_ERROR_MESSAGE,
+      userMessage: sanitizeRealErrorMessage(err, FRIENDLY_GENERIC_AI_ERROR_MESSAGE),
     };
   }
 
+  // 4. Timeouts and network errors -> retryable
+  if (isGeminiTimeoutError(err)) {
+    return {
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: 504,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    };
+  }
+
+  if (isGeminiNetworkError(err)) {
+    return {
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: 503,
+      retryable: true,
+      userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    };
+  }
+
+  // 5. Message-based retryable classification (429 / 500 / 503 / 504)
   const isQuotaExhausted =
     /\b429\b/.test(rawMessage) ||
     lower.includes('resource_exhausted') ||
@@ -266,27 +488,19 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     return classifyQuota429(err);
   }
 
-  const hasExplicitNon503StatusInMessage =
-    (/(?:http|status|code|got status)[:=\s"]*\b(400|401|403|404|500|502|504)\b/i.test(
-      rawMessage
-    ) ||
-      /\b(400|401|403|404|500|502|504)\s+(?:bad[_\s]request|unauthorized|forbidden|permission[_\s]denied|not[_\s]found|internal|bad[_\s]gateway|gateway[_\s]timeout)/i.test(
-        rawMessage
-      )) &&
-    !/\b503\b/.test(rawMessage);
+  const isTransientServerText =
+    /\b(500|503|504)\b/.test(rawMessage) ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('service unavailable') ||
+    lower.includes('internal server error') ||
+    lower.includes('gateway timeout');
 
-  const isUnavailable =
-    !hasExplicitNon503StatusInMessage &&
-    (/\b503\b/.test(rawMessage) ||
-      lower.includes('unavailable') ||
-      lower.includes('high demand') ||
-      lower.includes('overloaded') ||
-      lower.includes('service unavailable'));
-
-  if (isUnavailable) {
+  if (isTransientServerText) {
     return {
       code: 'MODEL_UNAVAILABLE',
-      httpStatus: 503,
+      httpStatus: /\b500\b/.test(rawMessage) ? 500 : /\b504\b/.test(rawMessage) ? 504 : 503,
       retryable: true,
       userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
     };
@@ -296,16 +510,41 @@ export function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     code: 'GEMINI_INTERNAL_ERROR',
     httpStatus: 500,
     retryable: false,
-    userMessage: FRIENDLY_GENERIC_AI_ERROR_MESSAGE,
+    userMessage: sanitizeRealErrorMessage(err, FRIENDLY_GENERIC_AI_ERROR_MESSAGE),
   };
+}
+
+export interface GeminiAttemptLog {
+  event: 'gemini_attempt_error' | 'gemini_attempt_success' | 'gemini_final_error';
+  model: string;
+  attemptNumber: number;
+  httpStatus: number | 'network' | 'timeout' | 'unknown';
+  usedFallback: boolean;
+  retryable?: boolean;
+  error?: string;
+}
+
+export function logGeminiAttemptEvent(entry: GeminiAttemptLog): void {
+  const payload = JSON.stringify(entry);
+  if (entry.event === 'gemini_attempt_success') {
+    console.info(payload);
+  } else {
+    console.error(payload);
+  }
 }
 
 export interface RetryOptions {
   maxRetries?: number;
   baseDelayMs?: number;
   jitterMaxMs?: number;
+  attemptTimeoutMs?: number;
+  deadlineAtMs?: number;
+  modelName?: string;
+  usedFallback?: boolean;
+  now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  logger?: (entry: GeminiAttemptLog) => void;
 }
 
 export interface RetryExecutionResult<T> {
@@ -316,15 +555,17 @@ export interface RetryExecutionResult<T> {
 
 export interface GeminiFallbackDiagnostics {
   primaryModel: string;
-  primaryStatus: number | 'unknown';
+  primaryStatus: number | 'network' | 'timeout' | 'unknown';
   fallbackAttempted: boolean;
   fallbackModel: string | null;
-  fallbackStatus: number | 'unknown' | null;
+  fallbackStatus: number | 'network' | 'timeout' | 'unknown' | null;
 }
 
 export interface QuotaFallbackOptions extends RetryOptions {
   primaryModel?: string;
   fallbackModel?: string;
+  fallbackMaxRetries?: number;
+  totalTimeoutMs?: number;
 }
 
 export interface QuotaFallbackExecutionResult<T> {
@@ -357,28 +598,120 @@ export class GeminiExecutionError extends Error {
   }
 }
 
+export function computeExponentialBackoffDelayMs(params: {
+  retryIndex: number;
+  baseDelayMs?: number;
+  jitterMaxMs?: number;
+  random?: () => number;
+}): number {
+  const baseDelayMs = params.baseDelayMs ?? GEMINI_RETRY_BASE_DELAY_MS;
+  const jitterMaxMs = params.jitterMaxMs ?? GEMINI_RETRY_JITTER_MAX_MS;
+  const random = params.random ?? Math.random;
+  const exponentialMs = baseDelayMs * Math.pow(2, params.retryIndex);
+  const clampedRandom = Math.max(0, Math.min(1, random()));
+  const jitterMs = Math.floor(clampedRandom * jitterMaxMs);
+  return exponentialMs + jitterMs;
+}
+
+async function runOperationWithTimeout<T>(params: {
+  operation: () => Promise<T>;
+  timeoutMs?: number;
+}): Promise<T> {
+  const { operation, timeoutMs } = params;
+  if (!timeoutMs || timeoutMs <= 0 || !Number.isFinite(timeoutMs)) {
+    return operation();
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(
+        Object.assign(new Error(`Gemini request timed out after ${timeoutMs}ms`), {
+          name: 'TimeoutError',
+          isTimeout: true,
+          status: 504,
+        })
+      );
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([operation(), timeoutPromise]);
+  } catch (err) {
+    if (timedOut) {
+      throw Object.assign(new Error(`Gemini request timed out after ${timeoutMs}ms`), {
+        name: 'TimeoutError',
+        isTimeout: true,
+        status: 504,
+      });
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Executes a Gemini generation function on a single model with:
- * - Zero retries on HTTP 429 (daily quota exhaustion or per-minute rate limit)
- * - Up to 2 retries (3 total attempts) with exponential backoff + jitter on HTTP 503 UNAVAILABLE
- * - Never automatically switches models
+ * - Zero retries on non-retryable errors (HTTP 400, 401, 403)
+ * - Up to maxRetries (default 2) with exponential backoff (1s, 2s) + jitter (0-300ms)
+ *   on retryable errors (HTTP 429, 500, 503, 504, network errors, timeouts)
+ * - Bounded by per-attempt timeout (20s) and optional overall deadline
  */
 export async function executeGeminiWithRetry<T>(
   operation: () => Promise<T>,
   options: RetryOptions = {}
 ): Promise<RetryExecutionResult<T>> {
-  const maxRetries = Math.min(Math.max(0, options.maxRetries ?? 2), 2);
-  const baseDelayMs = options.baseDelayMs ?? 1000;
-  const jitterMaxMs = options.jitterMaxMs ?? 500;
+  const maxRetries = Math.min(Math.max(0, options.maxRetries ?? GEMINI_PRIMARY_MAX_RETRIES), 4);
+  const baseDelayMs = options.baseDelayMs ?? GEMINI_RETRY_BASE_DELAY_MS;
+  const jitterMaxMs = options.jitterMaxMs ?? GEMINI_RETRY_JITTER_MAX_MS;
+  const attemptTimeoutMs = options.attemptTimeoutMs ?? GEMINI_ATTEMPT_TIMEOUT_MS;
+  const now = options.now ?? (() => Date.now());
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const random = options.random ?? Math.random;
+  const logger = options.logger ?? logGeminiAttemptEvent;
+  const modelName = options.modelName ?? PRIMARY_GEMINI_MODEL;
+  const usedFallback = options.usedFallback ?? false;
 
   const delaysMs: number[] = [];
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const remainingBudgetMs =
+      typeof options.deadlineAtMs === 'number'
+        ? options.deadlineAtMs - now()
+        : undefined;
+
+    if (typeof remainingBudgetMs === 'number' && remainingBudgetMs <= 0) {
+      const capErr: ClassifiedGeminiError = {
+        code: 'MODEL_UNAVAILABLE',
+        httpStatus: 504,
+        retryable: true,
+        userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+      };
+      throw new GeminiExecutionError(capErr, attempt, delaysMs);
+    }
+
+    const effectiveTimeoutMs =
+      typeof remainingBudgetMs === 'number'
+        ? Math.min(attemptTimeoutMs, remainingBudgetMs)
+        : attemptTimeoutMs;
+
     try {
-      const value = await operation();
+      const value = await runOperationWithTimeout({
+        operation,
+        timeoutMs: effectiveTimeoutMs,
+      });
+      logger({
+        event: 'gemini_attempt_success',
+        model: modelName,
+        attemptNumber: attempt + 1,
+        httpStatus: 200,
+        usedFallback,
+      });
       return {
         value,
         attempts: attempt + 1,
@@ -386,9 +719,21 @@ export async function executeGeminiWithRetry<T>(
       };
     } catch (err) {
       const classified = classifyGeminiError(err);
+      const diagnosticStatus = extractDiagnosticStatusFromError(err, classified.httpStatus);
 
-      // Never retry HTTP 429 quota/rate-limit errors or non-retryable errors
-      if (classified.code !== 'MODEL_UNAVAILABLE' || !classified.retryable) {
+      logger({
+        event: 'gemini_attempt_error',
+        model: modelName,
+        attemptNumber: attempt + 1,
+        httpStatus: diagnosticStatus,
+        usedFallback,
+        retryable: classified.retryable,
+        ...(classified.retryable
+          ? {}
+          : { error: sanitizeRealErrorMessage(err, classified.userMessage) }),
+      });
+
+      if (!classified.retryable) {
         throw new GeminiExecutionError(classified, attempt + 1, delaysMs);
       }
 
@@ -396,9 +741,20 @@ export async function executeGeminiWithRetry<T>(
         throw new GeminiExecutionError(classified, attempt + 1, delaysMs);
       }
 
-      const exponentialMs = baseDelayMs * Math.pow(2, attempt);
-      const jitterMs = Math.floor(Math.max(0, Math.min(1, random())) * jitterMaxMs);
-      const delayMs = exponentialMs + jitterMs;
+      const delayMs = computeExponentialBackoffDelayMs({
+        retryIndex: attempt,
+        baseDelayMs,
+        jitterMaxMs,
+        random,
+      });
+
+      if (typeof options.deadlineAtMs === 'number') {
+        const remainingBeforeSleep = options.deadlineAtMs - now();
+        if (delayMs >= remainingBeforeSleep) {
+          throw new GeminiExecutionError(classified, attempt + 1, delaysMs);
+        }
+      }
+
       delaysMs.push(delayMs);
       await sleep(delayMs);
     }
@@ -417,12 +773,14 @@ export async function executeGeminiWithRetry<T>(
 }
 
 /**
- * Layered quota fallback on top of executeGeminiWithRetry:
- * 1. Always attempts primaryModel (gemini-4-hydrogen) first via executeGeminiWithRetry.
- * 2. If primary returns 503, retries boundedly on primary ONLY (never switches models).
- * 3. ONLY if primary returns a genuine 429 (daily or per-minute), tries fallbackModel
- *    (gemini-3.8-flash) at most once with zero 429 retries on either model.
- * 4. If fallback returns 403/404, throws a sanitized FALLBACK_UNAVAILABLE error.
+ * Resilient Gemini execution with retries and fallback:
+ * 1. Primary model retries up to 2 times with exponential backoff (1s, 2s) + jitter (0-300ms)
+ *    on retryable errors (429, 500, 503, 504, network errors, timeouts).
+ * 2. Non-retryable errors (400, 401, 403) fail immediately with their real sanitized error
+ *    (logged, never retried, never switched to fallback).
+ * 3. If primary still fails with a retryable error, calls fallbackModel once with 1 retry
+ *    (same exponential backoff + jitter) within the overall ~35s cap.
+ * 4. Only if both primary and fallback fail on retryable errors, returns "AI Service Temporarily Busy".
  */
 export async function executeGeminiWithQuotaFallback<T>(
   operation: (model: string) => Promise<T>,
@@ -430,17 +788,38 @@ export async function executeGeminiWithQuotaFallback<T>(
 ): Promise<QuotaFallbackExecutionResult<T>> {
   const primaryModel = options.primaryModel ?? PRIMARY_GEMINI_MODEL;
   const fallbackModel = options.fallbackModel ?? FALLBACK_GEMINI_MODEL;
+  const totalTimeoutMs = options.totalTimeoutMs ?? GEMINI_TOTAL_TIMEOUT_MS;
+  const fallbackMaxRetries = options.fallbackMaxRetries ?? GEMINI_FALLBACK_MAX_RETRIES;
+  const now = options.now ?? (() => Date.now());
+  const logger = options.logger ?? logGeminiAttemptEvent;
+
+  const deadlineAtMs =
+    typeof options.deadlineAtMs === 'number'
+      ? options.deadlineAtMs
+      : Number.isFinite(totalTimeoutMs) && totalTimeoutMs > 0
+      ? now() + totalTimeoutMs
+      : undefined;
+
   let lastPrimaryRawError: unknown;
 
   try {
-    const primaryResult = await executeGeminiWithRetry(async () => {
-      try {
-        return await operation(primaryModel);
-      } catch (primaryErr) {
-        lastPrimaryRawError = primaryErr;
-        throw primaryErr;
+    const primaryResult = await executeGeminiWithRetry(
+      async () => {
+        try {
+          return await operation(primaryModel);
+        } catch (primaryErr) {
+          lastPrimaryRawError = primaryErr;
+          throw primaryErr;
+        }
+      },
+      {
+        ...options,
+        modelName: primaryModel,
+        usedFallback: false,
+        deadlineAtMs,
+        maxRetries: options.maxRetries ?? GEMINI_PRIMARY_MAX_RETRIES,
       }
-    }, options);
+    );
 
     return {
       value: primaryResult.value,
@@ -466,29 +845,69 @@ export async function executeGeminiWithQuotaFallback<T>(
       err.classified.httpStatus
     );
 
-    if (!isQuotaErrorCode(err.classified.code)) {
-      throw new GeminiExecutionError(
-        err.classified,
-        err.attempts,
-        err.delaysMs,
-        {
-          primaryModel,
-          primaryStatus,
-          fallbackAttempted: false,
-          fallbackModel: null,
-          fallbackStatus: null,
-        }
-      );
+    // Non-retryable 400 / 401 / 403 -> fail immediately without fallback and show real error
+    if (!err.classified.retryable) {
+      logger({
+        event: 'gemini_final_error',
+        model: primaryModel,
+        attemptNumber: err.attempts,
+        httpStatus: primaryStatus,
+        usedFallback: false,
+        retryable: false,
+        error: err.classified.userMessage,
+      });
+      throw new GeminiExecutionError(err.classified, err.attempts, err.delaysMs, {
+        primaryModel,
+        primaryStatus,
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null,
+      });
     }
 
+    // Check overall cap before attempting fallback
+    if (typeof deadlineAtMs === 'number' && deadlineAtMs - now() <= 0) {
+      const capError: ClassifiedGeminiError = {
+        code: 'MODEL_UNAVAILABLE',
+        httpStatus: 503,
+        retryable: true,
+        userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+      };
+      throw new GeminiExecutionError(capError, err.attempts, err.delaysMs, {
+        primaryModel,
+        primaryStatus,
+        fallbackAttempted: false,
+        fallbackModel: null,
+        fallbackStatus: null,
+      });
+    }
+
+    let lastFallbackRawError: unknown;
     try {
-      const fallbackValue = await operation(fallbackModel);
+      const fallbackResult = await executeGeminiWithRetry(
+        async () => {
+          try {
+            return await operation(fallbackModel);
+          } catch (fbErr) {
+            lastFallbackRawError = fbErr;
+            throw fbErr;
+          }
+        },
+        {
+          ...options,
+          modelName: fallbackModel,
+          usedFallback: true,
+          deadlineAtMs,
+          maxRetries: fallbackMaxRetries,
+        }
+      );
+
       return {
-        value: fallbackValue,
+        value: fallbackResult.value,
         modelUsed: fallbackModel,
         usedFallback: true,
-        attempts: 2,
-        delaysMs: [],
+        attempts: err.attempts + fallbackResult.attempts,
+        delaysMs: [...err.delaysMs, ...fallbackResult.delaysMs],
         diagnostics: {
           primaryModel,
           primaryStatus,
@@ -498,38 +917,79 @@ export async function executeGeminiWithQuotaFallback<T>(
         },
       };
     } catch (fallbackErr) {
-      if (isFallbackUnavailableError(fallbackErr)) {
-        const fallbackStatus = extractDiagnosticStatusFromError(fallbackErr, 404);
-        throw new GeminiExecutionError(
-          {
-            code: 'FALLBACK_UNAVAILABLE',
-            httpStatus: 503,
-            retryable: false,
-            userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
-          },
-          2,
-          [],
-          {
-            primaryModel,
-            primaryStatus,
-            fallbackAttempted: true,
-            fallbackModel,
-            fallbackStatus,
-          }
-        );
+      const fbExecErr =
+        fallbackErr instanceof GeminiExecutionError ? fallbackErr : undefined;
+      const totalAttempts = err.attempts + (fbExecErr?.attempts ?? 1);
+      const totalDelays = [...err.delaysMs, ...(fbExecErr?.delaysMs ?? [])];
+      const rawFbErr = lastFallbackRawError ?? fallbackErr;
+
+      const fbStatus = extractDiagnosticStatusFromError(
+        rawFbErr,
+        fbExecErr?.classified.httpStatus
+      );
+      const fbClassified = fbExecErr?.classified ?? classifyGeminiError(rawFbErr);
+
+      if (!fbClassified.retryable) {
+        if (isFallbackUnavailableError(rawFbErr)) {
+          throw new GeminiExecutionError(
+            {
+              code: 'FALLBACK_UNAVAILABLE',
+              httpStatus: 503,
+              retryable: false,
+              userMessage: FRIENDLY_FALLBACK_UNAVAILABLE_MESSAGE,
+            },
+            totalAttempts,
+            totalDelays,
+            {
+              primaryModel,
+              primaryStatus,
+              fallbackAttempted: true,
+              fallbackModel,
+              fallbackStatus: fbStatus,
+            }
+          );
+        }
+
+        logger({
+          event: 'gemini_final_error',
+          model: fallbackModel,
+          attemptNumber: totalAttempts,
+          httpStatus: fbStatus,
+          usedFallback: true,
+          retryable: false,
+          error: fbClassified.userMessage,
+        });
+        throw new GeminiExecutionError(fbClassified, totalAttempts, totalDelays, {
+          primaryModel,
+          primaryStatus,
+          fallbackAttempted: true,
+          fallbackModel,
+          fallbackStatus: fbStatus,
+        });
       }
 
-      const fallbackClassified = classifyGeminiError(fallbackErr);
-      const fallbackStatus = extractDiagnosticStatusFromError(
-        fallbackErr,
-        fallbackClassified.httpStatus
-      );
-      throw new GeminiExecutionError(fallbackClassified, 2, [], {
+      // Both primary and fallback failed with retryable errors -> show "AI Service Temporarily Busy"
+      const busyClassified: ClassifiedGeminiError = {
+        code: 'MODEL_UNAVAILABLE',
+        httpStatus: 503,
+        retryable: true,
+        userMessage: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+      };
+      logger({
+        event: 'gemini_final_error',
+        model: fallbackModel,
+        attemptNumber: totalAttempts,
+        httpStatus: fbStatus,
+        usedFallback: true,
+        retryable: true,
+        error: busyClassified.userMessage,
+      });
+      throw new GeminiExecutionError(busyClassified, totalAttempts, totalDelays, {
         primaryModel,
         primaryStatus,
         fallbackAttempted: true,
         fallbackModel,
-        fallbackStatus,
+        fallbackStatus: fbStatus,
       });
     }
   }
@@ -565,9 +1025,18 @@ function sanitizeClientErrorMessage(rawMessage: string | undefined): string {
     trimmed.includes('AIza') ||
     trimmed.includes('quotaMetric')
   ) {
-    return FRIENDLY_GENERIC_AI_ERROR_MESSAGE;
+    const cleaned = sanitizeRealErrorMessage(trimmed);
+    if (
+      !cleaned ||
+      cleaned === trimmed ||
+      cleaned.includes('RESOURCE_EXHAUSTED') ||
+      cleaned.includes('quotaMetric')
+    ) {
+      return FRIENDLY_GENERIC_AI_ERROR_MESSAGE;
+    }
+    return cleaned;
   }
-  return trimmed;
+  return sanitizeRealErrorMessage(trimmed, FRIENDLY_GENERIC_AI_ERROR_MESSAGE);
 }
 
 export function buildAssistantApiErrorFromResponse(
@@ -592,15 +1061,54 @@ export function buildAssistantApiErrorFromResponse(
     });
   }
 
+  if (rawCode === 'CONCURRENT_REQUEST') {
+    return new AssistantApiError({
+      status: 429,
+      errorCode: 'CONCURRENT_REQUEST',
+      retryable: false,
+      message: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
+    });
+  }
+
+  if (status === 400) {
+    const realMsg = sanitizeRealErrorMessage(
+      rawMessage,
+      'Invalid request sent to the AI Legal Assistant (HTTP 400).'
+    );
+    console.error('[Assistant Client Error]', { status: 400, errorCode: rawCode, message: realMsg });
+    return new AssistantApiError({
+      status: 400,
+      errorCode: 'GEMINI_INTERNAL_ERROR',
+      retryable: false,
+      message: realMsg,
+    });
+  }
+
+  if (status === 401 || status === 403) {
+    const fallbackAuthMsg =
+      status === 401
+        ? 'Authentication required. Please sign in to use the AI Legal Assistant.'
+        : 'Access denied (HTTP 403).';
+    const realMsg = sanitizeRealErrorMessage(rawMessage, fallbackAuthMsg);
+    console.error('[Assistant Client Error]', { status, errorCode: rawCode, message: realMsg });
+    return new AssistantApiError({
+      status,
+      errorCode: 'AUTH_REQUIRED',
+      retryable: false,
+      message: realMsg,
+    });
+  }
+
+  if (rawCode === 'MODEL_UNAVAILABLE') {
+    return new AssistantApiError({
+      status: status >= 400 ? status : 503,
+      errorCode: 'MODEL_UNAVAILABLE',
+      retryable: true,
+      message: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
+    });
+  }
+
   if (status === 429 || rawCode === 'DAILY_QUOTA_EXHAUSTED' || rawCode === 'RATE_LIMIT_EXCEEDED') {
-    if (rawCode === 'CONCURRENT_REQUEST') {
-      return new AssistantApiError({
-        status: 429,
-        errorCode: 'CONCURRENT_REQUEST',
-        retryable: false,
-        message: FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
-      });
-    }
     if (rawCode === 'RATE_LIMIT_EXCEEDED') {
       return new AssistantApiError({
         status: 429,
@@ -612,29 +1120,25 @@ export function buildAssistantApiErrorFromResponse(
     return new AssistantApiError({
       status: 429,
       errorCode: 'DAILY_QUOTA_EXHAUSTED',
-      retryable: false,
+      retryable: true,
       message: FRIENDLY_QUOTA_EXHAUSTED_MESSAGE,
     });
   }
 
-  if (rawCode === 'MODEL_UNAVAILABLE' || (status === 503 && !rawCode)) {
+  if (status === 500 || status === 503 || status === 504) {
+    if (rawCode === 'GEMINI_INTERNAL_ERROR' && record.retryable === false) {
+      return new AssistantApiError({
+        status,
+        errorCode: 'GEMINI_INTERNAL_ERROR',
+        retryable: false,
+        message: sanitizeClientErrorMessage(rawMessage),
+      });
+    }
     return new AssistantApiError({
-      status: 503,
+      status,
       errorCode: 'MODEL_UNAVAILABLE',
       retryable: true,
       message: FRIENDLY_MODEL_UNAVAILABLE_MESSAGE,
-    });
-  }
-
-  if (status === 401 || status === 403) {
-    return new AssistantApiError({
-      status,
-      errorCode: 'AUTH_REQUIRED',
-      retryable: false,
-      message:
-        sanitizeClientErrorMessage(rawMessage) === FRIENDLY_GENERIC_AI_ERROR_MESSAGE
-          ? 'Authentication required. Please sign in to use the AI Legal Assistant.'
-          : sanitizeClientErrorMessage(rawMessage),
     });
   }
 
@@ -648,7 +1152,7 @@ export function buildAssistantApiErrorFromResponse(
 
 export interface InFlightSubmissionGuard {
   tryAcquire: (question: string) => boolean;
-  release: () => void;
+  release: (options?: { clearDuplicateCooldown?: boolean }) => void;
   isLocked: () => boolean;
 }
 
@@ -681,9 +1185,14 @@ export function createInFlightSubmissionGuard(
       lastQuestion = normalized;
       return true;
     },
-    release(): void {
+    release(options?: { clearDuplicateCooldown?: boolean }): void {
       locked = false;
-      lastFinishedAt = Date.now();
+      if (options?.clearDuplicateCooldown) {
+        lastQuestion = '';
+        lastFinishedAt = 0;
+      } else {
+        lastFinishedAt = Date.now();
+      }
     },
     isLocked(): boolean {
       return locked;
