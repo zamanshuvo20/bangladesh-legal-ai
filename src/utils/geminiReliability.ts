@@ -1,4 +1,4 @@
-export const PRIMARY_GEMINI_MODEL = 'gemini-3.7-flash';
+export const PRIMARY_GEMINI_MODEL = 'gemini-3.8-flash';
 export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export const GEMINI_ATTEMPT_TIMEOUT_MS = 20_000;
