@@ -1046,7 +1046,29 @@ export async function executeAssistantStreamWithTimeoutAndFallback(params: {
       });
     }
 
-    params.onFallbackReset?.(primaryModel, fallbackModel, reason);
+        if (params.secondModel) {
+      params.onFallbackReset?.(primaryModel, params.secondModel, reason);
+      const secondOutcome = await runModelWithRetries({
+        model: params.secondModel,
+        maxRetries: 0,
+        usedFallback: true,
+        enforcePreFirstTokenDeadline: !primaryOutcome.interruptedAfterStreamStarted,
+      });
+      if (secondOutcome.result) {
+        return {
+          fullText: secondOutcome.result.text,
+          modelUsed: params.secondModel,
+          usedFallback: true,
+          attempts: totalAttempts,
+          delaysMs,
+          fallbackReason: reason,
+          streamStarted: secondOutcome.result.streamStarted,
+          msToFirstToken: secondOutcome.result.msToFirstToken,
+        };
+      }
+    }
+
+    params.onFallbackReset?.(params.secondModel ?? primaryModel, fallbackModel, reason);
 
     const fallbackOutcome = await runModelWithRetries({
       model: fallbackModel,
