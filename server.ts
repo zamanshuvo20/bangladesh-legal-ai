@@ -827,8 +827,10 @@ export const app = express();
 
       const streamResult = await executeAssistantStreamWithTimeoutAndFallback({
         primaryModel: PRIMARY_GEMINI_MODEL,
+        secondModel: SECOND_GEMINI_MODEL,
         fallbackModel: FALLBACK_GEMINI_MODEL,
-        timeoutMs: ASSISTANT_STREAM_TIMEOUT_MS,
+        primaryMaxRetries: 0,
+        timeoutMs: 12_000,
         idleTimeoutMs: ASSISTANT_IDLE_TIMEOUT_MS,
         totalTimeoutMs: ASSISTANT_TOTAL_TIMEOUT_MS,
         externalSignal: clientAbortController.signal,
