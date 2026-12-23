@@ -93,9 +93,9 @@ export function getComplaintThinkingLevelName(
     return 'MINIMAL';
   }
   if (
-    lower.includes('gemini-3.7') ||
-    lower.includes('gemini-3-') ||
-    lower.includes('gemini-4-')
+    lower.includes('gemini-4-') ||
+    lower.includes('gemini-3.8') ||
+    lower.includes('gemini-helium')
   ) {
     return 'LOW';
   }
