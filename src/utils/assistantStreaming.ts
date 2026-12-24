@@ -604,6 +604,7 @@ export async function executeAssistantStreamWithTimeoutAndFallback(params: {
     reason: StreamFailureReason
   ) => void;
   primaryModel?: string;
+  secondModel?: string;
   fallbackModel?: string;
   timeoutMs?: number;
   idleTimeoutMs?: number;
