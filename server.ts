@@ -54,7 +54,8 @@ import {
   FRIENDLY_CONCURRENT_REQUEST_MESSAGE,
   GeminiExecutionError,
   type GeminiFallbackDiagnostics,
-  PRIMARY_GEMINI_MODEL,
+    PRIMARY_GEMINI_MODEL,
+  SECOND_GEMINI_MODEL,
 } from './src/utils/geminiReliability.ts';
 import {
   COMPLAINT_CONCURRENT_REQUEST_MESSAGE,
